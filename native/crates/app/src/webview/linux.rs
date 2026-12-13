@@ -72,7 +72,14 @@ pub fn pump_gtk(cx: &mut App) {
             return;
         }
         let Some(view) = keyboard_view(window) else { return };
-        if view.send_key(&event.keystroke) {
+        let handled = match key_route(&event.keystroke, paste_events_lack_images()) {
+            KeyRoute::PasteCommand => {
+                view.paste(|view| view.web.execute_editing_command("Paste"));
+                true
+            }
+            KeyRoute::Forward => view.send_key(&event.keystroke),
+        };
+        if handled {
             cx.stop_propagation();
         }
     })
@@ -447,6 +454,33 @@ impl Offscreen {
         }
     }
 
+    /// Pastes the clipboard's image into the page when it holds one, else runs `otherwise`, the paste as it was.
+    /// WebKitGTK before 2.54.1 hands a DOM paste event no clipboard image (`paste_events_lack_images`), so the image goes
+    /// in by script: a PNG file in a paste event dispatched at the focused element of the content frame
+    /// (`paste_image_script`).
+    fn paste(self: &Rc<Self>, otherwise: impl FnOnce(&Self) + 'static) {
+        if !paste_events_lack_images() {
+            otherwise(self);
+            return;
+        }
+        let clipboard = gtk::Clipboard::get(&gdk::Atom::intern("CLIPBOARD"));
+        let view = Rc::downgrade(self);
+        clipboard.request_contents(&gdk::Atom::intern("TARGETS"), move |clipboard, targets| {
+            let Some(this) = view.upgrade() else { return };
+            if !targets.targets_include_image(false) {
+                otherwise(&this);
+                return;
+            }
+            clipboard.request_image(move |_, image| {
+                let Some(this) = view.upgrade() else { return };
+                match image.and_then(|image| image.save_to_bufferv("png", &[]).ok()) {
+                    Some(png) => this.web.evaluate_javascript(&paste_image_script(&png), None, None, None::<&gio::Cancellable>, |_| {}),
+                    None => otherwise(&this),
+                }
+            });
+        });
+    }
+
     /// Presses and releases `keystroke` in the view; false for a key GTK has no key value for.
     fn send_key(&self, keystroke: &Keystroke) -> bool {
         let Some(keyval) = gdk_keyval(keystroke) else { return false };
@@ -578,6 +612,63 @@ fn gdk_keyval(keystroke: &Keystroke) -> Option<u32> {
     keyval_from_name(named)
 }
 
+/// Ctrl+V and Shift+Insert, the keys WebKitGTK pastes on.
+fn is_paste_key(keystroke: &Keystroke) -> bool {
+    (keystroke.modifiers == gpui::Modifiers::control() && keystroke.key == "v") || (keystroke.modifiers == gpui::Modifiers::shift() && keystroke.key == "insert")
+}
+
+/// How the view with the keyboard takes a key.
+#[derive(Debug, PartialEq, Eq)]
+enum KeyRoute {
+    /// The key goes to WebKit as GDK events (`Offscreen::send_key`).
+    Forward,
+    /// A paste key while paste events carry no image: `Offscreen::paste` checks the clipboard for an image, then runs
+    /// the Paste editing command, as the context menu's Paste does. Forwarded to WebKit as a key, Ctrl+V pastes only
+    /// through the workbench: the host page prevents its default (index.html `handleInnerKeydown` with `onElectron`)
+    /// and sends it back as `did-keydown`, whose binding, `editor.action.clipboardPasteAction`, pastes once more on
+    /// top of an image paste, or not at all where a user's keybindings remove it (rscode#402).
+    PasteCommand,
+}
+
+fn key_route(keystroke: &Keystroke, paste_events_lack_images: bool) -> KeyRoute {
+    match is_paste_key(keystroke) && paste_events_lack_images {
+        true => KeyRoute::PasteCommand,
+        false => KeyRoute::Forward,
+    }
+}
+
+/// Whether the running WebKitGTK hands a DOM paste event no clipboard image (`lacks_image_paste`).
+fn paste_events_lack_images() -> bool {
+    // SAFETY: pure version queries.
+    let version = unsafe { (webkit2gtk::ffi::webkit_get_major_version(), webkit2gtk::ffi::webkit_get_minor_version(), webkit2gtk::ffi::webkit_get_micro_version()) };
+    lacks_image_paste(version)
+}
+
+/// WebKitGTK exposes the clipboard's files and images to a DOM paste event on Cocoa only until WebKit 321801@main
+/// (4b76c46), which reached WebKitGTK in 2.54.1 (a177813af8c8), not 2.54.0: before it a paste event in a WebKitGTK
+/// page never carries a clipboard image.
+fn lacks_image_paste(version: (u32, u32, u32)) -> bool {
+    version < (2, 54, 1)
+}
+
+/// The script, run in the host page, that pastes `png` as a file: a paste event, made in the realm of the content frame
+/// (`active-frame`, upstream's pre/index.html), dispatched at the element with the focus there, as a paste of an image
+/// copied in a browser would be.
+fn paste_image_script(png: &[u8]) -> String {
+    let png = glib::base64_encode(png);
+    format!(
+        r#"(() => {{
+  const frame = document.getElementById('active-frame');
+  const w = frame ? frame.contentWindow : window;
+  let target = w.document.activeElement || w.document.body;
+  while (target.shadowRoot && target.shadowRoot.activeElement) target = target.shadowRoot.activeElement;
+  const data = new w.DataTransfer();
+  data.items.add(new w.File([Uint8Array.from(w.atob('{png}'), c => c.charCodeAt(0))], 'image.png', {{ type: 'image/png' }}));
+  target.dispatchEvent(new w.ClipboardEvent('paste', {{ clipboardData: data, bubbles: true, cancelable: true, composed: true }}));
+}})()"#
+    )
+}
+
 /// `gdk_keyval_from_name`, `None` for GDK_KEY_VoidSymbol.
 fn keyval_from_name(name: &str) -> Option<u32> {
     let name = std::ffi::CString::new(name).ok()?;
@@ -654,12 +745,13 @@ impl Native {
         self.release_keyboard();
     }
 
-    /// WebKitGTK's editing commands in the page, as Ctrl+C runs them, for the reason macos.rs gives.
+    /// WebKitGTK's editing commands in the page, as Ctrl+C runs them, for the reason macos.rs gives; a paste takes the
+    /// clipboard's image when it holds one (`Offscreen::paste`).
     pub(super) fn edit_command(&self, command: &str) {
         let command = match command {
             "cut" => "Cut",
             "copy" => "Copy",
-            "paste" => "Paste",
+            "paste" => return self.view.paste(|view| view.web.execute_editing_command("Paste")),
             "selectAll" => "SelectAll",
             "undo" => "Undo",
             "redo" => "Redo",
@@ -969,6 +1061,28 @@ mod tests {
         assert!(is_own_connection(table, loopback(1, 0xD431), 0xA2F0, 1000));
         assert!(!is_own_connection(table, loopback(1, 0xD432), 0xA2F0, 1000));
         assert!(!is_own_connection(table, loopback(1, 0xD431), 0xA2F1, 1000));
+    }
+
+    fn keystroke(modifiers: gpui::Modifiers, key: &str) -> gpui::Keystroke {
+        gpui::Keystroke { modifiers, key: key.into(), key_char: None }
+    }
+
+    #[test]
+    fn image_paste_into_paste_events_starts_at_webkitgtk_2_54_1() {
+        assert!(super::lacks_image_paste((2, 52, 6)));
+        assert!(super::lacks_image_paste((2, 54, 0)));
+        assert!(!super::lacks_image_paste((2, 54, 1)));
+        assert!(!super::lacks_image_paste((2, 56, 0)));
+    }
+
+    /// rscode#402: a paste key never goes back to WebKit as a key, which pastes only through the keymap.
+    #[test]
+    fn paste_keys_run_the_paste_command_while_paste_events_lack_images() {
+        assert_eq!(super::key_route(&keystroke(gpui::Modifiers::control(), "v"), true), super::KeyRoute::PasteCommand);
+        assert_eq!(super::key_route(&keystroke(gpui::Modifiers::shift(), "insert"), true), super::KeyRoute::PasteCommand);
+        assert_eq!(super::key_route(&keystroke(gpui::Modifiers::control(), "v"), false), super::KeyRoute::Forward);
+        assert_eq!(super::key_route(&keystroke(gpui::Modifiers::none(), "v"), true), super::KeyRoute::Forward);
+        assert_eq!(super::key_route(&keystroke(gpui::Modifiers::control(), "c"), true), super::KeyRoute::Forward);
     }
 
     /// Another user binds 127.0.0.2 on the proxy's port: the proxy's accepted socket, ours, then shows the same ports
