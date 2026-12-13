@@ -77,6 +77,8 @@ struct PendingOpen {
     reply: oneshot::Sender<Result<Value, Value>>,
     /// A diff's original side and label: the resource is its modified side.
     diff: Option<(Side, Option<String>)>,
+    /// The group and index of the editor a reopen closed for this one, whose place it takes once shown.
+    replaces: Option<(u32, usize)>,
 }
 
 /// The open with picker's resource, the active editor's id, and the editor id of each item handle. `reopen`: the
@@ -552,7 +554,13 @@ impl Workbench {
             return Outcome::done();
         }
         let notebook_dirty = self.active_notebook_editor().and_then(|editor| self.host.notebooks.model(&editor.notebook)).is_some_and(|model| model.dirty);
-        let own_tab = media_kind(editor_id).is_some() || self.is_notebook_type(editor_id) || self.webview_panels.custom_editors.providers.get(editor_id).is_some_and(|provider| !provider.text);
+        let own_tab = media_kind(editor_id).is_some()
+            || self.is_notebook_type(editor_id)
+            || match self.webview_panels.custom_editors.providers.get(editor_id) {
+                Some(provider) => !provider.text,
+                // An extension not activated yet: the resolver knows its editor from `contributes.customEditors`.
+                None => self.editor_contributions().iter().any(|contribution| contribution.view_type == editor_id),
+            };
         let replaced = |editor: &OpenEditor| match editor.document().scheme.as_str() {
             WEBVIEW_PANEL_SCHEME => true,
             crate::notebook::NOTEBOOK_EDITOR_SCHEME => !notebook_dirty,
@@ -565,6 +573,8 @@ impl Workbench {
         let replaced_at = self.editors.active_index().filter(|&index| diff.is_some() || replaced(&self.editors.editors[index]));
         if let Some(index) = replaced_at {
             self.editors.close(index);
+            // The replacement opens in this group, so closing its only editor does not close it (`closeEmptyGroups`).
+            self.editors.closed_last_editor = false;
             // A diff reopens at once (both editors below sync): the host never sees the group without it.
             if diff.is_none() {
                 self.editors_changed(cx);
@@ -580,15 +590,29 @@ impl Workbench {
             Some(diff) => self.open_custom_editor(editor_id.to_owned(), resource.clone(), Some(diff), options, window, cx),
             None => self.open_with_resolver(resource, Some(editor_id), options, window, cx),
         };
-        if let Some(index) = replaced_at
-            && self.editors.id == group
+        if let Some(index) = replaced_at {
+            match self.webview_panels.custom_editors.pending.last_mut().filter(|open| open.view_type == editor_id && open.resource == *resource) {
+                // The provider registers once `onCustomEditor` has activated its extension: the editor takes the place
+                // when it shows, and the group goes without it until then.
+                Some(open) => {
+                    open.replaces = Some((group, index));
+                    self.editors_changed(cx);
+                }
+                None => self.take_replaced_place(group, index, cx),
+            }
+        }
+        outcome
+    }
+
+    /// The editor a reopen opened in the active group takes the place of the one it closed there, pinned.
+    fn take_replaced_place(&mut self, group: u32, index: usize, cx: &mut Context<Self>) {
+        if self.editors.id == group
             && let Some(opened) = self.editors.active_index()
         {
             self.editors.move_editor(opened, index);
             self.editors.pin(index.min(self.editors.editors.len() - 1));
             self.editors_changed(cx);
         }
-        outcome
     }
 
     /// editorResolverService.ts `getEditorMatches` (in a diff editor with `diff`): the editors that open the resource
@@ -775,7 +799,7 @@ impl Workbench {
     pub(super) fn open_custom_editor(&mut self, view_type: String, resource: Value, diff: Option<(Side, Option<String>)>, options: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         drop(self.host.activate_by_event(&format!("onCustomEditor:{view_type}")));
         let (reply, receiver) = oneshot::channel();
-        self.webview_panels.custom_editors.pending.push(PendingOpen { view_type, resource, options, reply, diff });
+        self.webview_panels.custom_editors.pending.push(PendingOpen { view_type, resource, options, reply, diff, replaces: None });
         self.open_pending_custom_editors(window, cx);
         Outcome::Pending(receiver)
     }
@@ -790,6 +814,9 @@ impl Workbench {
                 Some((original, label)) => self.show_custom_editor_diff(&open.view_type, original, &open.resource, label, &open.options, window, cx),
                 None => self.show_custom_editor(&open.view_type, &open.resource, &open.options, window, cx),
             };
+            if let (Ok(_), Some((group, index))) = (&shown, open.replaces) {
+                self.take_replaced_place(group, index, cx);
+            }
             match shown {
                 Ok(handle) if self.webview_panel_mut(&handle).is_some_and(|panel| panel.custom.as_ref().is_some_and(|custom| !custom.resolved)) => {
                     self.webview_panels.custom_editors.opening.entry(handle).or_default().push((open.reply, open.options));

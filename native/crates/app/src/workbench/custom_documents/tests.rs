@@ -406,6 +406,95 @@ fn two_default_editors_for_a_resource_ask_once_which_to_keep(cx: &mut TestAppCon
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An extension contributing `test.edit` for `*.bin` as an option, which has not registered its provider yet.
+fn contribute_editor(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) {
+    let editors = json!({ "displayName": "Test", "contributes": { "customEditors": [
+        { "viewType": VIEW_TYPE, "displayName": "Test Edit", "priority": "option", "selector": [{ "filenamePattern": "*.bin" }] },
+    ] } });
+    workbench.update(cx, |workbench, _| workbench.extensions.push(exthost::scan::ScannedExtension { id: "port.test".into(), location: PathBuf::new(), description: editors.into() }));
+}
+
+/// editorCommands.ts `reopenEditorWith` resolves the editor from `contributes.customEditors` and replaces the text
+/// editor (`replaceEditors`) whether its extension is active or not: the custom document takes the text editor's tab
+/// once `onCustomEditor` has registered the provider.
+#[gpui::test]
+fn reopening_a_text_editor_with_an_inactive_extension_s_editor_replaces_it(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    std::fs::write(dir.join("folder/c.txt"), "c").unwrap();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    contribute_editor(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        for name in ["b.txt", "a.bin", "c.txt", "a.bin"] {
+            workbench.open_file(dir.join("folder").join(name), true, window, cx);
+        }
+    });
+    cx.run_until_parked();
+    let tabs = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let name = |editor: &crate::editor::OpenEditor| match editor.document().scheme.as_str() {
+                WEBVIEW_PANEL_SCHEME => VIEW_TYPE.to_owned(),
+                _ => editor.document().path.file_name().unwrap().to_string_lossy().into_owned(),
+            };
+            workbench.editors.editors.iter().map(|editor| (name(editor), editor.preview)).collect::<Vec<_>>()
+        })
+    };
+    let tab = |name: &str| (name.to_owned(), false);
+    assert_eq!(tabs(cx), [tab("b.txt"), tab("a.bin"), tab("c.txt")]);
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.reopen_with(&resource(&dir), "default", VIEW_TYPE, false, window, cx)));
+    cx.run_until_parked();
+    let activates = std::iter::from_fn(|| receiver.try_recv().ok()).any(|message| message.method == "$activateByEvent" && message.args[0] == json!("onCustomEditor:test.edit"));
+    assert!(activates, "the open activates the extension");
+    register_provider(&workbench, cx);
+    assert_eq!(tabs(cx), [tab("b.txt"), tab(VIEW_TYPE), tab("c.txt")]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// editorGroupView.ts `replaceEditors` keeps the group: the only editor of a split group reopened with a custom
+/// document's editor leaves the group open for it, whether the provider is registered or registers once `onCustomEditor`
+/// has activated its extension; as whether the split group stays active, and the tab schemes of each group.
+fn groups_after_reopening_a_split_group_s_only_editor(registered: bool, cx: &mut TestAppContext) -> (bool, Vec<Vec<String>>) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    contribute_editor(&workbench, cx);
+    if registered {
+        register_provider(&workbench, cx);
+    }
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("folder/a.bin"), true, window, cx);
+        drop(workbench.execute_command("workbench.action.splitEditorRight", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    let second = workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.groups_in_grid_order().len(), 2);
+        workbench.editors.id
+    });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.reopen_with(&resource(&dir), "default", VIEW_TYPE, false, window, cx)));
+    cx.run_until_parked();
+    if !registered {
+        register_provider(&workbench, cx);
+    }
+    let groups = workbench.read_with(cx, |workbench, _| {
+        let schemes = |group| workbench.editors.group_tabs(group).0.iter().map(|editor| editor.document().scheme.clone()).collect::<Vec<_>>();
+        (workbench.editors.id == second, workbench.groups_in_grid_order().into_iter().map(schemes).collect::<Vec<_>>())
+    });
+    let _ = std::fs::remove_dir_all(dir);
+    groups
+}
+
+#[gpui::test]
+fn reopening_the_only_editor_of_a_split_group_keeps_the_group(cx: &mut TestAppContext) {
+    let groups = groups_after_reopening_a_split_group_s_only_editor(false, cx);
+    assert_eq!(groups, (true, vec![vec!["file".to_owned()], vec![WEBVIEW_PANEL_SCHEME.to_owned()]]));
+}
+
+#[gpui::test]
+fn reopening_the_only_editor_of_a_split_group_with_a_registered_editor_keeps_the_group(cx: &mut TestAppContext) {
+    let groups = groups_after_reopening_a_split_group_s_only_editor(true, cx);
+    assert_eq!(groups, (true, vec![vec!["file".to_owned()], vec![WEBVIEW_PANEL_SCHEME.to_owned()]]));
+}
+
 /// customEditors.ts `createDiffEditorInput`: a text custom editor that supports inline diffs resolves the diff in one
 /// webview (`$resolveCustomEditorInlineDiff`); Reopen as Text (`ReOpenInTextEditorAction`) turns it into the text diff.
 #[gpui::test]
