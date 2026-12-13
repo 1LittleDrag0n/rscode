@@ -8,12 +8,16 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rusqlite::types::{ToSql, ValueRef};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, ErrorCode, ffi, params};
 
 pub mod profiles;
 pub mod state;
+
+/// Matches upstream `SQLiteStorageDatabase.BUSY_OPEN_TIMEOUT` (2000 ms).
+const BUSY_TIMEOUT: Duration = Duration::from_millis(2000);
 
 pub struct Storage {
     items: BTreeMap<String, String>,
@@ -21,24 +25,62 @@ pub struct Storage {
     connection: Option<Connection>,
     /// The database file; `None` for a storage that lives in memory by request.
     path: Option<PathBuf>,
+    /// SQLite busy timeout for this connection and any recovery connection opened on drop.
+    busy_timeout: Duration,
     /// The file could not be opened or created and the data lives in memory until close.
     in_memory_fallback: bool,
-    /// An SQLite call failed, so the file is rebuilt from `items` on close.
+    /// The initial read from the on-disk file succeeded, so `items` holds the known state.
+    loaded: bool,
+    /// A non-busy SQLite call failed, so the file is rebuilt from `items` on close if `loaded`.
     erroneous: bool,
+    /// A transient `SQLITE_BUSY` / `SQLITE_LOCKED` failure occurred, so disk state may be contended.
+    busy_error: bool,
 }
 
 impl Storage {
     /// Opens or creates the database at `path`. A corrupt file is replaced by its `.backup`, else by an empty
-    /// database; a path that cannot be written falls back to memory.
+    /// database; a locked or unwritable path falls back to memory without touching the file on disk.
     pub fn open(path: &Path) -> Storage {
-        let (connection, in_memory_fallback) = connect(path);
-        let mut storage = Storage { items: BTreeMap::new(), connection: Some(connection), path: Some(path.to_owned()), in_memory_fallback, erroneous: false };
-        storage.items = storage.stored_items();
+        Self::open_with_busy_timeout(path, BUSY_TIMEOUT)
+    }
+
+    /// Opens or creates the database at `path` with an explicit SQLite `busy_timeout`.
+    pub fn open_with_busy_timeout(path: &Path, busy_timeout: Duration) -> Storage {
+        let (connection, in_memory_fallback) = connect(path, busy_timeout);
+        Self::finish_open(path, connection, in_memory_fallback, busy_timeout)
+    }
+
+    fn finish_open(path: &Path, connection: Connection, in_memory_fallback: bool, busy_timeout: Duration) -> Storage {
+        let mut storage = Storage {
+            items: BTreeMap::new(),
+            connection: Some(connection),
+            path: Some(path.to_owned()),
+            busy_timeout,
+            in_memory_fallback,
+            loaded: false,
+            erroneous: false,
+            busy_error: false,
+        };
+        if !in_memory_fallback
+            && let Some(items) = storage.read_stored_items()
+        {
+            storage.items = items;
+            storage.loaded = true;
+        }
         storage
     }
 
     pub fn in_memory() -> Storage {
-        Storage { items: BTreeMap::new(), connection: None, path: None, in_memory_fallback: false, erroneous: false }
+        Storage {
+            items: BTreeMap::new(),
+            connection: None,
+            path: None,
+            busy_timeout: Duration::ZERO,
+            in_memory_fallback: false,
+            loaded: true,
+            erroneous: false,
+            busy_error: false,
+        }
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -88,8 +130,12 @@ impl Storage {
 
     /// Rereads the cache from the file, which another process may have written.
     pub fn refresh(&mut self) {
-        if self.connection.is_some() {
-            self.items = self.stored_items();
+        if self.connection.is_none() || self.in_memory_fallback {
+            return;
+        }
+        if let Some(items) = self.read_stored_items() {
+            self.items = items;
+            self.loaded = true;
         }
     }
 
@@ -102,22 +148,31 @@ impl Storage {
     }
 
     /// `getItems()` read from the database, not the cache.
-    fn stored_items(&mut self) -> BTreeMap<String, String> {
+    fn read_stored_items(&mut self) -> Option<BTreeMap<String, String>> {
         let result = read_items(self.connection());
-        self.check(result, "getItems()").unwrap_or_default()
+        self.check(result, "getItems()")
+    }
+
+    #[cfg(test)]
+    fn stored_items(&mut self) -> BTreeMap<String, String> {
+        self.read_stored_items().unwrap_or_default()
     }
 
     fn connection(&self) -> &Connection {
         self.connection.as_ref().expect("the connection lives until drop")
     }
 
-    /// `handleSQLiteError`: logs the failure and marks the file for a rebuild on close.
+    /// `handleSQLiteError`: logs the failure and marks a non-busy failure for a rebuild on close.
     fn check<T>(&mut self, result: rusqlite::Result<T>, operation: &str) -> Option<T> {
         match result {
             Ok(value) => Some(value),
             Err(error) => {
                 eprintln!("[storage {}] {operation}: {error}", self.name());
-                self.erroneous = true;
+                if is_busy_error(&error) {
+                    self.busy_error = true;
+                } else {
+                    self.erroneous = true;
+                }
                 None
             }
         }
@@ -128,8 +183,8 @@ impl Storage {
     }
 }
 
-/// `close(recovery)`: a healthy file is copied to `.backup`; a broken one, or data that only lived in memory,
-/// is written to a fresh file from the cache.
+/// `close(recovery)`: a healthy file is copied to `.backup`; a file that failed with a non-busy error after a
+/// successful load is rebuilt from the cache. A locked or unloaded database is left untouched on disk.
 impl Drop for Storage {
     fn drop(&mut self) {
         let Some(connection) = self.connection.take() else { return };
@@ -137,11 +192,21 @@ impl Drop for Storage {
         let Some(path) = self.path.clone() else { return };
         if let Err((_, error)) = closed {
             eprintln!("[storage {}] close(): {error}", path.display());
-            self.erroneous = true;
+            if is_busy_error(&error) {
+                self.busy_error = true;
+            } else {
+                self.erroneous = true;
+            }
         }
-        let result = match self.erroneous || self.in_memory_fallback {
-            false => fs::copy(&path, backup_path(&path)).map(drop).map_err(Box::from),
-            true => recover(&path, &self.items),
+        if self.in_memory_fallback || !self.loaded {
+            return;
+        }
+        let result = if self.erroneous {
+            recover(&path, &self.items, self.busy_timeout)
+        } else if self.busy_error {
+            Ok(())
+        } else {
+            fs::copy(&path, backup_path(&path)).map(drop).map_err(Box::from)
         };
         if let Err(error) = result {
             eprintln!("[storage {}] close(): {error}", path.display());
@@ -156,30 +221,57 @@ pub fn read_item(path: &Path, key: &str) -> Option<String> {
     connection.query_row("SELECT value FROM ItemTable WHERE key = ?1", params![key], |row| row.get_ref(0).map(text)).ok()
 }
 
-fn connect(path: &Path) -> (Connection, bool) {
-    let error = match do_connect(path) {
+fn connect(path: &Path, busy_timeout: Duration) -> (Connection, bool) {
+    let error = match do_connect(path, busy_timeout) {
         Ok(connection) => return (connection, false),
         Err(error) => error,
     };
     eprintln!("[storage {}] open(): {error}", path.display());
-    let from_backup = fs::remove_file(path).map_err(Box::<dyn Error>::from).and_then(|()| {
-        let _ = fs::rename(backup_path(path), path);
-        do_connect(path).map_err(Box::from)
-    });
-    match from_backup {
+    if is_busy_error(&error) || !is_corrupt_error(&error) {
+        return (in_memory_connection(), true);
+    }
+    match recover_from_backup(path, busy_timeout) {
         Ok(connection) => (connection, false),
         Err(error) => {
             eprintln!("[storage {}] open(): Unable to use backup due to {error}", path.display());
-            (do_connect(Path::new(":memory:")).expect("SQLite opens an in-memory database"), true)
+            (in_memory_connection(), true)
         }
     }
 }
 
+fn recover_from_backup(path: &Path, busy_timeout: Duration) -> Result<Connection, Box<dyn Error>> {
+    fs::remove_file(path)?;
+    let restored_backup = fs::rename(backup_path(path), path).is_ok();
+    match do_connect(path, busy_timeout) {
+        Ok(connection) => Ok(connection),
+        Err(error) if restored_backup && is_corrupt_error(&error) => {
+            eprintln!("[storage {}] open(): Unable to use backup due to {error}", path.display());
+            fs::remove_file(path)?;
+            Ok(do_connect(path, busy_timeout)?)
+        }
+        Err(error) => Err(Box::from(error)),
+    }
+}
+
+fn in_memory_connection() -> Connection {
+    do_connect(Path::new(":memory:"), Duration::ZERO).expect("SQLite opens an in-memory database")
+}
+
 /// Opens the file and runs the statements that create the table and prove the file is a database.
-fn do_connect(path: &Path) -> rusqlite::Result<Connection> {
+fn do_connect(path: &Path, busy_timeout: Duration) -> rusqlite::Result<Connection> {
     let connection = Connection::open(path)?;
+    connection.busy_timeout(busy_timeout)?;
     connection.execute_batch("PRAGMA user_version = 1;CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);")?;
     Ok(connection)
+}
+
+fn is_busy_error(error: &rusqlite::Error) -> bool {
+    matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
+}
+
+fn is_corrupt_error(error: &rusqlite::Error) -> bool {
+    matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
+        || matches!(error.sqlite_error().map(|err| err.extended_code), Some(ffi::SQLITE_IOERR_SHORT_READ))
 }
 
 fn read_items(connection: &Connection) -> rusqlite::Result<BTreeMap<String, String>> {
@@ -199,9 +291,9 @@ fn text(value: ValueRef) -> String {
 }
 
 /// Recreates the file from `items` and backs it up, as upstream's recovery connection does on its own close.
-fn recover(path: &Path, items: &BTreeMap<String, String>) -> Result<(), Box<dyn Error>> {
+fn recover(path: &Path, items: &BTreeMap<String, String>, busy_timeout: Duration) -> Result<(), Box<dyn Error>> {
     fs::remove_file(path)?;
-    let mut connection = do_connect(path)?;
+    let mut connection = do_connect(path, busy_timeout)?;
     let transaction = connection.transaction()?;
     for (key, value) in items {
         let row: [&dyn ToSql; 2] = [key, value];
@@ -388,5 +480,184 @@ mod tests {
         assert!(storage.in_memory_fallback);
         storage.set("foo", "bar".into());
         assert_eq!(storage.get("foo"), Some("bar"));
+    }
+
+    fn read_file_items(path: &Path) -> BTreeMap<String, String> {
+        let connection = Connection::open(path).unwrap();
+        read_items(&connection).unwrap()
+    }
+
+    fn expected_sample_map() -> BTreeMap<String, String> {
+        sample_items().into_iter().collect()
+    }
+
+    fn hold_exclusive_lock(path: &Path, hold: Duration, insert_row: Option<(&'static str, &'static str)>) -> std::thread::JoinHandle<()> {
+        let path = path.to_owned();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let connection = Connection::open(&path).unwrap();
+            connection.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            locked_tx.send(()).unwrap();
+            std::thread::sleep(hold);
+            if let Some((key, value)) = insert_row {
+                connection.execute("INSERT INTO ItemTable VALUES (?1, ?2)", params![key, value]).unwrap();
+            }
+            connection.execute_batch("COMMIT").unwrap();
+        });
+        locked_rx.recv().unwrap();
+        handle
+    }
+
+    #[test]
+    fn busy_refresh_preserves_cache_live_db_and_backup() {
+        let dir = test_dir("busy-refresh");
+        let path = dir.join("storage.db");
+        insert(&mut Storage::open(&path), &sample_items());
+        assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
+
+        let mut storage = Storage::open_with_busy_timeout(&path, Duration::from_millis(20));
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+        storage.refresh();
+        assert!(!storage.erroneous);
+        assert!(storage.busy_error);
+        assert_eq!(storage.get("foo"), Some("bar"));
+        assert_eq!(storage.get("some/foo/path"), Some("some/bar/path"));
+        assert_eq!(storage.get(r#"{"foo":"bar"}"#), Some(r#"{"bar":"foo"}"#));
+
+        drop(storage);
+        blocker.execute_batch("ROLLBACK").unwrap();
+        drop(blocker);
+
+        assert_eq!(read_file_items(&path), expected_sample_map());
+        assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
+    }
+
+    #[test]
+    fn busy_set_and_delete_do_not_wipe_live_db_or_backup() {
+        let dir = test_dir("busy-write");
+        let path = dir.join("storage.db");
+        insert(&mut Storage::open(&path), &sample_items());
+
+        let mut storage = Storage::open_with_busy_timeout(&path, Duration::from_millis(20));
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+        storage.set("blocked", "value".into());
+        storage.delete("foo");
+        assert!(!storage.erroneous);
+        assert!(storage.busy_error);
+
+        blocker.execute_batch("ROLLBACK").unwrap();
+        drop(blocker);
+        drop(storage);
+
+        assert_eq!(read_file_items(&path), expected_sample_map());
+        assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
+    }
+
+    #[test]
+    fn busy_open_does_not_unlink_live_db_or_wipe_backup() {
+        let dir = test_dir("busy-open");
+        let path = dir.join("storage.db");
+        insert(&mut Storage::open(&path), &sample_items());
+        assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
+
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        blocker.execute("INSERT INTO ItemTable VALUES (?1, ?2)", params!["during_lock", "kept"]).unwrap();
+
+        let mut storage = Storage::open_with_busy_timeout(&path, Duration::from_millis(20));
+        assert!(storage.in_memory_fallback);
+        assert!(!storage.loaded);
+        assert!(!storage.erroneous);
+        storage.set("fallback", "in-memory".into());
+        assert_eq!(storage.get("fallback"), Some("in-memory"));
+
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        drop(storage);
+
+        let mut expected_live = expected_sample_map();
+        expected_live.insert("during_lock".into(), "kept".into());
+        assert_eq!(read_file_items(&path), expected_live);
+        assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
+    }
+
+    #[test]
+    fn busy_initial_read_after_connect_does_not_wipe_db_on_drop() {
+        let dir = test_dir("busy-initial-read");
+        let path = dir.join("storage.db");
+        insert(&mut Storage::open(&path), &sample_items());
+
+        let connection = do_connect(&path, Duration::from_millis(20)).unwrap();
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+        let storage = Storage::finish_open(&path, connection, false, Duration::from_millis(20));
+        assert!(!storage.in_memory_fallback);
+        assert!(!storage.loaded);
+        assert!(!storage.erroneous);
+        assert!(storage.busy_error);
+        assert_eq!(storage.get("foo"), None);
+
+        blocker.execute_batch("ROLLBACK").unwrap();
+        drop(blocker);
+        drop(storage);
+
+        assert_eq!(read_file_items(&path), expected_sample_map());
+        assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
+    }
+
+    #[test]
+    fn brief_lock_succeeds_before_busy_timeout_expires() {
+        let dir = test_dir("brief-lock");
+        let path = dir.join("storage.db");
+        insert(&mut Storage::open(&path), &sample_items());
+
+        let handle = hold_exclusive_lock(&path, Duration::from_millis(25), Some(("from_open_lock", "1")));
+        let mut storage = Storage::open_with_busy_timeout(&path, Duration::from_millis(1000));
+        handle.join().unwrap();
+        assert!(!storage.in_memory_fallback);
+        assert!(storage.loaded);
+        assert!(!storage.erroneous);
+        assert!(!storage.busy_error);
+        assert_eq!(storage.get("foo"), Some("bar"));
+        assert_eq!(storage.get("from_open_lock"), Some("1"));
+
+        let handle = hold_exclusive_lock(&path, Duration::from_millis(25), Some(("from_refresh_lock", "2")));
+        storage.refresh();
+        handle.join().unwrap();
+        assert!(!storage.erroneous);
+        assert!(!storage.busy_error);
+        assert_eq!(storage.get("from_refresh_lock"), Some("2"));
+
+        let handle = hold_exclusive_lock(&path, Duration::from_millis(25), None);
+        storage.set("from_set_lock", "3".into());
+        handle.join().unwrap();
+        assert!(!storage.erroneous);
+        assert!(!storage.busy_error);
+        assert_eq!(storage.stored_items().get("from_set_lock").map(String::as_str), Some("3"));
+    }
+
+    #[test]
+    fn runtime_corruption_on_refresh_preserves_cache_and_rebuilds_on_drop() {
+        let dir = test_dir("runtime-corrupt-refresh");
+        let path = dir.join("storage.db");
+        insert(&mut Storage::open(&path), &sample_items());
+
+        let mut storage = Storage::open(&path);
+        fs::write(&path, "This is now a broken DB").unwrap();
+        storage.refresh();
+        assert!(storage.erroneous);
+        assert!(!storage.busy_error);
+        assert_eq!(storage.get("foo"), Some("bar"));
+
+        fs::remove_file(backup_path(&path)).unwrap();
+        drop(storage);
+
+        assert_eq!(read_file_items(&path), expected_sample_map());
+        assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
     }
 }
