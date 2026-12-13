@@ -902,6 +902,93 @@ fn a_contributed_profile_is_picked_and_created_by_its_provider(cx: &mut TestAppC
     });
 }
 
+/// A workbench with no terminal, for the requests an extension's `Terminal.show` and commands send.
+fn extension_host_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update_in(cx, |workbench, window, _| workbench.auxiliary_windows.main_window = Some(window.window_handle()));
+    (workbench, cx)
+}
+
+/// `window.createTerminal({ location: { viewColumn } })` of the extension host: the id of the terminal editor it opens.
+fn create_extension_terminal_editor(workbench: &mut Workbench, ext_host_id: &str, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>) -> u32 {
+    let config = serde_json::json!({ "name": "Ext", "isExtensionCustomPtyTerminal": true, "location": { "viewColumn": -1 } });
+    let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![serde_json::json!(ext_host_id), config] };
+    drop(workbench.handle_terminal_request(request, window, cx));
+    workbench.active_terminal_editor().expect("a view column opens a terminal editor")
+}
+
+/// `Terminal.show(preserveFocus)` of the extension host.
+fn show_extension_terminal(workbench: &mut Workbench, ext_host_id: &str, preserve_focus: bool, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>) {
+    let request = exthost::session::ForwardedRequest { req: 2, proxy: "MainThreadTerminalService", method: "$show".into(), args: vec![serde_json::json!(ext_host_id), serde_json::json!(preserve_focus)] };
+    drop(workbench.handle_terminal_request(request, window, cx));
+}
+
+/// mainThreadTerminalService.ts `$show`: a terminal of the editor area shows in its editor (terminalEditorService.ts
+/// `revealActiveEditor`), in the group that holds it (editorGroupFinder.ts: the input has `ForceReveal`), and the
+/// panel stays closed.
+#[gpui::test]
+fn showing_an_editor_terminal_reveals_its_editor_and_not_the_panel(cx: &mut TestAppContext) {
+    let (workbench, cx) = extension_host_workbench(cx);
+    let (first, group) = workbench.update_in(cx, |workbench, window, cx| {
+        let first = create_extension_terminal_editor(workbench, "ext-1", window, cx);
+        show_extension_terminal(workbench, "ext-1", false, window, cx);
+        assert!(!workbench.terminal_view_visible(), "the panel stays closed");
+        assert!(workbench.terminal_view.groups.is_empty(), "an editor's terminal joins no panel group");
+        assert_eq!(workbench.active_terminal_editor(), Some(first));
+        (first, workbench.editors.id)
+    });
+
+    // Another terminal editor covers it in its group, and a side group becomes the active one.
+    let side = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
+        workbench.execute_command("workbench.action.createTerminalEditorSide", Vec::new(), window, cx);
+        assert_ne!(workbench.editors.id, group);
+        workbench.editors.id
+    });
+    let shown_in_group = |workbench: &Workbench| {
+        let (tabs, active) = workbench.editors.group_tabs(group);
+        active.and_then(|index| terminal_editor_id(&tabs[index]))
+    };
+    assert_ne!(workbench.read_with(cx, |workbench, _| shown_in_group(workbench)), Some(first));
+
+    // `preserveFocus` (`EditorActivation.PRESERVE`): its group shows it, and the active group and the focus stay.
+    focus_elsewhere(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        show_extension_terminal(workbench, "ext-1", true, window, cx);
+        assert_eq!(shown_in_group(workbench), Some(first));
+        assert_eq!(workbench.editors.id, side, "the active group stays");
+        assert!(!workbench.terminal_view.focus.is_focused(window), "the focus stays where it was");
+    });
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        show_extension_terminal(workbench, "ext-1", false, window, cx);
+        assert_eq!(workbench.editors.id, group, "its group becomes the active one");
+        assert_eq!(workbench.active_terminal_editor(), Some(first));
+        assert_eq!(workbench.terminal_view.active_instance_id(), Some(first));
+        assert!(workbench.terminal_view.focus.is_focused(window), "the terminal has the focus");
+        assert!(!workbench.terminal_view_visible(), "the panel stays closed");
+        assert!(workbench.terminal_view.groups.is_empty());
+    });
+}
+
+/// terminalActions.ts `TerminalCommandId.Focus` with `focusActiveTerminal`: the active instance of the editor area is
+/// revealed in its editor; no terminal is created in the panel and the panel stays closed.
+#[gpui::test]
+fn focus_terminal_reveals_the_active_editor_terminal_and_not_the_panel(cx: &mut TestAppContext) {
+    let (workbench, cx) = extension_host_workbench(cx);
+    let id = workbench.update_in(cx, |workbench, window, cx| create_extension_terminal_editor(workbench, "ext-1", window, cx));
+    focus_elsewhere(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.execute_command("workbench.action.terminal.focus", Vec::new(), window, cx);
+        assert!(workbench.terminal_view.groups.is_empty(), "no terminal is created in the panel");
+        assert!(!workbench.terminal_view_visible(), "the panel stays closed");
+        assert_eq!(workbench.active_terminal_editor(), Some(id));
+        assert!(workbench.terminal_view.focus.is_focused(window), "the terminal has the focus");
+    });
+}
+
 /// terminalActions.ts `NewWithProfile` with `{ profileName, location }`: the named profile opens where asked, no
 /// picker; an unknown name is an error.
 #[gpui::test]

@@ -358,8 +358,12 @@ impl Workbench {
             }
             Outcome::done()
         });
+        // terminalActions.ts `focusActiveTerminal`: the active instance of the editor area is focused in its editor.
         self.commands.register("workbench.action.terminal.focus", |workbench, _, window, cx| {
-            workbench.open_terminal_view(window, cx);
+            match workbench.terminal_view.active_editor {
+                Some(id) => workbench.reveal_terminal_editor(id, false, window, cx),
+                None => workbench.open_terminal_view(window, cx),
+            }
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.new", |workbench, _, window, cx| {
@@ -575,7 +579,7 @@ impl Workbench {
             id: TERMINAL_VIEW_ID,
             view_id: "terminal",
             title: "Terminal",
-            open: |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.focus", Vec::new(), window, cx)),
+            open: |workbench, window, cx| workbench.open_terminal_view(window, cx),
             render: |workbench, window, cx| {
                 // terminalView.ts `_initializeTerminal`: the view made visible without terminals creates one.
                 if workbench.terminal_view.groups.is_empty() {

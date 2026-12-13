@@ -151,6 +151,28 @@ impl Workbench {
         cx.notify();
     }
 
+    /// terminalEditorService.ts `revealActiveEditor`: `id`'s editor shows in the group that holds it (editorGroupFinder.ts:
+    /// the input has `ForceReveal`). That group becomes the active one and the terminal takes the focus, unless
+    /// `preserve_focus` (`EditorActivation.PRESERVE`).
+    pub(super) fn reveal_terminal_editor(&mut self, id: u32, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.terminal_editor_path(id);
+        let editor_index = |tabs: &[OpenEditor]| tabs.iter().position(|editor| editor.document().is(TERMINAL_EDITOR_SCHEME, &path));
+        let Some((group, index)) = self.editors.group_ids_mru().into_iter().find_map(|group| Some((group, editor_index(self.editors.group_tabs(group).0)?))) else { return };
+        if preserve_focus {
+            self.with_group(group, |workbench| workbench.editors.activate(index));
+        } else {
+            self.activate_group(group);
+            self.editors.activate(index);
+        }
+        self.terminal_view.set_active(id);
+        self.editors_changed(cx);
+        if !preserve_focus {
+            window.focus(&self.terminal_view.focus, cx);
+        }
+        self.sync_terminals_to_host();
+        cx.notify();
+    }
+
     /// Closes every editor of `id`'s terminal, as `detachInstance` and the instance's disposal do.
     pub(super) fn close_terminal_editor(&mut self, id: u32, cx: &mut Context<Self>) {
         let path = self.terminal_editor_path(id);
