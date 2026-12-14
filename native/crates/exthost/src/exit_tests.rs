@@ -1,0 +1,123 @@
+//! How a dropped `ExtensionHost` ends its process: utilityProcess.ts `waitForExit(extensionHostGraceTimeMs)`.
+
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use super::*;
+
+/// A stand-in host: `sh -c script` with the host's end of the socket as its stdin, so the first byte it reads is the
+/// Terminate frame. `$DIR` is the test's folder.
+fn fake_host(script: &str, dir: &Path, grace: Duration) -> (ExtensionHost, i32) {
+    fake_host_with(Command::new("sh"), script, dir, grace)
+}
+
+/// `fake_host` started by `sh`, which is `sh` itself or the command that execs it.
+fn fake_host_with(mut sh: Command, script: &str, dir: &Path, grace: Duration) -> (ExtensionHost, i32) {
+    let (stream, peer) = Stream::pair().unwrap();
+    let child = sh.arg("-c").arg(script).env("DIR", dir).stdin(Stdio::from(OwnedFd::from(peer))).spawn().unwrap();
+    let pid = i32::try_from(child.id()).unwrap();
+    (ExtensionHost::fake(child, stream, Inbox::default(), grace), pid)
+}
+
+fn test_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("exthost-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+fn read(dir: &Path, file: &str) -> String {
+    std::fs::read_to_string(dir.join(file)).unwrap_or_default()
+}
+
+/// Waits until the file is written, for at most 5 s.
+fn written(dir: &Path, file: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while read(dir, file).is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    read(dir, file)
+}
+
+/// extHostExtensionService.ts `terminate`: the host runs `deactivate` once Terminate arrives and exits after it; the
+/// drop leaves it that time (the window closes at once), and `wait_for_exits` (the app's quit) waits for it. Its own
+/// children are not signalled, as under VS Code: utilityProcess.ts kills the host process alone.
+#[test]
+fn a_dropped_host_deactivates_before_it_exits() {
+    let dir = test_dir("deactivate");
+    let script = r#"sleep 30 & echo $! > "$DIR/child.pid"; head -c 1 >/dev/null; sleep 1; echo deactivated > "$DIR/log""#;
+    let (host, pid) = fake_host(script, &dir, GRACE_TIME);
+    let grandchild: i32 = written(&dir, "child.pid").trim().parse().unwrap();
+    let started = Instant::now();
+    drop(host);
+    let dropped_in = started.elapsed();
+    wait_for_exits();
+    let log = read(&dir, "log");
+    let (host_alive, grandchild_alive) = (alive(pid), alive(grandchild));
+    // SAFETY: ends the test's own sleep.
+    unsafe { libc::kill(grandchild, libc::SIGKILL) };
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(dropped_in < Duration::from_millis(500), "the drop returned after {dropped_in:?}");
+    assert_eq!((log.as_str(), host_alive, grandchild_alive), ("deactivated\n", false, true));
+}
+
+/// utilityProcess.ts `waitForExit`: a host still running after its grace time gets `kill()` (SIGTERM on POSIX), and
+/// Chromium's reaper sends SIGKILL to one that ignores that too.
+#[test]
+fn a_dropped_host_that_does_not_exit_is_terminated_after_its_grace_then_killed() {
+    let dir = test_dir("hung");
+    let script = r#"trap 'echo term >> "$DIR/log"' TERM; echo up > "$DIR/up"; while :; do sleep 0.05; done"#;
+    let (host, pid) = fake_host(script, &dir, Duration::from_millis(300));
+    written(&dir, "up");
+    drop(host);
+    std::thread::sleep(Duration::from_millis(150));
+    let in_grace = alive(pid);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let log = read(&dir, "log");
+    let exited = !alive(pid);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((in_grace, log.lines().next(), exited), (true, Some("term"), true));
+}
+
+/// On Linux the host starts under `setpriv --pdeathsig KILL` (`host_command`), and the kernel kills it when the thread
+/// that spawned it ends. That thread, the window's `exthost-session`, ends right after the drop: it lives on until the
+/// host it spawned exited or was killed, so the host still gets its grace time to deactivate.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_host_dropped_by_its_spawning_thread_keeps_its_grace_under_pdeathsig() {
+    assert!(setpriv().is_some(), "util-linux's setpriv is installed");
+    let dir = test_dir("pdeathsig");
+    let script = r#"echo up > "$DIR/up"; head -c 1 >/dev/null; sleep 1; echo deactivated > "$DIR/log""#;
+    let session_dir = dir.clone();
+    let started = Instant::now();
+    let session = std::thread::Builder::new()
+        .name("exthost-session".into())
+        .spawn(move || {
+            let (host, pid) = fake_host_with(host_command("sh".into()), script, &session_dir, GRACE_TIME);
+            // `sh` runs: setpriv armed the signal before it exec'd it.
+            written(&session_dir, "up");
+            let dropped = Instant::now();
+            drop(host);
+            (pid, dropped.elapsed())
+        })
+        .unwrap();
+    let (pid, dropped_in) = session.join().unwrap();
+    let session_lived = started.elapsed();
+    wait_for_exits();
+    let log = read(&dir, "log");
+    let host_alive = alive(pid);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(dropped_in < Duration::from_millis(500), "the drop returned after {dropped_in:?}");
+    assert!(session_lived < GRACE_TIME + KILL_WAIT + Duration::from_secs(1), "the session thread lived {session_lived:?}");
+    assert_eq!((log.as_str(), host_alive), ("deactivated\n", false));
+}
