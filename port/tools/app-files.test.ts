@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { bundleBuiltin, copyHoisted } from './app-files.ts';
+import { bundleBuiltin, copyHoisted, packageNotice } from './app-files.ts';
 import { inertPackages } from './shipped-files.ts';
 import { vscodeSrc } from './vscode-src.ts';
 
@@ -109,5 +109,9 @@ test.skipIf(!existsSync(join(vscodeSrc, 'extensions/node_modules/esbuild')))('ty
 	expect(existsSync(join(target, 'dist/extension.js.map'))).toBe(false);
 	expect([...inlined.keys()]).toContain('semver');
 	expect([...inlined.keys()].filter(name => inertPackages.includes(name))).toEqual([]);
+	// Their notices go to ThirdPartyNotices.txt: each has a license file.
+	for (const [name, path] of inlined) {
+		expect(packageNotice(name, path)).toContain(name);
+	}
 	rmSync(target, { recursive: true, force: true });
 }, 120_000);

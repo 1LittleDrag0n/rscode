@@ -183,7 +183,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 
 // The built-ins that ship bundled, as upstream's release build ships every built-in: other extensions resolve
 // typescript-language-features' dist/extension.js (vue.volar, rscode#422).
-const bundledBuiltins = ['typescript-language-features'];
+export const bundledBuiltins = ['typescript-language-features'];
 
 // Bundles the built-in at `extension` into `target`/dist with upstream's esbuild script
 // (extensions/esbuild-extension-common.mts `run`, with the entry point of the extension's esbuild.mts) and points `main`
@@ -232,7 +232,7 @@ function notice(title: string, url: string, license: string) {
 }
 
 // An npm package's notice from its package.json and license file (LICENSE, LICENSE.md, LICENSE.txt).
-function packageNotice(name: string, path: string) {
+export function packageNotice(name: string, path: string) {
 	const manifest = JSON.parse(readFileSync(join(path, 'package.json'), 'utf8'));
 	const license = readdirSync(path).find(file => /^licen[cs]e(\.(md|txt))?$/i.test(file));
 	if (!license) {
