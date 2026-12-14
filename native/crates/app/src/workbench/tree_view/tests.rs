@@ -86,11 +86,10 @@ fn rows(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<
 #[gpui::test]
 fn a_view_when_reads_the_workbench_and_trust_keys(cx: &mut TestAppContext) {
     let (workbench, cx, _receiver) = workbench_with("when-keys", cx);
-    let trusted = workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted());
     let dir = std::env::temp_dir().join(format!("rscode-tree-view-{}-when-keys-views", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let views = [("test.state", "workbenchState == empty"), ("test.trusted", &format!("isWorkspaceTrusted == {trusted}")), ("test.never", "workbenchState == folder")];
+    let views = [("test.state", "workbenchState == empty"), ("test.trusted", "isWorkspaceTrusted"), ("test.never", "workbenchState == folder")];
     let views: Vec<Value> = views.iter().map(|(id, when)| json!({ "id": id, "name": id, "when": when })).collect();
     let manifest = json!({ "name": "when", "publisher": "test", "version": "1.0.0", "engines": { "vscode": "*" }, "contributes": { "views": { "explorer": views } } });
     std::fs::write(dir.join("package.json"), manifest.to_string()).unwrap();
