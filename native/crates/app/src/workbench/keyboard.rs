@@ -502,6 +502,27 @@ impl Workbench {
         context
     }
 
+    /// The workspace and trust keys of `key_context` (contextkeys.ts `WorkbenchContextKeysHandler`, workspace.contribution.ts
+    /// `WorkspaceTrustContextKeys`).
+    pub(super) fn workspace_context(&self, context: &mut HashMap<String, Value>) {
+        // The desktop build supports every workspace kind.
+        let workbench_state = match self.workspace() {
+            None => "empty",
+            Some(workspace) if workspace.file.is_some() => "workspace",
+            Some(_) => "folder",
+        };
+        context.insert("workbenchState".into(), json!(workbench_state));
+        context.insert("workspaceFolderCount".into(), json!(self.workspace().map_or(0, |workspace| workspace.folders.len())));
+        context.insert("workspaceHasVirtualContent".into(), json!(self.workspace().is_some_and(|workspace| workspace.has_virtual_content())));
+        let virtual_scheme = self.workspace().and_then(|workspace| workspace.virtual_location()).map_or("", |uri| uri.scheme.as_str());
+        context.insert("virtualWorkspace".into(), json!(virtual_scheme));
+        // RemoteNameContext of a local window.
+        context.insert("remoteName".into(), json!(""));
+        // workspace.contribution.ts WorkspaceTrustContextKeys.
+        context.insert("isWorkspaceTrustEnabled".into(), json!(self.workspace_trust.enabled));
+        context.insert("isWorkspaceTrusted".into(), json!(self.workspace_trust.is_trusted()));
+    }
+
     /// The context keys the keybindings' `when` clauses see: the keys extensions set, then the focused part's.
     pub fn key_context(&self, window: &Window) -> HashMap<String, Value> {
         let mut context = self.settings.lock().unwrap().configuration.context_keys();
@@ -580,23 +601,8 @@ impl Workbench {
         self.view_containers_context(&mut context);
         self.refactor_preview_context(&mut context);
         self.modal_group_context(window, &mut context);
-        // contextkeys.ts WorkbenchContextKeysHandler: the desktop build supports every workspace kind.
-        let workbench_state = match self.workspace() {
-            None => "empty",
-            Some(workspace) if workspace.file.is_some() => "workspace",
-            Some(_) => "folder",
-        };
-        context.insert("workbenchState".into(), json!(workbench_state));
-        context.insert("workspaceFolderCount".into(), json!(self.workspace().map_or(0, |workspace| workspace.folders.len())));
-        context.insert("workspaceHasVirtualContent".into(), json!(self.workspace().is_some_and(|workspace| workspace.has_virtual_content())));
-        let virtual_scheme = self.workspace().and_then(|workspace| workspace.virtual_location()).map_or("", |uri| uri.scheme.as_str());
-        context.insert("virtualWorkspace".into(), json!(virtual_scheme));
+        self.workspace_context(&mut context);
         context.insert("resourceSelectedForCompare".into(), json!(self.resource_to_compare.is_some()));
-        // RemoteNameContext of a local window.
-        context.insert("remoteName".into(), json!(""));
-        // workspace.contribution.ts WorkspaceTrustContextKeys.
-        context.insert("isWorkspaceTrustEnabled".into(), json!(self.workspace_trust.enabled));
-        context.insert("isWorkspaceTrusted".into(), json!(self.workspace_trust.is_trusted()));
         for key in ["openFolderWorkspaceSupport", "enterMultiRootWorkspaceSupport", "emptyWorkspaceSupport"] {
             context.insert(key.into(), json!(true));
         }
