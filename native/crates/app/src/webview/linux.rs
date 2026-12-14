@@ -72,15 +72,7 @@ pub fn pump_gtk(cx: &mut App) {
             return;
         }
         let Some(view) = keyboard_view(window) else { return };
-        // A paste key never goes to WebKit as a key while paste events lack images: forwarded, Ctrl+V pastes only
-        // through the workbench, as the host page prevents its default and sends it back as `did-keydown` (rscode#402).
-        let handled = if is_paste_key(&event.keystroke) && paste_events_lack_images() {
-            view.paste();
-            true
-        } else {
-            view.send_key(&event.keystroke)
-        };
-        if handled {
+        if view.send_key(&event.keystroke) {
             cx.stop_propagation();
         }
     })
@@ -492,10 +484,18 @@ impl Offscreen {
         });
     }
 
-    /// Presses and releases `keystroke` in the view; false for a key GTK has no key value for.
-    fn send_key(&self, keystroke: &Keystroke) -> bool {
+    /// Presses and releases `keystroke` in the view; false for a key GTK has no key value for, or while the view has no
+    /// GDK window. A paste key is not pressed while paste events lack images: it pastes (`paste`), as forwarded, Ctrl+V
+    /// pasted only through the workbench, the host page preventing its default and sending it back as `did-keydown`
+    /// (rscode#402). It is taken on the same terms as any other key, so the keys `pump_gtk` stops stay those GTK can name
+    /// in a realized view.
+    fn send_key(self: &Rc<Self>, keystroke: &Keystroke) -> bool {
         let Some(keyval) = gdk_keyval(keystroke) else { return false };
         let Some(target) = self.web.window() else { return false };
+        if is_paste_key(keystroke) && paste_events_lack_images() {
+            self.paste();
+            return true;
+        }
         let keymap = gdk::Keymap::for_display(&target.display());
         let keycode = keymap.and_then(|keymap| keymap.entries_for_keyval(keyval).first().map(|key| key.keycode())).unwrap_or(0);
         for kind in [gdk::ffi::GDK_KEY_PRESS, gdk::ffi::GDK_KEY_RELEASE] {
@@ -1094,6 +1094,10 @@ mod tests {
         assert!(super::is_paste_key(&keystroke(gpui::Modifiers::shift(), "insert")));
         assert!(!super::is_paste_key(&keystroke(gpui::Modifiers::none(), "v")));
         assert!(!super::is_paste_key(&keystroke(gpui::Modifiers::control(), "c")));
+        // `Offscreen::send_key` pastes only for a key GTK names, as it presses any other: a view takes a paste key on the
+        // same terms as the rest.
+        assert!(super::gdk_keyval(&keystroke(gpui::Modifiers::control(), "v")).is_some());
+        assert!(super::gdk_keyval(&keystroke(gpui::Modifiers::shift(), "insert")).is_some());
     }
 
     /// A clipboard image beside text (a LibreOffice Calc cell) pastes both, as a browser's paste event carries them,
