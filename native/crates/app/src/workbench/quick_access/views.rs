@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 
 use gpui::{Context, Window};
-use serde_json::Value;
 
 use super::Accept;
+use crate::workbench::keyboard::ViewWhenContext;
 use crate::filters::{fuzzy_contains, matches_fuzzy_separate};
 use crate::quick_input::{Entry, Item};
 use crate::workbench::Workbench;
@@ -134,7 +134,7 @@ impl Workbench {
     }
 
     /// The view's `when`, which `allViewDescriptors` keeps whether or not the user hid the view.
-    pub(in crate::workbench) fn view_when_holds(&self, view: &MovableView, when_context: &HashMap<String, Value>) -> bool {
+    pub(in crate::workbench) fn view_when_holds(&self, view: &MovableView, when_context: &ViewWhenContext) -> bool {
         match self.tree_views.views.iter().find(|tree_view| tree_view.id == view.id) {
             Some(tree_view) => tree_view.when.as_ref().is_none_or(|when| when.evaluate(when_context)),
             None if view.id == SCM_REPOSITORIES_VIEW => !self.scm.model.providers.is_empty(),

@@ -2,12 +2,12 @@
 //! moved it to, with the containers generated for views moved to a new entry (`workbench.views.service.<location>.<uuid>`),
 //! and layoutActions.ts Move View, Move Focused View and Reset Focused View Location.
 
-use std::collections::HashMap;
 
 use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, PromptLevel, Stateful, StatefulInteractiveElement, Styled, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::keyboard::ViewWhenContext;
 use super::hover::HoverOptions;
 use super::layout::Part;
 use super::search_view::SideBarView;
@@ -627,7 +627,7 @@ impl Workbench {
     }
 
     /// `visibleViewDescriptors`: a panel view whose `when` does not hold (Test Results without results) is left out. `when_context` is `view_when_context`, built once by the caller for all its views.
-    pub(super) fn movable_view_shown(&self, view: &MovableView, when_context: &HashMap<String, Value>) -> bool {
+    pub(super) fn movable_view_shown(&self, view: &MovableView, when_context: &ViewWhenContext) -> bool {
         let has_folder = self.folder.as_ref().is_some_and(|tree| !tree.workspace.folders.is_empty());
         // viewContainerModel.ts: a view's hidden state is in the state of the container it is in now.
         let container = pane_container(self.view_container(view)).key();
