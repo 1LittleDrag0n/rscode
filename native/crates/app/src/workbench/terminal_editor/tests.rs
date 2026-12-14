@@ -960,6 +960,7 @@ fn showing_an_editor_terminal_reveals_its_editor_and_not_the_panel(cx: &mut Test
         assert_eq!(shown_in_group(workbench), Some(first));
         assert_eq!(workbench.editors.id, side, "the active group stays");
         assert!(!workbench.terminal_view.focus.is_focused(window), "the focus stays where it was");
+        assert_eq!(workbench.terminal_view.active_instance_id(), Some(first), "`setActiveInstance`: it is the active terminal");
     });
 
     workbench.update_in(cx, |workbench, window, cx| {
@@ -970,6 +971,26 @@ fn showing_an_editor_terminal_reveals_its_editor_and_not_the_panel(cx: &mut Test
         assert!(workbench.terminal_view.focus.is_focused(window), "the terminal has the focus");
         assert!(!workbench.terminal_view_visible(), "the panel stays closed");
         assert!(workbench.terminal_view.groups.is_empty());
+    });
+}
+
+/// `preserveFocus` while another terminal has the focus: that terminal keeps the keys. The port's terminals share one
+/// focus and the active one takes the keys, so it stays the active one. Upstream, where each terminal has its own
+/// focus, makes the shown one active and the keys stay as well.
+#[gpui::test]
+fn showing_an_editor_terminal_with_preserve_focus_leaves_the_keys_with_the_focused_terminal(cx: &mut TestAppContext) {
+    let (workbench, cx) = extension_host_workbench(cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let first = create_extension_terminal_editor(workbench, "ext-1", window, cx);
+        workbench.execute_command("workbench.action.createTerminalEditorSide", Vec::new(), window, cx);
+        let typed_in = workbench.active_terminal_editor().expect("the side group shows a terminal editor");
+        assert_ne!(typed_in, first);
+        window.focus(&workbench.terminal_view.focus, cx);
+        assert_eq!(workbench.terminal_view.active_instance_id(), Some(typed_in));
+
+        show_extension_terminal(workbench, "ext-1", true, window, cx);
+        assert!(workbench.terminal_view.focus.is_focused(window), "the focus stays where it was");
+        assert_eq!(workbench.terminal_view.active_instance_id(), Some(typed_in), "the keys stay with the focused terminal");
     });
 }
 

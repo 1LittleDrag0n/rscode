@@ -164,8 +164,13 @@ impl Workbench {
             self.activate_group(group);
             self.editors.activate(index);
         }
-        self.terminal_view.set_active(id);
         self.editors_changed(cx);
+        // mainThreadTerminalService.ts `$show` `setActiveInstance`, after `sync_terminal_editors` made the active editor's
+        // terminal the active one. Under `preserve_focus` a terminal that has the focus stays active: the terminals
+        // share one focus and the active one takes the keys.
+        if !preserve_focus || !self.terminal_view.focus.is_focused(window) {
+            self.terminal_view.set_active(id);
+        }
         if !preserve_focus {
             window.focus(&self.terminal_view.focus, cx);
         }
