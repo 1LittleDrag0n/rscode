@@ -363,12 +363,13 @@ impl Workbench {
 
     /// viewDescriptorService.ts `<view id>.active` of the contributed views.
     pub(super) fn view_containers_context(&self, context: &mut HashMap<String, Value>) {
+        let when_context = self.view_when_context();
         for container in &self.tree_views.containers {
-            let enabled = self.views_in(container.id).iter().any(|view| self.view_when_holds(view));
+            let enabled = self.views_in(container.id).iter().any(|view| self.view_when_holds(view, &when_context));
             context.insert(format!("viewContainer.{}.enabled", container.id), json!(enabled));
         }
         for view in &self.tree_views.views {
-            if view.when.as_ref().is_none_or(|when| when.evaluate(&self.context_keys)) {
+            if view.when.as_ref().is_none_or(|when| when.evaluate(&when_context)) {
                 context.insert(format!("{}.active", view.id), json!(true));
             }
         }

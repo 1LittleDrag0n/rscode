@@ -2,6 +2,8 @@
 //! moved it to, with the containers generated for views moved to a new entry (`workbench.views.service.<location>.<uuid>`),
 //! and layoutActions.ts Move View, Move Focused View and Reset Focused View Location.
 
+use std::collections::HashMap;
+
 use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, PromptLevel, Stateful, StatefulInteractiveElement, Styled, Window};
 use serde_json::{Value, json};
 
@@ -244,7 +246,8 @@ impl Workbench {
 
     /// `hideIfEmpty`: the Explorer, Search and Source Control leave the activity bar while none of their views shows.
     pub(super) fn container_hidden_if_empty(&self, container: &str) -> bool {
-        [EXPLORER_CONTAINER, SEARCH_CONTAINER, SCM_CONTAINER].contains(&container) && !self.views_in(container).iter().any(|view| self.movable_view_shown(view))
+        let when_context = self.view_when_context();
+        [EXPLORER_CONTAINER, SEARCH_CONTAINER, SCM_CONTAINER].contains(&container) && !self.views_in(container).iter().any(|view| self.movable_view_shown(view, &when_context))
     }
 
     /// The containers in `part` that hold a view and draw as the views moved into them: the generated ones and the
@@ -594,8 +597,9 @@ impl Workbench {
     fn pick_view_to_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut entries = Vec::new();
         let mut views = Vec::new();
+        let when_context = self.view_when_context();
         for (part, container, title) in self.containers_by_location() {
-            let shown: Vec<MovableView> = self.views_in(container).into_iter().filter(|view| self.movable_view_shown(view)).collect();
+            let shown: Vec<MovableView> = self.views_in(container).into_iter().filter(|view| self.movable_view_shown(view, &when_context)).collect();
             if shown.is_empty() {
                 continue;
             }
@@ -622,8 +626,8 @@ impl Workbench {
         .detach();
     }
 
-    /// `visibleViewDescriptors`: a panel view whose `when` does not hold (Test Results without results) is left out.
-    pub(super) fn movable_view_shown(&self, view: &MovableView) -> bool {
+    /// `visibleViewDescriptors`: a panel view whose `when` does not hold (Test Results without results) is left out. `when_context` is `view_when_context`, built once by the caller for all its views.
+    pub(super) fn movable_view_shown(&self, view: &MovableView, when_context: &HashMap<String, Value>) -> bool {
         let has_folder = self.folder.as_ref().is_some_and(|tree| !tree.workspace.folders.is_empty());
         // viewContainerModel.ts: a view's hidden state is in the state of the container it is in now.
         let container = pane_container(self.view_container(view)).key();
@@ -636,7 +640,7 @@ impl Workbench {
             VARIABLES_VIEW | WATCH_VIEW | CALL_STACK_VIEW | LOADED_SCRIPTS_VIEW | BREAKPOINTS_VIEW | NOTEBOOK_VARIABLES_VIEW => self.debug_views().iter().any(|(id, _)| *id == view.id),
             id => match (self.panel.views.iter().find(|panel_view| panel_view.view_id == id), self.tree_views.views.iter().find(|tree_view| tree_view.id == id)) {
                 (Some(panel_view), _) => (panel_view.visible)(self),
-                (None, Some(tree_view)) => tree_view.when.as_ref().is_none_or(|when| when.evaluate(&self.context_keys)) && !self.view_hidden(container, id),
+                (None, Some(tree_view)) => tree_view.when.as_ref().is_none_or(|when| when.evaluate(when_context)) && !self.view_hidden(container, id),
                 (None, None) => true,
             },
         }

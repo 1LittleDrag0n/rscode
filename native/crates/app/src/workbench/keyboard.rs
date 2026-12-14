@@ -523,6 +523,15 @@ impl Workbench {
         context.insert("isWorkspaceTrusted".into(), json!(self.workspace_trust.is_trusted()));
     }
 
+    /// The context a contributed view's `when` sees (viewContainerModel.ts evaluates it against the global context key
+    /// service): the keys extensions set plus the workspace and trust keys. Not `key_context`, whose focus and part keys
+    /// would make every view list depend on the focused part, and whose `config.*` keys are a copy of every setting.
+    pub(super) fn view_when_context(&self) -> HashMap<String, Value> {
+        let mut context = self.context_keys.clone();
+        self.workspace_context(&mut context);
+        context
+    }
+
     /// The context keys the keybindings' `when` clauses see: the keys extensions set, then the focused part's.
     pub fn key_context(&self, window: &Window) -> HashMap<String, Value> {
         let mut context = self.settings.lock().unwrap().configuration.context_keys();
