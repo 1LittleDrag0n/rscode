@@ -72,12 +72,13 @@ pub fn pump_gtk(cx: &mut App) {
             return;
         }
         let Some(view) = keyboard_view(window) else { return };
-        let handled = match key_route(&event.keystroke, paste_events_lack_images()) {
-            KeyRoute::PasteCommand => {
-                view.paste(|view| view.web.execute_editing_command("Paste"));
-                true
-            }
-            KeyRoute::Forward => view.send_key(&event.keystroke),
+        // A paste key never goes to WebKit as a key while paste events lack images: forwarded, Ctrl+V pastes only
+        // through the workbench, as the host page prevents its default and sends it back as `did-keydown` (rscode#402).
+        let handled = if is_paste_key(&event.keystroke) && paste_events_lack_images() {
+            view.paste();
+            true
+        } else {
+            view.send_key(&event.keystroke)
         };
         if handled {
             cx.stop_propagation();
@@ -454,13 +455,13 @@ impl Offscreen {
         }
     }
 
-    /// Pastes the clipboard's image into the page when it holds one, else runs `otherwise`, the paste as it was.
+    /// Pastes the clipboard's image into the page when it holds one, else runs WebKit's Paste editing command.
     /// WebKitGTK before 2.54.1 hands a DOM paste event no clipboard image (`paste_events_lack_images`), so the image goes
-    /// in by script: a PNG file in a paste event dispatched at the focused element of the content frame
-    /// (`paste_image_script`).
-    fn paste(self: &Rc<Self>, otherwise: impl FnOnce(&Self) + 'static) {
+    /// in by script: a PNG file, with the clipboard's text beside it, in a paste event dispatched at the focused element
+    /// of the content frame (`paste_image_script`).
+    fn paste(self: &Rc<Self>) {
         if !paste_events_lack_images() {
-            otherwise(self);
+            self.web.execute_editing_command("Paste");
             return;
         }
         let clipboard = gtk::Clipboard::get(&gdk::Atom::intern("CLIPBOARD"));
@@ -468,15 +469,25 @@ impl Offscreen {
         clipboard.request_contents(&gdk::Atom::intern("TARGETS"), move |clipboard, targets| {
             let Some(this) = view.upgrade() else { return };
             if !targets.targets_include_image(false) {
-                otherwise(&this);
+                this.web.execute_editing_command("Paste");
                 return;
             }
-            clipboard.request_image(move |_, image| {
-                let Some(this) = view.upgrade() else { return };
-                match image.and_then(|image| image.save_to_bufferv("png", &[]).ok()) {
-                    Some(png) => this.web.evaluate_javascript(&paste_image_script(&png), None, None, None::<&gio::Cancellable>, |_| {}),
-                    None => otherwise(&this),
+            let text = targets.targets_include_text();
+            // The PNG bytes as the owner offers them (screenshot tools do): decoding them into a pixbuf and encoding
+            // them again would hold GPUI's main thread for a large image; another format goes through a pixbuf.
+            clipboard.request_contents(&gdk::Atom::intern("image/png"), move |clipboard, selection| {
+                let png = selection.data();
+                if !png.is_empty() {
+                    return paste_image(clipboard, view, png, text);
                 }
+                clipboard.request_image(move |clipboard, image| match image.and_then(|image| image.save_to_bufferv("png", &[]).ok()) {
+                    Some(png) => paste_image(clipboard, view, png, text),
+                    None => {
+                        if let Some(this) = view.upgrade() {
+                            this.web.execute_editing_command("Paste");
+                        }
+                    }
+                });
             });
         });
     }
@@ -617,23 +628,17 @@ fn is_paste_key(keystroke: &Keystroke) -> bool {
     (keystroke.modifiers == gpui::Modifiers::control() && keystroke.key == "v") || (keystroke.modifiers == gpui::Modifiers::shift() && keystroke.key == "insert")
 }
 
-/// How the view with the keyboard takes a key.
-#[derive(Debug, PartialEq, Eq)]
-enum KeyRoute {
-    /// The key goes to WebKit as GDK events (`Offscreen::send_key`).
-    Forward,
-    /// A paste key while paste events carry no image: `Offscreen::paste` checks the clipboard for an image, then runs
-    /// the Paste editing command, as the context menu's Paste does. Forwarded to WebKit as a key, Ctrl+V pastes only
-    /// through the workbench: the host page prevents its default (index.html `handleInnerKeydown` with `onElectron`)
-    /// and sends it back as `did-keydown`, whose binding, `editor.action.clipboardPasteAction`, pastes once more on
-    /// top of an image paste, or not at all where a user's keybindings remove it (rscode#402).
-    PasteCommand,
-}
-
-fn key_route(keystroke: &Keystroke, paste_events_lack_images: bool) -> KeyRoute {
-    match is_paste_key(keystroke) && paste_events_lack_images {
-        true => KeyRoute::PasteCommand,
-        false => KeyRoute::Forward,
+/// Pastes `png`, and the clipboard's text when it offers some (`text`), into the page of `view` (`paste_image_script`).
+fn paste_image(clipboard: &gtk::Clipboard, view: std::rc::Weak<Offscreen>, png: Vec<u8>, text: bool) {
+    let run = move |text: Option<&str>| {
+        if let Some(this) = view.upgrade() {
+            this.web.evaluate_javascript(&paste_image_script(&png, text), None, None, None::<&gio::Cancellable>, |_| {});
+        }
+    };
+    if text {
+        clipboard.request_text(move |_, text| run(text));
+    } else {
+        run(None);
     }
 }
 
@@ -654,8 +659,12 @@ fn lacks_image_paste(version: (u32, u32, u32)) -> bool {
 /// The script, run in the host page, that pastes `png` as a file: a paste event, made in the realm of the content frame
 /// (`active-frame`, upstream's pre/index.html), dispatched at the element with the focus there, as a paste of an image
 /// copied in a browser would be.
-fn paste_image_script(png: &[u8]) -> String {
+/// A browser's paste event carries the clipboard's image and text together and, unless the page cancels it, inserts the
+/// text; a script-made event has no default action, so the script inserts the text itself when the page left it (a
+/// LibreOffice Calc cell offers an image beside its text: a plain input still gets the text).
+fn paste_image_script(png: &[u8], text: Option<&str>) -> String {
     let png = glib::base64_encode(png);
+    let text = text.map_or("null".to_owned(), |text| serde_json::to_string(text).expect("a string serializes"));
     format!(
         r#"(() => {{
   const frame = document.getElementById('active-frame');
@@ -664,7 +673,10 @@ fn paste_image_script(png: &[u8]) -> String {
   while (target.shadowRoot && target.shadowRoot.activeElement) target = target.shadowRoot.activeElement;
   const data = new w.DataTransfer();
   data.items.add(new w.File([Uint8Array.from(w.atob('{png}'), c => c.charCodeAt(0))], 'image.png', {{ type: 'image/png' }}));
-  target.dispatchEvent(new w.ClipboardEvent('paste', {{ clipboardData: data, bubbles: true, cancelable: true, composed: true }}));
+  const text = {text};
+  if (text !== null) data.setData('text/plain', text);
+  const pasted = target.dispatchEvent(new w.ClipboardEvent('paste', {{ clipboardData: data, bubbles: true, cancelable: true, composed: true }}));
+  if (pasted && text !== null) w.document.execCommand('insertText', false, text);
 }})()"#
     )
 }
@@ -751,7 +763,7 @@ impl Native {
         let command = match command {
             "cut" => "Cut",
             "copy" => "Copy",
-            "paste" => return self.view.paste(|view| view.web.execute_editing_command("Paste")),
+            "paste" => return self.view.paste(),
             "selectAll" => "SelectAll",
             "undo" => "Undo",
             "redo" => "Redo",
@@ -1078,11 +1090,21 @@ mod tests {
     /// rscode#402: a paste key never goes back to WebKit as a key, which pastes only through the keymap.
     #[test]
     fn paste_keys_run_the_paste_command_while_paste_events_lack_images() {
-        assert_eq!(super::key_route(&keystroke(gpui::Modifiers::control(), "v"), true), super::KeyRoute::PasteCommand);
-        assert_eq!(super::key_route(&keystroke(gpui::Modifiers::shift(), "insert"), true), super::KeyRoute::PasteCommand);
-        assert_eq!(super::key_route(&keystroke(gpui::Modifiers::control(), "v"), false), super::KeyRoute::Forward);
-        assert_eq!(super::key_route(&keystroke(gpui::Modifiers::none(), "v"), true), super::KeyRoute::Forward);
-        assert_eq!(super::key_route(&keystroke(gpui::Modifiers::control(), "c"), true), super::KeyRoute::Forward);
+        assert!(super::is_paste_key(&keystroke(gpui::Modifiers::control(), "v")));
+        assert!(super::is_paste_key(&keystroke(gpui::Modifiers::shift(), "insert")));
+        assert!(!super::is_paste_key(&keystroke(gpui::Modifiers::none(), "v")));
+        assert!(!super::is_paste_key(&keystroke(gpui::Modifiers::control(), "c")));
+    }
+
+    /// A clipboard image beside text (a LibreOffice Calc cell) pastes both, as a browser's paste event carries them,
+    /// and the page that leaves the event still gets the text: a script-made event inserts nothing by itself.
+    #[test]
+    fn an_image_paste_carries_the_clipboard_text_and_inserts_it_when_the_page_leaves_it() {
+        let script = super::paste_image_script(b"png", Some("a\"b"));
+        assert!(script.contains(r#"const text = "a\"b";"#), "{script}");
+        assert!(script.contains("data.setData('text/plain', text)"));
+        assert!(script.contains("if (pasted && text !== null) w.document.execCommand('insertText', false, text)"));
+        assert!(super::paste_image_script(b"png", None).contains("const text = null;"));
     }
 
     /// Another user binds 127.0.0.2 on the proxy's port: the proxy's accepted socket, ours, then shows the same ports
