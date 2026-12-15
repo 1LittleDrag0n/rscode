@@ -372,7 +372,7 @@ fn is_busy_error(error: &rusqlite::Error) -> bool {
 
 fn is_corrupt_error(error: &rusqlite::Error) -> bool {
     matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
-        || matches!(error.sqlite_error().map(|err| err.extended_code), Some(ffi::SQLITE_IOERR_SHORT_READ))
+        || matches!(error.sqlite_error().map(|err| err.extended_code.get()), Some(ffi::SQLITE_IOERR_SHORT_READ))
 }
 
 fn read_items(connection: &Connection) -> rusqlite::Result<BTreeMap<String, String>> {
