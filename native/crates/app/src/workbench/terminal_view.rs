@@ -2,6 +2,7 @@
 //! side by side when split, with the tabs list at their right once there are two terminals.
 
 pub(super) mod grid;
+mod tabs_sash;
 #[cfg(test)]
 mod tests;
 
@@ -49,10 +50,8 @@ pub const TERMINAL_VIEW_ID: &str = "terminal";
 const TITLE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// xterm.js CursorBlinkStateManager `BLINK_INTERVAL`.
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(600);
-/// terminalTabsList.ts `TerminalTabsListSizes`.
+/// terminalTabsList.ts `TerminalTabsListSizes.TabHeight`.
 const TAB_HEIGHT: f32 = 22.;
-const TABS_DEFAULT_WIDTH: f32 = 120.;
-const TABS_ACTIONBAR_MINIMUM_WIDTH: f32 = 105.;
 /// monaco's `ScrollableElement` wheel sensitivity: px per wheel unit.
 const SCROLL_WHEEL_SENSITIVITY: f32 = 50.;
 
@@ -80,6 +79,7 @@ pub struct TerminalView {
     pub(super) scrollbar_drag: Option<super::terminal_scrollbar::TerminalSliderDrag>,
     /// The tab row under the pointer, whose inline actions show: gpui `group_hover` toggling their display panics.
     tab_hovered: Option<u32>,
+    tabs_sash: tabs_sash::TabsSash,
     /// The instance a left button drag selects in.
     selecting: Option<u32>,
     /// The wheel's fraction of a line not scrolled yet.
@@ -218,6 +218,7 @@ impl TerminalView {
             scrollbar_edge_hovered: None,
             scrollbar_drag: None,
             tab_hovered: None,
+            tabs_sash: Default::default(),
             selecting: None,
             scroll_remainder: 0.,
             title_polling: false,
@@ -1383,15 +1384,19 @@ impl Workbench {
     }
 
     /// The view's title actions in the panel title (terminalMenus.ts `MenuId.ViewTitle`): the active terminal while
-    /// the tabs list is hidden, New with the profile dropdown, Split and Kill while the tabs list is hidden.
+    /// the tabs list is hidden or narrow, New with the profile dropdown, Split and Kill while it is hidden or narrow.
     pub(super) fn terminal_title_actions(&self, cx: &mut Context<Self>) -> Div {
         // terminalMenus.ts: the active terminal entry and the inline Split and Kill actions follow
-        // `tabs.showActiveTerminal` and `tabs.showActions` (`shouldShowViewInlineActions`) over the group count.
+        // `tabs.showActiveTerminal` and `tabs.showActions` (`shouldShowViewInlineActions`) over the group count and
+        // the tabs list's width.
         let tabs_enabled = self.setting("terminal.integrated.tabs.enabled") == true;
         let single_group = self.terminal_view.groups.len() == 1;
+        // `isTerminalTabsNarrow`.
+        let tabs_narrow = self.terminal_tabs_shown() && !tabs_sash::has_text(self.terminal_tabs_width());
         let shown_for = |key: &str| match self.setting(key).as_str() {
             Some("always") => true,
-            Some("singleTerminal" | "singleTerminalOrNarrow" | "singleGroup") => single_group,
+            Some("singleTerminal" | "singleGroup") => single_group,
+            Some("singleTerminalOrNarrow") => single_group || tabs_narrow,
             _ => false,
         };
         let show_active_terminal = tabs_enabled && shown_for("terminal.integrated.tabs.showActiveTerminal");
@@ -1703,16 +1708,20 @@ impl Workbench {
             panes = panes.children(self.terminal_find_widget(window, cx)).children(self.terminal_suggest_widget(window, cx));
         }
         let tabs_left = self.setting("terminal.integrated.tabs.location") == "left";
+        let tabs_width = self.terminal_tabs_shown().then(|| self.terminal_tabs_width());
         div()
             .id("terminal-view")
             .track_focus(&view.focus)
+            .relative()
             .flex_1()
             .min_h_0()
             .flex()
             .bg(background)
             .when(tabs_left, |body| body.flex_row_reverse())
+            .child(self.terminal_body_tracker())
             .child(panes)
-            .when(self.terminal_tabs_shown(), |body| body.child(self.terminal_tabs_list(tabs_left, window.current_view(), cx)))
+            .when_some(tabs_width, |body, width| body.child(self.terminal_tabs_list(tabs_left, width, window.current_view(), cx)).child(self.terminal_tabs_sash(tabs_left, width, cx)))
+            .children(self.terminal_tabs_sash_drag(tabs_left, cx))
     }
 
     pub(super) fn terminal_pane(&self, id: u32, border_left: bool, border: gpui::Rgba, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2093,14 +2102,15 @@ impl Workbench {
     }
 
     /// terminalTabsList.ts: one 22px row per terminal, `┌ ├ └` before the panes of a split group, the inline
-    /// Split and Kill actions on hover once the list is wide enough.
-    fn terminal_tabs_list(&self, at_left: bool, part: gpui::EntityId, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Split and Kill actions on hover once the list is wide enough, only the icons while it is narrow.
+    fn terminal_tabs_list(&self, at_left: bool, width: f32, part: gpui::EntityId, cx: &mut Context<Self>) -> impl IntoElement {
         let view = &self.terminal_view;
         let foreground = self.foreground_or("foreground");
         let active_id = view.group_active_instance_id();
         // terminal.css `.tabs-list-container`: `padding-top: var(--vscode-spacing-size40)`.
-        let mut list = div().id("terminal-tabs").debug_selector(|| "terminal-tabs".into()).w(px(TABS_DEFAULT_WIDTH)).h_full().pt(px(4.)).flex_none().flex().flex_col().overflow_y_scroll().border_color(self.color("panel.border"));
+        let mut list = div().id("terminal-tabs").debug_selector(|| "terminal-tabs".into()).w(px(width)).h_full().pt(px(4.)).flex_none().flex().flex_col().overflow_y_scroll().border_color(self.color("panel.border"));
         list = if at_left { list.border_r_1() } else { list.border_l_1() };
+        let has_text = tabs_sash::has_text(width);
         for group in &view.groups {
             for (index, &id) in group.instances.iter().enumerate() {
                 let Some(instance) = view.instance(id) else { continue };
@@ -2111,7 +2121,6 @@ impl Workbench {
                     _ => "├",
                 };
                 let active = Some(id) == active_id;
-                let description = self.terminal_description(instance);
                 let row = div()
                     .id(("terminal-tab", id as usize))
                     .relative()
@@ -2122,8 +2131,6 @@ impl Workbench {
                     .items_center()
                     .mx(px(self.pane_row_inset()))
                     .rounded(px(4.))
-                    // modernUI tabs.css: a .terminal-tabs-entry with text is padded 8px, not terminal.css's 10px.
-                    .px(px(8.))
                     .text_size(px(13.))
                     .cursor_pointer()
                     .text_color(foreground)
@@ -2133,16 +2140,29 @@ impl Workbench {
                     .when(active, |row| row.child(div().absolute().inset_0().rounded(px(4.)).border_l_1().border_color(self.color("terminal.tab.activeBorder"))))
                     // terminalTabsList.ts labels the tab `${prefix}$(icon) title`, one line of text: spaces, not a gap, around the icon.
                     .when(!prefix.is_empty(), |row| row.child(div().debug_selector(|| "terminal-tab-prefix".into()).flex_none().whitespace_nowrap().child(format!("{prefix} "))))
-                    .child(self.terminal_instance_icon(instance, foreground).debug_selector(|| "terminal-tab-icon".into()))
-                    .child(
-                        // iconlabel.css `.label-description`: margin-left .5em, opacity .7, font-size .9em.
-                        div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().child(div().debug_selector(move || format!("terminal-tab-title-{id}")).min_w_0().overflow_hidden().text_ellipsis().child(format!(" {}", instance.title()))).when(!description.is_empty(), |label| {
-                            label.child(super::icon_label::label_description().flex_none().opacity(0.7).child(description))
-                        }),
-                    )
-                    // terminalTabsList.ts `getDecoration`: the primary status's icon at the row's end, in its severity's color.
-                    .children(instance.primary_status().and_then(|status| status.icon.map(|icon| div().ml(px(5.)).child(self.terminal_status_icon(id, icon, self.terminal_status_color(status.severity).unwrap_or(foreground))))))
-                    .when(TABS_DEFAULT_WIDTH >= TABS_ACTIONBAR_MINIMUM_WIDTH, |row| {
+                    .map(|row| {
+                        let status = instance.primary_status().and_then(|status| Some((status.icon?, self.terminal_status_color(status.severity).unwrap_or(foreground))));
+                        if !has_text {
+                            // terminalTabsList.ts `renderElement`: without text the status icon takes the icon's place, centered (terminal.css).
+                            return row.justify_center().child(div().debug_selector(|| "terminal-tab-icon".into()).child(match status {
+                                Some((icon, color)) => self.terminal_status_icon(id, icon, self.terminal_icon_color(instance, color)),
+                                None => self.terminal_instance_icon(instance, foreground).into_any_element(),
+                            }));
+                        }
+                        let description = self.terminal_description(instance);
+                        // modernUI tabs.css: a .terminal-tabs-entry with text is padded 8px, not terminal.css's 10px.
+                        row.px(px(8.))
+                            .child(self.terminal_instance_icon(instance, foreground).debug_selector(|| "terminal-tab-icon".into()))
+                            .child(
+                                // iconlabel.css `.label-description`: margin-left .5em, opacity .7, font-size .9em.
+                                div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().child(div().debug_selector(move || format!("terminal-tab-title-{id}")).min_w_0().overflow_hidden().text_ellipsis().child(format!(" {}", instance.title()))).when(!description.is_empty(), |label| {
+                                    label.child(super::icon_label::label_description().flex_none().opacity(0.7).child(description))
+                                }),
+                            )
+                            // terminalTabsList.ts `getDecoration`: the primary status's icon at the row's end, in its severity's color.
+                            .children(status.map(|(icon, color)| div().ml(px(5.)).child(self.terminal_status_icon(id, icon, color))))
+                    })
+                    .when(tabs_sash::has_action_bar(width), |row| {
                         row.child(
                             // terminal.css: `.tabs-list .actions { display: none }`, `display: block` on the hovered row.
                             div()

@@ -235,6 +235,113 @@ fn a_row_hovered_when_the_tabs_list_goes_shows_no_actions_when_it_comes_back(cx:
     assert_eq!(actions_shown(cx), [false, false], "after the panel closed");
 }
 
+fn tabs_width(cx: &mut gpui::VisualTestContext) -> f32 {
+    f32::from(cx.debug_bounds("terminal-tabs").expect("two terminals show the tabs").size.width)
+}
+
+fn drag_tabs_sash(by: f32, cx: &mut gpui::VisualTestContext) {
+    let from = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+    let to = from + gpui::point(px(by), px(0.));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn stored_tabs_width(key: &str, workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Option<String> {
+    workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get(key).map(str::to_owned))
+}
+
+/// terminalTabbedView.ts `_handleOnDidSashChange`: the sash sizes the list within 46..500, the terminals take the rest,
+/// and the width snaps to icons only or to one that fits text.
+#[gpui::test]
+fn dragging_the_tabs_sash_resizes_the_list_and_stores_its_width(cx: &mut gpui::TestAppContext) {
+    use super::tabs_sash::WIDTH_HORIZONTAL_KEY;
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    cx.simulate_resize(size(px(1800.), px(768.)));
+    cx.run_until_parked();
+    let id = workbench.update(cx, |workbench, _| workbench.terminal_view.active_instance_id().unwrap());
+    let pane_width = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| f32::from(workbench.terminal_view.pane_bounds[&id].size.width));
+    let pane = pane_width(cx);
+    assert_eq!(tabs_width(cx), 120.);
+
+    drag_tabs_sash(-100., cx);
+    assert_eq!(tabs_width(cx), 220.);
+    assert_eq!(pane_width(cx), pane - 100., "the terminal gives the list its width");
+    assert_eq!(stored_tabs_width(WIDTH_HORIZONTAL_KEY, &workbench, cx).as_deref(), Some("220"));
+
+    drag_tabs_sash(-900., cx);
+    assert_eq!(tabs_width(cx), 500.);
+    drag_tabs_sash(430., cx);
+    assert_eq!(tabs_width(cx), 80., "70px is too narrow for text");
+    assert!(cx.debug_bounds(format!("terminal-tab-title-{id}").leak()).is_some());
+    drag_tabs_sash(30., cx);
+    assert_eq!(tabs_width(cx), 46.);
+    assert!(cx.debug_bounds(format!("terminal-tab-title-{id}").leak()).is_none(), "a narrow list shows icons only");
+    assert!(cx.debug_bounds("terminal-single-tab").is_some(), "the view title names the active terminal (`singleTerminalOrNarrow`)");
+    assert_eq!(stored_tabs_width(WIDTH_HORIZONTAL_KEY, &workbench, cx).as_deref(), Some("46"));
+}
+
+#[gpui::test]
+fn the_tabs_sash_is_at_the_right_of_a_list_at_the_left(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value("terminal.integrated.tabs.location", Some(&serde_json::json!("left")), config::service::Target::User, None, &[]).unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let (list, sash) = (cx.debug_bounds("terminal-tabs").unwrap(), cx.debug_bounds("terminal-tabs-sash").unwrap());
+    assert_eq!(sash.center().x, list.right());
+    drag_tabs_sash(40., cx);
+    assert_eq!(tabs_width(cx), 160.);
+}
+
+/// terminalTabbedView.ts `_handleOnDidSashReset`.
+#[gpui::test]
+fn a_double_click_on_the_tabs_sash_fits_the_labels_then_collapses_the_list(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    cx.simulate_resize(size(px(1800.), px(768.)));
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value("terminal.integrated.tabs.description", Some(&serde_json::json!("")), config::service::Target::User, None, &[]).unwrap();
+        for instance in &mut workbench.terminal_view.instances {
+            instance.user_title = Some("a name longer than the list".into());
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let double_click = |cx: &mut gpui::VisualTestContext| {
+        let position = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position, modifiers: gpui::Modifiers::none(), click_count: 2, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position, modifiers: gpui::Modifiers::none(), click_count: 2 });
+        cx.run_until_parked();
+        tabs_width(cx)
+    };
+    let ideal = double_click(cx);
+    assert!(ideal > 120., "{ideal}px fits the labels");
+    assert_eq!(double_click(cx), 46.);
+    assert_eq!(double_click(cx), ideal);
+}
+
+/// terminalTabbedView.ts `_getLastListWidth`: a panel beside the editors starts with a narrow list and keeps its own width.
+#[gpui::test]
+fn each_panel_orientation_keeps_its_own_tabs_width(cx: &mut gpui::TestAppContext) {
+    use super::tabs_sash::{WIDTH_HORIZONTAL_KEY, WIDTH_VERTICAL_KEY};
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    cx.simulate_resize(size(px(1800.), px(768.)));
+    let run = |command: &str, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command(command, Vec::new(), window, cx));
+        cx.run_until_parked();
+    };
+    run("workbench.action.positionPanelRight", cx);
+    assert_eq!(tabs_width(cx), 46.);
+    drag_tabs_sash(-100., cx);
+    assert_eq!(tabs_width(cx), 146.);
+    assert_eq!(stored_tabs_width(WIDTH_VERTICAL_KEY, &workbench, cx).as_deref(), Some("146"));
+    assert_eq!(stored_tabs_width(WIDTH_HORIZONTAL_KEY, &workbench, cx), None);
+    run("workbench.action.positionPanelBottom", cx);
+    assert_eq!(tabs_width(cx), 120.);
+}
+
 fn cwd_pair(folder: &str, cwd: Option<&str>) -> super::WorkspaceFolderCwdPair {
     let path = Path::new("/some-root").join(folder);
     let cwd = cwd.map_or_else(|| path.clone(), |cwd| Path::new("/some-root").join(cwd));
