@@ -64,13 +64,13 @@ Release builds with default settings, the same built-in extensions in RSCode and
 ## Coverage
 
 <!-- coverage:start -->
-**646 of 678 items done (95%).** 410 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1. The other 32 work, with open gaps listed below. 156 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+**647 of 678 items done (95%).** 411 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1. The other 31 work, with open gaps listed below. 156 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
-    "Matches VS Code 1:1" : 410
-    "Works, with open gaps" : 32
+    "Matches VS Code 1:1" : 411
+    "Works, with open gaps" : 31
     "Work items still open" : 0
     "Left out on purpose" : 156
 ```
@@ -81,7 +81,7 @@ pie showData
 |---|---:|---:|---:|---|
 | Platform services: files, configuration, keybindings, windows, updates | 61 | 8 | 43 | `█████████████████░░░` 88% |
 | Workbench features: debug, Git, terminal, search, settings, extensions view | 65 | 8 | 34 | `█████████████████░░░` 89% |
-| Workbench services: editors, views, layout, themes, storage | 59 | 8 | 30 | `█████████████████░░░` 88% |
+| Workbench services: editors, views, layout, themes, storage | 60 | 7 | 30 | `█████████████████░░░` 89% |
 | Built-in extensions: languages, themes, Git, Markdown, npm | 89 | 1 | 6 | `███████████████████░` 98% |
 | Extension API: the calls extensions make into the editor | 57 | 2 | 31 | `███████████████████░` 96% |
 | Editor features: find, folding, suggest, hover, multi-cursor | 57 | 0 | 3 | `████████████████████` 100% |
@@ -91,7 +91,7 @@ pie showData
 | Whole-app checks: look, memory, no telemetry, Open VSX gallery | 5 | 0 | 0 | `████████████████████` 100% |
 | Text editor core: model, view, cursor | 1 | 1 | 2 | `██████████░░░░░░░░░░` 50% |
 | Port-only features: settings import from VS Code | 1 | 0 | 0 | `████████████████████` 100% |
-| **All** | **410** | **32** | **156** | `██████████████████░░` 92% |
+| **All** | **411** | **31** | **156** | `██████████████████░░` 92% |
 
 "Matches 1:1" means upstream's tests or a named check against VS Code pass. The chart counts each part once, even when several issues describe its gaps.
 
@@ -128,7 +128,6 @@ pie showData
 | `workbench/services/history` | 1 | [#173](https://github.com/rokartur/rscode/issues/173) |
 | `workbench/services/storage` | 1 | [#240](https://github.com/rokartur/rscode/issues/240) |
 | `workbench/services/textfile` | 1 | [#719](https://github.com/rokartur/rscode/issues/719) |
-| `workbench/services/textMate` | 1 | [#649](https://github.com/rokartur/rscode/issues/649) |
 
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
