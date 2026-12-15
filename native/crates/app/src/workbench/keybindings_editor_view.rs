@@ -5,7 +5,6 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -618,11 +617,12 @@ impl Workbench {
     pub(super) fn modal_blocks_command(&self, resolution: &Resolution, window: &Window) -> bool {
         let Resolution::KbFound { command, .. } = resolution else { return false };
         let use_modal = self.setting("workbench.editor.useModal");
+        let always_modal = self.modal_shows(super::modal_editor_group::APPEARANCE_EDITOR_PATH);
         self.modal_group_focused(window)
             && command.starts_with("workbench.")
             && !MODAL_ALLOWED_COMMANDS.contains(&command.as_str())
             && use_modal != json!("all")
-            && use_modal != json!("off")
+            && (always_modal || use_modal != json!("off"))
     }
 
     pub(super) fn keybindings_editor_focused(&self, window: &Window) -> bool {
@@ -631,7 +631,7 @@ impl Workbench {
     }
 
     /// The context keys of the editor (`inKeybindings` and its widgets').
-    pub(super) fn keybindings_editor_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn keybindings_editor_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if !self.keybindings_editor_focused(window) {
             return;
         }
@@ -901,6 +901,7 @@ impl Workbench {
             Some(super::modal_editor_group::SETTINGS_EDITOR_PATH) => (self.settings_editor.modal_focus.clone(), self.settings_editor_pane(width, height, window, cx)),
             Some(super::modal_editor_group::PROFILES_EDITOR_PATH) => self.profiles_editor_part(width, height, window, cx),
             Some(super::modal_editor_group::WORKSPACE_TRUST_EDITOR_PATH) => self.workspace_trust_editor_part(window, cx),
+            Some(super::modal_editor_group::APPEARANCE_EDITOR_PATH) => self.appearance_editor_part(window, cx),
             _ => (self.keybindings_editor.modal_focus.clone(), self.keybindings_editor_pane(width, height, window, cx).into_any_element()),
         };
         let measure = canvas(
@@ -929,14 +930,23 @@ impl Workbench {
         let viewport = window.viewport_size();
         let (window_width, window_height) = (f32::from(viewport.width), f32::from(viewport.height));
         let available_height = (window_height - TITLE_BAR_HEIGHT).max(0.);
-        let (width, height) = match self.keybindings_editor.maximized {
-            true => ((window_width - MODAL_MAXIMIZED_PADDING).max(0.), (available_height - TITLE_BAR_HEIGHT.max(MODAL_MAXIMIZED_PADDING)).max(0.)),
-            false => ((window_width * 0.8).min(MODAL_MAX_WIDTH), (available_height * 0.8).min(MODAL_MAX_HEIGHT)),
+        let compact_header = self.modal_compact_header();
+        let can_maximize = self.modal_can_maximize();
+        let header_height = if compact_header { 40. } else { MODAL_HEADER_HEIGHT + 1. };
+        let (width, height) = match self.modal_fit_content_size() {
+            Some((content_width, content_height)) => {
+                let maximized_height = (available_height - TITLE_BAR_HEIGHT.max(MODAL_MAXIMIZED_PADDING)).max(0.);
+                let width = content_width.min(window_width).max(0.);
+                let height = (content_height + header_height + 2.).min(maximized_height).min(available_height);
+                (width, height)
+            }
+            None if can_maximize && self.keybindings_editor.maximized => ((window_width - MODAL_MAXIMIZED_PADDING).max(0.), (available_height - TITLE_BAR_HEIGHT.max(MODAL_MAXIMIZED_PADDING)).max(0.)),
+            None => ((window_width * 0.8).min(MODAL_MAX_WIDTH), (available_height * 0.8).min(MODAL_MAX_HEIGHT)),
         };
         let height = height.min(available_height);
         let left = ((window_width - width) / 2.).round();
         let top = ((window_height - height) / 2.).max(TITLE_BAR_HEIGHT).round();
-        let editor_height = height - 2. - MODAL_HEADER_HEIGHT - 1.;
+        let editor_height = height - 2. - header_height;
         let editor = editor(self, width - 2., editor_height, window, cx);
         // The editor actions see the context of the modal group's text editor. editor.contribution.ts
         // `enableInModalMode`: of the built-in editor title actions only a diff's Previous and Next Change and Reopen as Text.
@@ -994,8 +1004,10 @@ impl Workbench {
     }
 
     /// `.modal-editor-header`: the editor's icon and title, and the `ModalEditorTitle` actions.
-    fn modal_header(&self, header: ModalHeader, context: HashMap<String, Value>, diff_actions: Vec<(f64, String, gpui::Stateful<gpui::Div>)>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn modal_header(&self, header: ModalHeader, context: crate::contextkey::KeyContext, diff_actions: Vec<(f64, String, gpui::Stateful<gpui::Div>)>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let foreground = self.foreground_or("titleBar.activeForeground");
+        let compact_header = self.modal_compact_header();
+        let can_maximize = self.modal_can_maximize();
         let can_move_to_editor_area = self.modal_can_move_to_editor_area();
         let (mut editor_actions, more) = self.modal_editor_menu_actions(&header.args, context, foreground, cx);
         editor_actions.extend(diff_actions);
@@ -1015,27 +1027,28 @@ impl Workbench {
         let maximize_title = if self.keybindings_editor.maximized { "Restore Modal Editor" } else { "Maximize Modal Editor" };
         div()
             .id("modal-editor-header")
-            // modalEditorPart.css: 32px plus the 1px bottom border (content-box).
-            .h(px(MODAL_HEADER_HEIGHT + 1.))
+            // modalEditorPart.css: 32px plus 1px bottom border, or 40px without border in compact-header mode.
+            .h(px(if compact_header { 40. } else { MODAL_HEADER_HEIGHT + 1. }))
             .flex_none()
             .flex()
             .items_center()
             .pl(px(10.))
             .pr(px(8.))
-            .bg(self.color("titleBar.activeBackground"))
+            .bg(self.color(if compact_header { "editor.background" } else { "titleBar.activeBackground" }))
             .text_color(foreground)
-            .border_b_1()
-            .border_color(self.theme.color("titleBar.border").unwrap_or(transparent()))
+            .when(!compact_header, |row| row.border_b_1().border_color(self.theme.color("titleBar.border").unwrap_or(transparent())))
             .on_click(cx.listener(|workbench, event: &gpui::ClickEvent, _, cx| {
-                // A double click on the header toggles maximized.
-                if event.click_count() == 2 {
+                // A double click on the header toggles maximized when allowed.
+                if event.click_count() == 2 && workbench.modal_can_maximize() {
                     workbench.keybindings_editor.maximized = !workbench.keybindings_editor.maximized;
                     cx.notify();
                 }
             }))
             .map(|row| match header.resource {
                 Some(resource) => row.child(div().flex_1().min_w_0().flex().items_center().text_size(px(12.)).child(resource)),
-                None => row.child(self.icon(header.icon, 16., 16., foreground).mr(px(6.))).child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).truncate().child(header.title)),
+                None => row
+                    .when(!compact_header && !header.icon.is_empty(), |row| row.child(self.icon(header.icon, 16., 16., foreground).mr(px(6.))))
+                    .child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).truncate().child(header.title)),
             })
             // `ModalEditorEditorTitle`, then a separator and `ModalEditorTitle`, 4px apart; the separator only
             // follows editor actions.
@@ -1051,13 +1064,13 @@ impl Workbench {
                 row.when(shown, |row| row.child(div().flex().items_center().gap(px(4.)).children(editor_actions.into_iter().map(|(_, _, action)| action)).children(more))).when(shown, |row| row.child(div().mx(px(4.)).w(px(1.)).h(px(16.)).bg(foreground).opacity(0.3)))
             })
             .when(can_move_to_editor_area, |row| row.child(action("open-in-product", "Open Modal Editor in Main Window", "workbench.action.moveModalEditorToMain", Vec::new())))
-            .child(action(if self.keybindings_editor.maximized { "screen-normal" } else { "screen-full" }, maximize_title, "workbench.action.toggleModalEditorMaximized", Vec::new()).ml(px(4.)))
+            .when(can_maximize, |row| row.child(action(if self.keybindings_editor.maximized { "screen-normal" } else { "screen-full" }, maximize_title, "workbench.action.toggleModalEditorMaximized", Vec::new()).ml(px(4.))))
             .child(action("close", "Close Modal Editor", CLOSE_MODAL_COMMAND, Vec::new()).ml(px(4.)))
     }
 
     /// modalEditorPart.ts `createEditorActions(MenuId.ModalEditorEditorTitle)`: the menu's `navigation` items with
     /// their orders, and a `...` with its other groups.
-    fn modal_editor_menu_actions(&self, args: &[Value], context: HashMap<String, Value>, foreground: gpui::Rgba, cx: &mut Context<Self>) -> (Vec<(f64, String, gpui::Stateful<gpui::Div>)>, Option<gpui::Stateful<gpui::Div>>) {
+    fn modal_editor_menu_actions(&self, args: &[Value], context: crate::contextkey::KeyContext, foreground: gpui::Rgba, cx: &mut Context<Self>) -> (Vec<(f64, String, gpui::Stateful<gpui::Div>)>, Option<gpui::Stateful<gpui::Div>>) {
         let menu = crate::menus::MenuId::ModalEditorEditorTitle;
         let mut buttons = Vec::new();
         for item in self.menus.iter().filter(|item| item.menu == menu && item.group == "navigation" && item.when.as_ref().is_none_or(|when| when.evaluate(&context))) {

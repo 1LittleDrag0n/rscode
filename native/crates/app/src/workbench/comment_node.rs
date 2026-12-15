@@ -55,7 +55,7 @@ impl Workbench {
     }
 
     /// The context of a comment's menus: the thread's keys and `comment`, its `contextValue`.
-    fn comment_context(&self, controller: u64, thread: &Thread, comment: &Value, window: &Window) -> std::collections::HashMap<String, Value> {
+    fn comment_context(&self, controller: u64, thread: &Thread, comment: &Value, window: &Window) -> crate::contextkey::KeyContext {
         let mut context = self.comment_thread_context(controller, thread, window);
         if let Some(value) = comment["contextValue"].as_str() {
             context.insert("comment".into(), json!(value));

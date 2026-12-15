@@ -99,6 +99,30 @@ fn workbench_diff_opens_a_diff_editor_of_two_files(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// diffEditorOptions.ts: changing the algorithm invalidates a cached diff even with unchanged models.
+#[gpui::test]
+fn diff_algorithm_switches_between_package_and_builtin(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-algorithm", cx);
+    // Notebook files also reach the text diff path here (there is no notebook cell diff widget).
+    std::fs::write(dir.join("a.ipynb"), "").unwrap();
+    std::fs::write(dir.join("b.ipynb"), "{\"cells\":[],\"metadata\":{},\"nbformat\":4,\"nbformat_minor\":5}\n").unwrap();
+    let (a, b) = (file_uri(&dir.join("a.ipynb")), file_uri(&dir.join("b.ipynb")));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a.clone(), b.clone()], window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| {
+        let insertion = |workbench: &Workbench| workbench.editors.active_diff().unwrap().diff.as_ref().unwrap().diff.changes[0].original.is_empty();
+        assert!(insertion(workbench));
+        // mainThreadDocumentDiff.ts explicitly requests advanced.
+        assert_eq!(workbench.compute_document_diff(&a, &b, true, 0, false)["changes"][0]["originalRange"]["endLineNumber"], 2);
+        for (algorithm, package) in [("advanced", false), ("advanced-external", true), ("experimental", false), ("advanced-wasm", true), ("legacy", false), ("smart", false)] {
+            workbench.settings.lock().unwrap().update_value_derived("diffEditor.diffAlgorithm", Some(&json!(algorithm))).unwrap();
+            workbench.update_diff_editor();
+            assert_eq!(insertion(workbench), package, "{algorithm}");
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn compute_document_diff_answers_with_line_ranges_and_inner_changes(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("diff-document", cx);

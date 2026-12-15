@@ -649,7 +649,7 @@ impl Workbench {
         let moved = self.editors.active().is_some_and(|editor| editor.selections != selections_before);
         self.marked_text = None;
         let source = change.as_ref().map_or("keyboard", |change| edit_source(&change.reason));
-        self.model_content_changed(change, Cursor { moved, source, reveal: Reveal::All }, cx);
+        self.editor_content_changed(change, Cursor { moved, source, reveal: Reveal::All }, cx);
         Outcome::Ready(Ok(Value::Null))
     }
 

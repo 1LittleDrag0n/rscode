@@ -495,8 +495,9 @@ impl Workbench {
         let model = |side: &Side| self.editors.model(&side.scheme, &side.path);
         let synced = if let (Some(base), Some(input1), Some(input2), Some(result)) = (model(&merge.base), model(&merge.input1.side), model(&merge.input2.side), model(&merge.result)) {
             let versions = (base.text_model().version_id, input1.text_model().version_id, input2.text_model().version_id);
-            if merge.model.as_ref().is_none_or(|model| model.versions != versions) {
-                let mut new = MergeModel::new(versions, base.document().lines.clone(), input1.document().lines.clone(), input2.document().lines.clone());
+            let algorithm = crate::diff_editor::diff_algorithm(&self.setting("mergeEditor.diffAlgorithm"));
+            if merge.model.as_ref().is_none_or(|model| model.versions != versions || model.algorithm != algorithm) {
+                let mut new = MergeModel::new(versions, base.document().lines.clone(), input1.document().lines.clone(), input2.document().lines.clone(), algorithm);
                 new.alternative_version_id = result.alternative_version_id();
                 merge.model = Some(new);
             }
@@ -681,7 +682,7 @@ impl Workbench {
     }
 
     /// The context keys of an active merge editor (mergeEditor.ts `_ctx*`, common/mergeEditor.ts).
-    pub(in crate::workbench) fn insert_merge_editor_context(&self, context: &mut std::collections::HashMap<String, Value>, window: &Window) {
+    pub(in crate::workbench) fn insert_merge_editor_context(&self, context: &mut crate::contextkey::KeyContext, window: &Window) {
         let Some(merge) = self.editors.active_merge() else { return };
         let layout = self.merge_layout();
         context.insert("activeEditor".into(), json!("mergeEditor"));

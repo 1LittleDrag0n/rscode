@@ -636,9 +636,9 @@ impl Workbench {
     }
 }
 
-/// The embedded diff editor's options: `ignoreTrimWhitespace` false, the advanced algorithm.
+/// quickDiffWidget.ts fixes `ignoreTrimWhitespace` to false and `diffAlgorithm` to advanced-wasm.
 fn inline_diff(original: &OpenEditor, modified: &OpenEditor) -> diff::LinesDiff {
-    let options = diff::DiffOptions { ignore_trim_whitespace: false, max_computation_time_ms: 5000, compute_moves: false, extend_to_subwords: false };
+    let options = diff::DiffOptions { max_computation_time_ms: 5000, ..Default::default() };
     diff::compute_diff(&original.document().lines, &modified.document().lines, options)
 }
 

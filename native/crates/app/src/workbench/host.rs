@@ -74,7 +74,7 @@ impl Workbench {
     }
 
     /// contextkeys.ts `IsMainWindowFullscreenContext`.
-    pub(super) fn host_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn host_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         context.insert("isFullscreen".into(), Value::Bool(window.is_fullscreen()));
         context.insert("isWindowAlwaysOnTop".into(), Value::Bool(is_always_on_top(window)));
     }

@@ -28,6 +28,7 @@ impl Workbench {
             ),
             OpenError::NotFound => ("error", "editorError.foreground", "The editor could not be opened because the file was not found.".into(), &["Create File"]),
             OpenError::Failed => ("error", "editorError.foreground", "The editor could not be opened due to an unexpected error. Please consult the log for more details.".into(), &["Try Again", "Show Logs"]),
+            OpenError::Info(message) => ("info", "editorInfo.foreground", message, &["Try Again", "Show Logs"]),
         };
         let mut bar = div().flex();
         for (index, label) in buttons.iter().copied().enumerate() {
@@ -105,7 +106,10 @@ impl Workbench {
                 }
             }
             (Some(OpenError::Failed), "Try Again") => self.reopen_file_editor(&scheme, &path, false, false, cx),
+            (Some(OpenError::Failed | OpenError::Info(_)), "Show Logs") => drop(self.execute_command("workbench.action.showWindowLog", Vec::new(), window, cx)),
             (Some(OpenError::Failed), _) => drop(self.execute_command("workbench.action.showWindowLog", Vec::new(), window, cx)),
+            // `group.openEditor(input)`: a restored webview is resolved again (webview_panels.rs).
+            (Some(OpenError::Info(_)), _) => self.retry_webview_restore(&scheme, &path, cx),
             (None, _) => {}
         }
     }

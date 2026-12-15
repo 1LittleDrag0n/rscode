@@ -124,7 +124,7 @@ impl Workbench {
     }
 
     /// debugContext.ts `getContextForVariable` with the variable's name, value and type.
-    fn visualizer_when_context(&self, row: &RowKey, variable: &Variable, window: &Window) -> HashMap<String, Value> {
+    fn visualizer_when_context(&self, row: &RowKey, variable: &Variable, window: &Window) -> crate::contextkey::KeyContext {
         let mut context = self.key_context(window);
         let menu_row = VariableMenuRow::Variable { menu: MenuId::DebugVariablesContext, session: row.0.clone(), parent_reference: row.1, variable: variable.clone() };
         self.variable_menu_context(&menu_row, &mut context);

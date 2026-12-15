@@ -83,12 +83,15 @@ impl Workbench {
     /// `resolveMimeTypes`: the output's mimes with their renderers (notebook/renderers.rs `output_mime_types`), in
     /// the display order Change Presentation left, with the renderers it picked first.
     pub(in crate::workbench) fn output_presentations(&self, view_type: &str, output: &notebook::Output) -> Vec<(String, Option<Renderer>)> {
+        self.output_presentations_with(view_type, output, &renderers::renderers(&self.extensions))
+    }
+
+    pub(in crate::workbench) fn output_presentations_with(&self, view_type: &str, output: &notebook::Output, renderers: &[Renderer]) -> Vec<(String, Option<Renderer>)> {
         let setting = self.setting("notebook.displayOrder");
         let display_order: Vec<String> = match &self.notebook_views.mime_order {
             Some((from, order)) if *from == setting => order.clone(),
             _ => setting.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
         };
-        let renderers = renderers::renderers(&self.extensions);
         let mimes: Vec<&str> = output.items.iter().map(|item| item.mime.as_str()).collect();
         let preferred = |mime: &str| self.notebook_views.preferred_renderers.get(&(view_type.to_owned(), mime.to_owned())).map(String::as_str);
         renderers::output_mime_types(&display_order, &mimes, &renderers, preferred).into_iter().map(|(mime, renderer)| (mime.to_owned(), renderer.cloned())).collect()
@@ -329,6 +332,49 @@ fn output_text(cell: &notebook::Cell, index: usize, mime: Option<&str>) -> Optio
         return Some(text.trim().to_owned());
     }
     Some(output_item_text(&item.mime, &item.data))
+}
+
+impl Workbench {
+    /// cellOutputTextHelper.ts `getAllOutputsText` (1.151.0): the text of each output in the mime its presentation
+    /// picked (the first with a renderer, an output without one skipped), a picked image or missing item read from
+    /// the first item that is no image, the stream outputs from one on joined; several under `Cell output N of M`.
+    pub(in crate::workbench) fn cell_outputs_text(&self, view_type: &str, cell: &notebook::Cell) -> String {
+        all_outputs_text(cell, |output| self.output_presentations(view_type, output).into_iter().find(|(_, renderer)| renderer.is_some()).map(|(mime, _)| mime))
+    }
+}
+
+/// `getAllOutputsText` with the picked mime of each output.
+pub(in crate::workbench) fn all_outputs_text(cell: &notebook::Cell, picked: impl Fn(&notebook::Output) -> Option<String>) -> String {
+    let mut texts = Vec::new();
+    let mut index = 0;
+    while index < cell.outputs.len() {
+        let output = &cell.outputs[index];
+        index += 1;
+        let Some(mime) = picked(output) else { continue };
+        let mut item = output.items.iter().find(|item| item.mime == mime);
+        if item.is_none() || mime.starts_with("image") {
+            item = output.items.iter().find(|item| !item.mime.starts_with("image"));
+        }
+        let Some(item) = item else { continue };
+        if is_text_stream_mime(&mime) {
+            // `getOutputStreamText`: the stream outputs from this one on, counted to skip.
+            let mut text = String::new();
+            for output in &cell.outputs[index - 1..] {
+                let Some(stream) = output.items.iter().find(|item| is_text_stream_mime(&item.mime)) else { break };
+                text.push_str(&String::from_utf8_lossy(&stream.data));
+                index += 1;
+            }
+            index -= 1;
+            texts.push(text.trim().to_owned());
+        } else {
+            texts.push(output_item_text(&mime, &item.data));
+        }
+    }
+    match texts.len() {
+        0 => String::new(),
+        1 => texts.remove(0),
+        count => texts.iter().enumerate().map(|(index, text)| format!("Cell output {} of {count}\n{text}", index + 1)).collect::<Vec<_>>().join("\n"),
+    }
 }
 
 /// `getOutputText`: the first 100000 bytes, an error as its stack (or name and message) without ANSI colors.

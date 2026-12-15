@@ -432,7 +432,7 @@ fn keybindings_troubleshooting_logs_to_the_window_log(cx: &mut TestAppContext) {
     run(&workbench, cx, "workbench.action.toggleKeybindingsLog");
     assert_eq!(shown_text(&workbench, cx).map(|(id, _)| id), Some(crate::output::WINDOW_LOG_ID.to_owned()));
     let press = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, cx| workbench.dispatch_key(&gpui::Keystroke::parse("cmd-k").unwrap(), window, cx));
+        workbench.update_in(cx, |workbench, window, cx| workbench.dispatch_key(&gpui::Keystroke::parse("cmd-k").unwrap(), true, window, cx));
     };
     press(&workbench, cx);
     let lines = std::fs::read_to_string(&log).unwrap();

@@ -2,7 +2,6 @@
 //! tests and their error messages, beside the opened row's message or output.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, Window, div, prelude::*, px};
@@ -359,7 +358,12 @@ impl Workbench {
     pub(super) fn open_coverage_element(&mut self, element: &ResultsElement, cx: &mut Context<Self>) {
         let ResultsElement::Coverage { result, task } = element else { return };
         match self.is_coverage_open(element) {
-            true => self.testing.coverage.selected = None,
+            // testCoverageService.ts `closeCoverage`: the results row's label, the editors' coverage and the
+            // Test Coverage view all follow.
+            true => {
+                self.testing.coverage.selected = None;
+                cx.notify();
+            }
             false => self.open_coverage(result, *task, true, cx),
         }
     }
@@ -568,7 +572,7 @@ impl Workbench {
     }
 
     /// listService.ts keys of the focused results tree: `listFocus` and the focused row's `treeElement*` keys.
-    pub(super) fn testing_results_list_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn testing_results_list_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if !self.testing_view.results_focus.is_focused(window) {
             return;
         }
@@ -1215,7 +1219,7 @@ impl Workbench {
         let element = ResultsElement::Message { result: result.clone(), task: *task, test: test.clone(), message: *message };
         let item = &self.result_by_id(result)?.items[test];
         let value = &item.tasks[*task].messages[*message];
-        let mut context: HashMap<String, Value> = self.key_context(window);
+        let mut context: crate::contextkey::KeyContext = self.key_context(window);
         context.insert("testMessage".into(), json!(value["contextValue"].as_str().unwrap_or_default()));
         context.insert("testResultOutdated".into(), json!(item.retired));
         let first = menu_actions(&self.menus, MenuId::TestMessageContent, &context).into_iter().find_map(|action| match action {

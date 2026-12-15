@@ -2,7 +2,7 @@
 // Drives the reference and the port through the same steps with cua-driver and saves window screenshots of both,
 // for states a still pixel-check frame cannot reach (inline editors, dialogs, drags). Run on the Studio.
 // Usage: port/tools/ui-pair <out-dir> <steps.json> [dark|light|hc|hclight|dark2026|light2026]   (env REF = reference checkout,
-// default ~/Developer/vscode-ref-1.150.0; env FOLDER = folder to open, default a copy of port/fixtures/workspace, empty for an empty window;
+// default ~/Developer/vscode-ref-1.151.0; env FOLDER = folder to open, default a copy of port/fixtures/workspace, empty for an empty window;
 // env FILE = file to open, relative to the folder; env ONLY = "reference" or "port" to run one of them; env ARGS = more arguments for both, space separated;
 // env SETTINGS = a JSON object of user settings for both; env USER_TASKS = a tasks.json file both get as their user tasks)
 // Steps, in window points (both windows are 1024x768):
@@ -44,7 +44,7 @@ const [outDir, stepsFile, themeName = 'dark'] = process.argv.slice(2);
 const steps: Step[] = JSON.parse(readFileSync(stepsFile, 'utf8'));
 /** Windows `otherWindow` found: never taken for a sheet. */
 const otherWindowIds = new Set<number>();
-const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.150.0');
+const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.151.0');
 const themes: Record<string, [string, string]> = {
 	dark: ['Default Dark Modern', 'Dark Modern'],
 	light: ['Default Light Modern', 'Light Modern'],

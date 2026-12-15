@@ -2,6 +2,9 @@
 //! moved it to, with the containers generated for views moved to a new entry (`workbench.views.service.<location>.<uuid>`),
 //! and layoutActions.ts Move View, Move Focused View and Reset Focused View Location.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, PromptLevel, Stateful, StatefulInteractiveElement, Styled, Window};
 use serde_json::{Value, json};
 
@@ -18,6 +21,14 @@ use crate::quick_input::{Entry, Item, Kind, QuickInput};
 
 #[cfg(test)]
 mod tests;
+
+/// The stored `views.customizations` text and what it parses to.
+pub(super) type CustomizationsCache = RefCell<Option<(Option<String>, Rc<Value>)>>;
+// How often the movable view list was built (tests): the cache must keep this at one build per input.
+#[cfg(test)]
+thread_local! {
+    static MOVABLE_VIEWS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// viewDescriptorService.ts `VIEWS_CUSTOMIZATIONS`, in profile storage.
 pub(super) const VIEWS_CUSTOMIZATIONS_KEY: &str = "views.customizations";
@@ -82,14 +93,27 @@ enum Destination {
 
 impl Workbench {
     /// `views.customizations` with its three maps, as `getStoredViewCustomizationsValue` parses it.
-    pub(super) fn view_customizations(&self) -> Value {
-        let stored: Option<Value> = self.profile_storage.lock().unwrap().get(VIEWS_CUSTOMIZATIONS_KEY).and_then(|stored| serde_json::from_str(stored).ok());
-        let mut customizations = stored.filter(Value::is_object).unwrap_or_else(|| json!({}));
+    // Parsed once per stored value: `key_context` asks for every movable view's container.
+    pub(super) fn view_customizations(&self) -> Rc<Value> {
+        let storage = self.profile_storage.lock().unwrap();
+        let stored = storage.get(VIEWS_CUSTOMIZATIONS_KEY);
+        let mut cache = self.view_customizations_cache.borrow_mut();
+        if let Some((text, customizations)) = cache.as_ref()
+            && text.as_deref() == stored
+        {
+            return customizations.clone();
+        }
+        let stored = stored.map(str::to_owned);
+        drop(storage);
+        let parsed: Option<Value> = stored.as_deref().and_then(|stored| serde_json::from_str(stored).ok());
+        let mut customizations = parsed.filter(Value::is_object).unwrap_or_else(|| json!({}));
         for key in ["viewContainerLocations", "viewLocations", "viewContainerBadgeEnablementStates"] {
             if !customizations[key].is_object() {
                 customizations[key] = json!({});
             }
         }
+        let customizations = Rc::new(customizations);
+        *cache = Some((stored, customizations.clone()));
         customizations
     }
 
@@ -99,7 +123,24 @@ impl Workbench {
 
     /// The views with `canMoveView`, in their containers' order: the side bar's, the panel's, then the extensions'
     /// tree views.
-    pub(super) fn movable_views(&self) -> Vec<MovableView> {
+    pub(super) fn movable_views(&self) -> Rc<[MovableView]> {
+        if let Some(views) = self.movable_views_cache.borrow().as_ref() {
+            return views.clone();
+        }
+        let views: Rc<[MovableView]> = self.build_movable_views().into();
+        *self.movable_views_cache.borrow_mut() = Some(views.clone());
+        views
+    }
+
+    /// Where `movable_views` counts its builds in tests, so a test can tell a rebuild from a cached list.
+    #[cfg(test)]
+    pub(super) fn movable_views_builds(&self) -> usize {
+        MOVABLE_VIEWS_BUILDS.with(|builds| builds.get())
+    }
+
+    fn build_movable_views(&self) -> Vec<MovableView> {
+        #[cfg(test)]
+        MOVABLE_VIEWS_BUILDS.with(|builds| builds.set(builds.get() + 1));
         let view = |id, name, default_container, icon| MovableView { id, name, default_container, icon };
         let mut views = vec![
             view(OPEN_EDITORS_VIEW, "Open Editors", EXPLORER_CONTAINER, "book"),
@@ -151,7 +192,7 @@ impl Workbench {
     }
 
     pub(super) fn movable_view(&self, id: &str) -> Option<MovableView> {
-        self.movable_views().into_iter().find(|view| view.id == id)
+        self.movable_views().iter().find(|view| view.id == id).copied()
     }
 
     /// viewPane.ts `getIcon`: the view's `containerIcon`, else views.ts `defaultViewIcon`.
@@ -239,7 +280,7 @@ impl Workbench {
     // Upstream sorts a container's views by descriptor `order` (none last); the movable views' order matches it for
     // the Explorer's views moved beside a panel view (move-view.json), not in general (port/notes.md).
     pub(super) fn views_in(&self, container: &str) -> Vec<MovableView> {
-        self.movable_views().into_iter().filter(|view| self.view_container(view) == container).collect()
+        self.movable_views().iter().filter(|view| self.view_container(view) == container).copied().collect()
     }
 
     /// `hideIfEmpty`: the Explorer, Search and Source Control leave the activity bar while none of their views shows.
@@ -268,7 +309,7 @@ impl Workbench {
         if from == container {
             return;
         }
-        let mut customizations = self.view_customizations();
+        let mut customizations = Rc::unwrap_or_clone(self.view_customizations());
         let locations = customizations["viewLocations"].as_object_mut().expect("normalized above");
         match container == view.default_container {
             true => drop(locations.remove(view.id)),
@@ -301,7 +342,7 @@ impl Workbench {
     /// `moveViewToLocation`: a new generated container in the part, the view moved into it.
     pub(super) fn move_view_to_location(&mut self, view: &str, part: Part, cx: &mut Context<Self>) -> &'static str {
         let id = static_id(&format!("{GENERATED_PREFIX}.{}.{}", location_name(part), crate::debug::generate_uuid()));
-        let mut customizations = self.view_customizations();
+        let mut customizations = Rc::unwrap_or_clone(self.view_customizations());
         customizations["viewContainerLocations"][id] = json!(location_code(part));
         self.save_view_customizations(&customizations);
         self.move_view_to_container(view, id, cx);

@@ -9,7 +9,7 @@ How a build becomes the app a user downloads, and how an installed app replaces 
 | `port/tools/app-files.ts` | The app folder, the same on every OS: `buildProduct`, `copyAppFiles`, `rebuildNativeModule`, `displayVersion`, `writeFeedEntries`. |
 | `port/tools/shipped-files.ts` | Which built-in extensions and packages ship. `port/tools/telemetry-source-check` reads the same list, so the check covers what ships. |
 | `port/tools/package-app` | macOS: the bundle around the app folder, Info.plist, the icon, signing, notarization, the update zip, the feed entries. |
-| `port/tools/package-linux` | Linux: the archive folder, the `.tar.gz`, the AppImage (`port/tools/linux/appimage`), the `.deb` (`port/tools/linux/deb`), the `.rpm` (`port/tools/linux/rpm`), the feed entries. |
+| `port/tools/package-linux` | Linux: the archive folder, the `.tar.gz`, the AppImage and its `.zsync` (`port/tools/linux/appimage`), the `.deb` (`port/tools/linux/deb`), the `.rpm` (`port/tools/linux/rpm`), the feed entries. |
 | `app/src/update.rs` | The update service: states, schedule, the feed check, the download. |
 | `app/src/update/install.rs` | What Squirrel.Mac does upstream: the writable check, verification, the helper that swaps the bundle. |
 | `app/src/update/unattended_restart.rs` | The scheduler that restarts to apply an update while the screen is locked (`unattendedRestartScheduler.ts`). |
@@ -91,6 +91,17 @@ The helper is the app's own executable: `app/src/main.rs` hands `app/src/update/
 
 **Trap:** the feed's platform is `exthost/src/stores/mod.rs::CURRENT_TARGET_PLATFORM`, fixed at compile time: an x64 build under Rosetta stays on the x64 feed. Linux and Windows have no apply path. A found update waits in `AvailableForDownload`, and Download opens `downloadUrl` (the latest release's page) in the browser, else the archive's link (`updateService.linux.ts`). `spawn_helper` on Windows only fails. No feed names the AppImage, the `.deb` or the `.rpm`.
 
+## Flatpak and Snap previews
+
+After `port/tools/package-linux`, run `port/tools/linux/store-packages native/target/RSCode-linux-x64` on x64 or replace `x64` with `arm64` on arm64. Install `snapd` and `flatpak` on the builder. The script stages one private copy, removes `updateUrl` from its product metadata and writes `.snap` and `.flatpak` beside the archive. Insiders uses the Flatpak beta branch and Snap grade devel. The archive keeps its feed.
+
+Only install local files from a trusted build. Neither package has a store listing or automatic updates yet. To upgrade, install the newer file. The Snap has classic access, and the Flatpak can read and write host projects and request host commands.
+
+- Flatpak uses GNOME SDK 50 for WebKitGTK 4.1 and development tools. Install with `flatpak install --user ./RSCode-<version>-linux-x64.flatpak`, then run `flatpak run io.github.rokartur.rscode`. Run `flatpak-spawn --host bash` in the integrated terminal for the host shell.
+- Snap uses the same host libraries as the Linux archive. Install with `sudo snap install --classic --dangerous ./RSCode-<version>-linux-x64.snap`, then run `snap run rscode`. The local file lacks a store signature, which is why snapd requires `--dangerous`.
+
+For store distribution, register the Snap name and obtain classic approval before uploading. Flathub needs its own reviewed manifest with pinned release sources for both architectures and AppStream metadata. The Linux workflow publishes neither package to a store.
+
 ## What a release needs
 
 A release is made by hand; `port/notes.md` has the steps ("Update feed", "Publishing a release"). What must be true:
@@ -99,14 +110,16 @@ A release is made by hand; `port/notes.md` has the steps ("Update feed", "Publis
 - One run of `port/tools/package-app` per arch, with `IDENTITY` and `NOTARIZE=1`, on a machine with a GUI session. `PRERELEASE=1` makes an Insiders build; `TAG` must be the tag the files are uploaded to, because the feed entry's URL names it.
 - A stable release writes both feed entries, a pre-release only the pre-release one (`port/tools/app-files.ts::writeFeedEntries`). Both channels read fixed URLs, so an entry uploaded to the wrong release is an update nobody sees.
 - The release notes carry the `port/tools/bench` table of this build against VS Code and Zed (AGENTS.md, "Benchmarks by release"); the README links to the latest release's notes for them.
-- `.github/workflows/linux.yml` builds the Linux packages (`.tar.gz`, AppImage, `.deb`, `.rpm`) as artifacts; it does not upload to a release. Publishing a release starts `.github/workflows/update-flake.yml` and `.github/workflows/update-issue-release-options.yml`, which commit to the default branch.
+- `.github/workflows/linux.yml` builds the Linux packages (`.tar.gz`, AppImage, `.AppImage.zsync`, `.deb`, `.rpm`, `.flatpak`, `.snap`) as artifacts. Upload each AppImage and its matching `.zsync` to the same GitHub release without renaming either file. Publishing a release starts `.github/workflows/update-flake.yml` and `.github/workflows/update-issue-release-options.yml`, which commit to the default branch.
 
 ## Check a change
 
+- `port/tools/linux-build 'bun test port/tools/linux/appimage.test.ts'` builds small stable and Insiders images with the pinned runtime from GitHub. It reads the embedded update information, extracts the desktop entry without FUSE and checks the zsync filename, URL and checksum.
 - `port/tools/cargo-test -p app update::` runs the feed, state and install tests; `a_failed_move_in_puts_the_installed_app_back` is the one for the swap.
 - `port/tools/studio 'port/tools/package-app'` makes an ad-hoc signed package. Its exit code is `codesign --verify`'s, else `spctl -a`'s: 3 with a good signature on the Studio, where Gatekeeper assessments are disabled, so read the `codesign --verify ok` line.
 - `port/tools/studio --lane 'port/tools/app-smoke'` starts that package from outside the checkout.
 - `port/tools/update-check` is the end to end check: it packages an old build, a new one, a pre-release and a foreign-signed one, serves them with `port/tools/update-feed`, and runs each update and each refusal. Its header has the two commands; it needs `IDENTITY` and `FOREIGN_IDENTITY`.
+- `bun test port/tools/linux/store-packages.test.ts` checks both channels on Linux with snapd, squashfs-tools, flatpak and ostree. In containers without user namespaces, `FLATPAK_UNSANDBOXED_ICON_CHECK=1` runs the icon validator directly for the repository icon.
 - `bun test port/tools/linux/rpm.test.ts` after a change to `port/tools/linux/rpm`, `port/tools/linux/system-files.ts` or `port/tools/linux/code.spec.template` (it skips where `rpmbuild` is missing, macOS); then install the package with `dnf install` on a clean Fedora (`port/notes.md` milestone 23, "RPM package").
 - `bun test port/tools/linux/deb.test.ts` after a change to `port/tools/linux/deb` or its templates (it skips where `dpkg-deb` is missing, macOS); then install the package on a clean Ubuntu 24.04 and Debian 13 and run `port/tools/linux/smoke` with `APP=/usr/share/rscode/rscode` (`port/notes.md` milestone 23, "Debian package").
 - `port/tools/check-licenses` after a new crate, `port/tools/telemetry-source-check` after a change to what ships.

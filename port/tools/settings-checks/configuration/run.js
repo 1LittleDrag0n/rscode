@@ -23,7 +23,8 @@ exports.run = async () => {
 	await step('unknown key', async () => vscode.workspace.getConfiguration().update('no.such.key', 1, vscode.ConfigurationTarget.Global));
 	await step('external edit', async () => {
 		fs.writeFileSync(user, '{\n\t"editor.fontSize": 20\n}');
-		for (let i = 0; i < 100 && !events.length; i++) { await new Promise(r => setTimeout(r, 50)); }
+		// Startup can emit unrelated configuration events before the file watcher reports this edit.
+		for (let i = 0; i < 100 && !events.some(keys => keys.includes('editor.fontSize')); i++) { await new Promise(r => setTimeout(r, 50)); }
 		return vscode.workspace.getConfiguration('editor').get('fontSize');
 	});
 	fs.writeFileSync(process.env.CHECK_OUT, JSON.stringify(out, null, 1));

@@ -957,7 +957,7 @@ impl Workbench {
     }
 
     /// `WorkbenchAsyncDataTree`'s context keys while the hover's tree has the focus.
-    pub(super) fn debug_hover_context(&self, window: &Window, context: &mut std::collections::HashMap<String, serde_json::Value>) {
+    pub(super) fn debug_hover_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let find_focused = self.debug_hover.find.focus.is_focused(window);
         let Some(shown) = self.debug_hover.shown.as_ref().filter(|shown| shown.value.has_children() && (find_focused || self.debug_hover_focus.is_focused(window))) else { return };
         context.insert("listFocus".into(), json!(true));

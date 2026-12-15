@@ -43,7 +43,7 @@ impl Workbench {
         if self.editors.model(scheme, path).is_none() {
             return Outcome::done();
         }
-        if let Err(error) = self.read_conflict_resolution_model(path, cx) {
+        if let Err(error) = self.read_conflict_resolution_model(scheme, path, cx) {
             return Outcome::Ready(Err(exthost::main_thread::serialized_error(&error)));
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -56,9 +56,13 @@ impl Workbench {
 
     /// TextFileContentProvider `resolveEditorModel`: the conflict model holds the file's text in the model's
     /// encoding and language, and follows the file while it is open.
-    pub(super) fn read_conflict_resolution_model(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<(), String> {
-        let bytes = std::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?;
-        let model = self.editors.model("file", path).or_else(|| self.editors.model(files::user_data::SCHEME, path));
+    pub(super) fn read_conflict_resolution_model(&mut self, scheme: &str, path: &Path, cx: &mut Context<Self>) -> Result<(), String> {
+        let bytes = if scheme == config::service::layout::LAYOUT_SETTINGS_SCHEME {
+            self.settings.lock().unwrap().layout_file(&path.to_string_lossy()).ok_or("The layout does not exist.")?.content.as_bytes().to_vec()
+        } else {
+            std::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?
+        };
+        let model = self.editors.model(scheme, path);
         let encoding = model.map_or_else(|| "utf8".to_string(), |model| model.document().encoding.clone());
         let language_id = model.map(|model| model.document().language_id.clone());
         let text = encoding::decode(&bytes, &encoding);
@@ -119,7 +123,11 @@ impl Workbench {
     }
 
     fn reopen_after_conflict(&mut self, scheme: &str, path: PathBuf, conflict_editor: u32, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_disk_resource(scheme, path, true, window, cx);
+        if scheme == config::service::layout::LAYOUT_SETTINGS_SCHEME {
+            let _ = self.try_show_text_document(&uri_value(scheme, &path), &json!({ "pinned": true }), window, cx);
+        } else {
+            self.open_disk_resource(scheme, path, true, window, cx);
+        }
         if let Some(index) = self.editors.editors.iter().position(|editor| editor.model_id == conflict_editor) {
             drop(self.close_editors(vec![index], window, cx));
         }

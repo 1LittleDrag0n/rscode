@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{ClickEvent, Context, Div, InteractiveElement, Keystroke, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use super::input_box_view::InputId;
@@ -108,7 +108,7 @@ impl Workbench {
 
     /// The search editor's context keys: `InSearchEditor` in its scoped context key service, and the keys of the
     /// widget's inputs (`SearchContext.InputBoxFocusedKey`, `SearchInputBoxFocusedKey`, the history widgets').
-    pub(super) fn search_editor_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn search_editor_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if self.active_search_editor().is_none() {
             return;
         }

@@ -469,6 +469,72 @@ fn the_notebook_list_scrolls_beyond_its_last_cell_with_the_wheel(cx: &mut TestAp
     assert_eq!(scroller(cx).position().y, 50.);
 }
 
+#[gpui::test]
+fn the_wheel_over_a_tall_cell_coming_into_view_scrolls_the_list(cx: &mut TestAppContext) {
+    use crate::workbench::list_scroll::ListId;
+    let short = |i: usize| json!({ "cellKind": 2, "language": "python", "source": format!("x = {i}"), "outputs": [], "metadata": {} });
+    let tall: Vec<String> = (0..120).map(|line| format!("y_{line} = {line}")).collect();
+    let mut cells: Vec<_> = (0..30).map(short).collect();
+    cells.push(json!({ "cellKind": 2, "language": "python", "source": tall.join("\n"), "outputs": [], "metadata": {} }));
+    cells.extend((30..35).map(short));
+    let (workbench, cx, _) = workbench_with_cells(json!(cells), cx);
+    let tab = workbench.read_with(cx, |workbench, _| workbench.active_notebook_tab().unwrap().0);
+    let (bounds, tall_top) = workbench.read_with(cx, |workbench, _| {
+        let model = &workbench.host.notebooks.models[0];
+        (workbench.list_scroller(ListId::Notebook(tab)).bounds(), workbench.notebook_rows(tab, model)[30].layout.top)
+    });
+    assert!(tall_top > 2. * f32::from(bounds.size.height), "the tall cell starts out of view: {tall_top} in {bounds:?}");
+    let tall_scroll = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let uri = &workbench.host.notebooks.models[0].cells[30].uri;
+            let editor = workbench.cell_model(uri).unwrap();
+            (editor.scroll.top, editor.scroll.left)
+        })
+    };
+    let mut previous = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Notebook(tab)).position().y);
+    for _ in 0..120 {
+        cx.simulate_event(gpui::ScrollEvent { position: bounds.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-40.))), ..Default::default() });
+        cx.run_until_parked();
+        let position = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Notebook(tab)).position().y);
+        assert!(position > previous || position >= workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Notebook(tab)).max_position().y), "the list scrolls on each notch: {previous} then {position}, the tall cell's editor at {:?}", tall_scroll(cx));
+        assert_eq!(tall_scroll(cx), (0., 0.), "the tall cell's editor stays at its top, the list at {position}");
+        previous = position;
+    }
+    assert!(previous > tall_top, "the list passed the tall cell's top: {previous}, {tall_top}");
+}
+
+#[gpui::test]
+fn the_notebook_draws_only_the_cells_in_view(cx: &mut TestAppContext) {
+    use crate::workbench::list_scroll::ListId;
+    let cells: Vec<_> = (0..200).map(|i| json!({ "cellKind": 2, "language": "python", "source": format!("x = {i}"), "outputs": [], "metadata": {} })).collect();
+    let (workbench, cx, _) = workbench_with_cells(json!(cells), cx);
+    let tab = workbench.read_with(cx, |workbench, _| workbench.active_notebook_tab().unwrap().0);
+    let handle = |cx: &mut VisualTestContext, index: usize| workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells[index].handle);
+    let drawn = |cx: &mut VisualTestContext, index: usize| {
+        let handle = handle(cx, index);
+        cx.debug_bounds(format!("notebook-cell-editor-{handle}").leak())
+    };
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.run_until_parked();
+    };
+    draw(cx);
+    assert!(drawn(cx, 1).is_some());
+    assert!(drawn(cx, 199).is_none(), "a cell far below the view is not drawn");
+
+    workbench.update(cx, |workbench, cx| workbench.set_list_scroll(ListId::Notebook(tab), gpui::point(0., 1e6), cx));
+    draw(cx);
+    let (position, max) = workbench.read_with(cx, |workbench, _| {
+        let scroller = workbench.list_scroller(ListId::Notebook(tab));
+        (scroller.position().y, scroller.max_position().y)
+    });
+    assert_eq!(position, max, "the list reaches the end of all the cells");
+    assert!(drawn(cx, 199).is_some(), "the last cell is drawn");
+    assert!(drawn(cx, 1).is_none(), "a cell scrolled out of view is not drawn");
+    assert!(drawn(cx, 0).is_some(), "the focused cell stays drawn");
+}
+
 /// edgeScrollbar.test.ts `drags a scrollbar in an overlay anchored to the outer card`: upstream's notebook list draws in
 /// an overlay anchored to the editor card (notebookEditorWidget.ts `OverlayLayoutElement`), the port's in the card; the
 /// window's edge beside its track takes a press that scrolls the list.
@@ -1174,4 +1240,33 @@ fn the_host_sees_the_code_editors_of_the_rendered_cells(cx: &mut TestAppContext)
     let last = rendered(cx);
     let held: Vec<usize> = editor_cells(cx).into_iter().filter(|index| *index != 0).collect();
     assert!(last.iter().all(|index| held.contains(index)) && held.len() > last.len(), "the templates the fewer rows at the end left keep their cells' models: {held:?} for {last:?}");
+}
+
+/// openDocumentLink.ts and editorGroupFinder.ts: the resolved notebook editor opens in MODAL_GROUP.
+/// The modal renders its cell list and the host sees the new active notebook editor.
+#[gpui::test]
+fn workbench_open_shows_a_notebook_in_the_modal_group(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver) = workbench_with_cells(json!([]), cx);
+    let uri = config::uri::Uri::file("/notes/linked.ipynb").to_json();
+    let key = crate::notebook::uri_string(&uri);
+    let data = json!({ "cells": [{ "cellKind": 2, "language": "python", "source": "linked", "outputs": [], "metadata": {} }], "metadata": {} });
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.extensions.push(scan_extension(&workbench.app_root.join("extensions/ipynb"), true).unwrap());
+        workbench.host.notebooks.held.push(key.clone());
+        workbench.add_notebook(uri.clone(), "jupyter-notebook", &data, false, cx);
+        drop(workbench.execute_command("_workbench.open", vec![uri, json!([-4, null])], window, cx));
+        workbench.host.notebooks.held.clear();
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, _| {
+        let tab = workbench.modal_active_editor().expect("the notebook opens in the modal group");
+        assert_eq!(workbench.editor_name(tab), "linked.ipynb");
+        assert!(workbench.modal_group_focused(window));
+        let editor = workbench.active_notebook_editor().unwrap();
+        assert_eq!(editor.notebook, key);
+        assert!(workbench.host.notebooks.sent_visible.contains(&editor.id));
+        assert_eq!(workbench.host.notebooks.sent_active.as_ref(), Some(&editor.id));
+        let list = workbench.list_scroller(crate::workbench::list_scroll::ListId::Notebook(tab.model_id));
+        assert!(list.bounds().size.height > gpui::px(0.), "the modal draws the notebook list");
+    });
 }

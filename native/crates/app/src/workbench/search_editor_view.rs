@@ -149,6 +149,7 @@ impl Workbench {
                 Some(super::modal_editor_group::SETTINGS_EDITOR_PATH) => "Settings".into(),
                 Some(super::modal_editor_group::PROFILES_EDITOR_PATH) => "Profiles".into(),
                 Some(super::modal_editor_group::WORKSPACE_TRUST_EDITOR_PATH) => "Workspace Trust".into(),
+                Some(super::modal_editor_group::APPEARANCE_EDITOR_PATH) => "Edit Terminal Tab".into(),
                 _ => "Keyboard Shortcuts".into(),
             },
             None => super::preferences::editor_label(&editor.document())
@@ -502,6 +503,29 @@ impl Workbench {
             boxes.push(decoration);
         }
         boxes
+    }
+
+    /// searchEditor.css `.hc-black/.hc-light .search-editor-find-match-inline` (1.151.0, #352678): in a high contrast
+    /// theme the matches' text is `editor.findMatchHighlightForeground`; other themes keep the syntax colors.
+    pub(super) fn search_editor_text_styles(&self, editor: &OpenEditor, index: usize, tab_size: usize) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
+        if !self.theme.kind.is_high_contrast() || editor.document().scheme != SEARCH_EDITOR_SCHEME {
+            return Vec::new();
+        }
+        let Some(search_editor) = self.search_editors.get(&editor.document().path) else { return Vec::new() };
+        let Some(color) = self.theme.color("editor.findMatchHighlightForeground") else { return Vec::new() };
+        let text = &editor.document().lines[index];
+        let byte = |utf16: usize| crate::editor::expand_tabs(&text.chars().take(char_column(text, utf16)).collect::<String>(), tab_size).len();
+        let mut styles: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = Vec::new();
+        for range in search_editor.match_ranges.iter().filter(|range| range.start_line <= index + 1 && index + 1 <= range.end_line) {
+            let start = if range.start_line == index + 1 { byte(range.start_column - 1) } else { 0 };
+            let end = if range.end_line == index + 1 { byte(range.end_column - 1) } else { byte(utf16_len(text)) };
+            match styles.last_mut() {
+                _ if start >= end => {}
+                Some((last, _)) if start <= last.end => last.end = last.end.max(end),
+                _ => styles.push((start..end, gpui::HighlightStyle::from(color))),
+            }
+        }
+        styles
     }
 
     /// The search editors whose models closed go; the extension host's tabs of the others follow their names and

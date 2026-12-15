@@ -180,7 +180,7 @@ impl Workbench {
     }
 
     /// The context keys of the controller.
-    pub(super) fn snippet_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn snippet_context(&self, context: &mut crate::contextkey::KeyContext) {
         let session = self.editors.active().and_then(|editor| editor.snippet_session.as_ref());
         context.insert("inSnippetMode".into(), json!(session.is_some()));
         context.insert("hasNextTabstop".into(), json!(session.is_some_and(|session| !session.is_at_last())));

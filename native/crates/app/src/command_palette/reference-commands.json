@@ -794,6 +794,7 @@
 		"workbench.action.chat.addPluginMarketplace": "Chat: Add Plugin Marketplace",
 		"workbench.action.chat.managePluginMarketplaces": "Chat: Manage Plugin Marketplaces",
 		"chat.configureToolSets": "Chat: Configure Tool Sets...",
+		"chat.nextActionPrediction.openSettings": "Next Action Prediction: Open Settings",
 		"workbench.action.chat.planAwareness.focusMoment": "Chat: Focus Copilot Plan Suggestion",
 		"workbench.action.chat.planAwareness.useCopilotFromCustomization": "Chat: Use Copilot",
 		"workbench.action.chat.planAwareness.preview": "Developer: Preview Copilot Plan Suggestion...",
@@ -1476,11 +1477,11 @@
 		"_manageAccountPreferencesForExtension": "Accounts: Manage Extension Account Preferences...",
 		"_manageTrustedMCPServersForAccount": "Accounts: Manage Trusted MCP Servers For Account",
 		"workbench.action.removeDynamicAuthenticationProviders": "Authentication: Remove Dynamic Authentication Providers",
-		"workbench.editSessions.actions.resetAuth": "Cloud Changes: Turn off Cloud Changes...",
 		"workbench.extensions.action.openExtensionsFolder": "Developer: Open Extensions Folder",
 		"_workbench.extensions.action.cleanUpExtensionsFolder": "Developer: Cleanup Extensions Folder",
 		"workbench.action.openIssueReporter": "Help: Report Issue...",
 		"workbench.action.reportPerformanceIssueUsingReporter": "Help: Report Performance Issue...",
+		"workbench.editSessions.actions.resetAuth": "Cloud Changes: Turn off Cloud Changes...",
 		"workbench.extensions.installMissingDependencies": "Extensions: Install Missing Dependencies",
 		"workbench.action.toggleLockedScrolling": "View: Toggle Locked Scrolling Across Editors",
 		"workbench.action.configureLocale": "Configure Display Language",
@@ -4383,8 +4384,8 @@
 			"titleKey": "vs/workbench/contrib/chat/browser/chatEditing/chatEditingActions#chat.restoreLastCheckpoint.label",
 			"category": "Chat",
 			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
-			"when": "chatIsAgentHostSession && config.chat.checkpoints.enabled && inChat && !chatIsReadonly || config.chat.checkpoints.enabled && inChat && !chatIsReadonly && !lockedToCodingAgent",
-			"precondition": "chatIsAgentHostSession && config.chat.checkpoints.enabled && inChat && !chatIsReadonly || config.chat.checkpoints.enabled && inChat && !chatIsReadonly && !lockedToCodingAgent"
+			"when": "chatIsAgentHostSession && chatIsEnabled && config.chat.checkpoints.enabled && !chatIsReadonly || chatIsEnabled && config.chat.checkpoints.enabled && !chatIsReadonly && !lockedToCodingAgent",
+			"precondition": "chatIsAgentHostSession && chatIsEnabled && config.chat.checkpoints.enabled && !chatIsReadonly || chatIsEnabled && config.chat.checkpoints.enabled && !chatIsReadonly && !lockedToCodingAgent"
 		},
 		{
 			"id": "chatEditing.viewPreviousEdits",
@@ -6335,6 +6336,15 @@
 			"precondition": "chatIsEnabled && toolsCount > 0"
 		},
 		{
+			"id": "chat.nextActionPrediction.openSettings",
+			"title": "Open Settings",
+			"titleKey": "vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostNextActionPredictionActions#nextActionPrediction.openSettings",
+			"category": "Next Action Prediction",
+			"categoryKey": "vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostNextActionPredictionActions#nextActionPrediction.category",
+			"when": "chatIsEnabled && config.chat.nextActionPrediction.enabled",
+			"precondition": "chatIsEnabled && config.chat.nextActionPrediction.enabled"
+		},
+		{
 			"id": "workbench.action.chat.planAwareness.focusMoment",
 			"title": "Focus Copilot Plan Suggestion",
 			"titleKey": "vs/workbench/contrib/chat/browser/planAwareness/chatPlanCard#planAwareness.moment.focus",
@@ -7990,7 +8000,7 @@
 			"titleKey": "vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#saveLayout",
 			"category": "View",
 			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
-			"description": "Saves the changes of the active layout. They are also saved when the window switches to another layout or closes.",
+			"description": "Saves the changes of the active layout right away. They are also saved periodically, and when the window switches to another layout or closes.",
 			"descriptionKey": "vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#saveLayout.description",
 			"when": "config.workbench.namedLayouts.enabled && activeNamedLayout != 'default'",
 			"precondition": "config.workbench.namedLayouts.enabled && activeNamedLayout != 'default'"
@@ -11061,8 +11071,8 @@
 			"id": "editor.action.defineKeybinding",
 			"title": "Define Keybinding",
 			"titleKey": "vs/workbench/contrib/preferences/browser/preferences.contribution#defineKeybinding.start",
-			"when": "resource == 'vscode-userdata:/var/folders/mn/xzbdlcgd5y98plnlr81z4hy40000gn/T/ref-commands-xoV5P4/User/keybindings.json'",
-			"precondition": "resource == 'vscode-userdata:/var/folders/mn/xzbdlcgd5y98plnlr81z4hy40000gn/T/ref-commands-xoV5P4/User/keybindings.json'"
+			"when": "resource == 'vscode-userdata:/var/folders/mn/xzbdlcgd5y98plnlr81z4hy40000gn/T/ref-commands-aMClRs/User/keybindings.json'",
+			"precondition": "resource == 'vscode-userdata:/var/folders/mn/xzbdlcgd5y98plnlr81z4hy40000gn/T/ref-commands-aMClRs/User/keybindings.json'"
 		},
 		{
 			"id": "workbench.action.chat.archiveAllAgentSessions",
@@ -12018,14 +12028,6 @@
 			"categoryKey": "vs/workbench/contrib/authentication/browser/actions/manageDynamicAuthenticationProvidersAction#authenticationCategory"
 		},
 		{
-			"id": "workbench.editSessions.actions.resetAuth",
-			"title": "Turn off Cloud Changes...",
-			"titleKey": "vs/workbench/contrib/editSessions/browser/editSessionsStorageService#reset auth.v3",
-			"category": "Cloud Changes",
-			"categoryKey": "vs/workbench/contrib/editSessions/common/editSessions#cloud changes",
-			"precondition": "editSessionsSignedIn"
-		},
-		{
 			"id": "workbench.extensions.action.openExtensionsFolder",
 			"title": "Open Extensions Folder",
 			"titleKey": "vs/workbench/contrib/extensions/electron-browser/extensionsActions#openExtensionsFolder",
@@ -12052,6 +12054,14 @@
 			"titleKey": "vs/workbench/contrib/issue/electron-browser/issue.contribution#reportPerformanceIssue",
 			"category": "Help",
 			"categoryKey": "vs/platform/action/common/actionCommonCategories#help"
+		},
+		{
+			"id": "workbench.editSessions.actions.resetAuth",
+			"title": "Turn off Cloud Changes...",
+			"titleKey": "vs/workbench/contrib/editSessions/browser/editSessionsStorageService#reset auth.v3",
+			"category": "Cloud Changes",
+			"categoryKey": "vs/workbench/contrib/editSessions/common/editSessions#cloud changes",
+			"precondition": "editSessionsSignedIn"
 		},
 		{
 			"id": "workbench.extensions.installMissingDependencies",
@@ -12295,6 +12305,7 @@
 		"breadcrumbs.focus",
 		"breadcrumbs.focusAndSelect",
 		"chat.configureToolSets",
+		"chat.nextActionPrediction.openSettings",
 		"chat.pet.changeColor",
 		"chat.pet.developer.resetAchievements",
 		"chat.pet.developer.resetSize",

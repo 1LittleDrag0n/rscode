@@ -2,7 +2,7 @@
 //! and testingExplorerView.ts `TestsFilter`).
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -444,7 +444,7 @@ impl Workbench {
     }
 
     /// The history input's keys while the filter box has the focus.
-    pub(super) fn testing_filter_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn testing_filter_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if !self.testing_view.filter.focus.is_focused(window) {
             return;
         }

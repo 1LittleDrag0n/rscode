@@ -140,6 +140,7 @@ impl Workbench {
             Outcome::done()
         });
         self.panel.views.push(view);
+        *self.movable_views_cache.borrow_mut() = None;
     }
 
     /// panelActions.ts and auxiliaryBarActions.ts.
@@ -207,7 +208,7 @@ impl Workbench {
     /// containers keep an entry (`saveViewCustomizations` skips the default location).
     pub(super) fn move_view_container(&mut self, id: &'static str, part: Part, window: &mut Window, cx: &mut Context<Self>) {
         let at_default = part == self.default_container_location(id) && !is_generated_container(id);
-        let mut customizations = self.view_customizations();
+        let mut customizations = Rc::unwrap_or_clone(self.view_customizations());
         let locations = customizations["viewContainerLocations"].as_object_mut().expect("normalized");
         match at_default {
             true => drop(locations.remove(id)),
@@ -288,7 +289,7 @@ impl Workbench {
         if !self.panel_view_visible(id) {
             return;
         }
-        let container = match self.moved_panel_view(id).and_then(|view| self.movable_views().into_iter().find(|movable| movable.id == view)) {
+        let container = match self.moved_panel_view(id).and_then(|view| self.movable_view(view)) {
             Some(view) => self.view_container(&view),
             None => id,
         };
@@ -322,7 +323,7 @@ impl Workbench {
         }
         let active = self.is_part_visible(source).then(|| self.active_container_in(source)).flatten();
         let destination_was_empty = self.part_containers(destination).is_empty();
-        let mut customizations = self.view_customizations();
+        let mut customizations = Rc::unwrap_or_clone(self.view_customizations());
         let locations = customizations["viewContainerLocations"].as_object_mut().expect("normalized");
         for tab in moving {
             // Only moved containers keep an entry (`saveViewCustomizations` skips the default location).

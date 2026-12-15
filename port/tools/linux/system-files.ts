@@ -4,7 +4,7 @@ import { chmodSync, closeSync, cpSync, mkdirSync, openSync, readFileSync, readSy
 import { dirname, join } from 'node:path';
 import { vscodeSrc } from '../vscode-src.ts';
 
-export function fill(product: Record<string, string>, text: string) {
+export function fill(product: Record<string, string>, text: string, executable?: string) {
 	const name = product.applicationName;
 	return text
 		.replaceAll('@@NAME_LONG@@', product.nameLong)
@@ -12,7 +12,7 @@ export function fill(product: Record<string, string>, text: string) {
 		.replaceAll('@@DESKTOP_NAME@@', product.linuxDesktopName)
 		.replaceAll('@@NAME@@', name)
 		.replaceAll('@@APPNAME@@', name)
-		.replaceAll('@@EXEC@@', `/usr/share/${name}/${name}`)
+		.replaceAll('@@EXEC@@', executable ?? `/usr/share/${name}/${name}`)
 		.replaceAll('@@ICON@@', product.linuxIconName)
 		.replaceAll('@@URLPROTOCOL@@', product.urlProtocol);
 }

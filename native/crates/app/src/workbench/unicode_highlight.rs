@@ -26,7 +26,7 @@ const BANNER_HEIGHT: f32 = 26.;
 #[derive(Default)]
 pub(super) struct UnicodeHighlight {
     /// The highlights of a model version under some options.
-    cached: RefCell<Option<((u32, u32), UnicodeHighlighterOptions, Rc<UnicodeHighlights>)>>,
+    cached: RefCell<std::collections::HashMap<u32, (u32, UnicodeHighlighterOptions, Rc<UnicodeHighlights>)>>,
 }
 
 impl Workbench {
@@ -64,16 +64,19 @@ impl Workbench {
     /// again for each model version, on the UI thread rather than in the worker: port/notes.md "Scheduling differences".
     pub(super) fn unicode_highlights(&self, editor: &OpenEditor) -> Option<(UnicodeHighlighterOptions, Rc<UnicodeHighlights>)> {
         let options = self.unicode_highlighter_options(editor)?;
-        let key = (editor.model_id, editor.text_model().version_id);
+        let version = editor.text_model().version_id;
         let mut cached = self.unicode_highlight.cached.borrow_mut();
-        if let Some((cached_key, cached_options, highlights)) = cached.as_ref()
-            && *cached_key == key
+        if let Some((cached_version, cached_options, highlights)) = cached.get(&editor.model_id)
+            && *cached_version == version
             && *cached_options == options
         {
             return Some((options, highlights.clone()));
         }
         let highlights = Rc::new(compute_unicode_highlights(&editor.document().lines, 0, &options));
-        *cached = Some((key, options.clone(), highlights.clone()));
+        if cached.len() >= 256 {
+            cached.clear();
+        }
+        cached.insert(editor.model_id, (version, options.clone(), highlights.clone()));
         Some((options, highlights))
     }
 

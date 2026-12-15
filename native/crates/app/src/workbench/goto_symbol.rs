@@ -159,7 +159,7 @@ impl Workbench {
     }
 
     /// The provider context keys of editorContextKeys.ts and symbolNavigation.ts `hasSymbols`.
-    pub(super) fn goto_symbol_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn goto_symbol_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("hasSymbols".into(), json!(self.goto_symbol.navigation.is_some()));
         let Some(editor) = self.editors.active() else { return };
         let uri = editor.document().uri();

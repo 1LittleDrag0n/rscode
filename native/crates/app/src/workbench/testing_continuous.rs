@@ -2,7 +2,7 @@
 //! Each profile of a continuous run is one `$startContinuousRun` request (testServiceImpl.ts `startContinuousRun`)
 //! that stays open until the run stops.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use gpui::{Context, Task, Window};
 use serde_json::{Value, json};
@@ -152,7 +152,7 @@ impl Workbench {
 
     /// testingContextKeys.ts: `isContinuousModeOn` (a run for every test) and testProfileService.ts's
     /// `supportsContinuousRun` capability of all profiles.
-    pub(super) fn testing_continuous_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn testing_continuous_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("testing.isContinuousModeOn".into(), json!(self.testing.is_continuous_for("")));
         context.insert("testing.supportsContinuousRun".into(), json!(self.testing.profiles.iter().any(|profile| profile.supports_continuous_run)));
     }
@@ -473,7 +473,7 @@ mod tests {
         let (workbench, cx, host) = workbench_with(vec![profile("c", 1, "Run", GROUP_RUN)], cx);
         let state = |cx: &mut gpui::VisualTestContext| {
             workbench.read_with(cx, |workbench, _| {
-                let mut context = std::collections::HashMap::new();
+                let mut context = crate::contextkey::KeyContext::default();
                 workbench.testing_continuous_context(&mut context);
                 (workbench.testing_badge(), context["testing.isContinuousModeOn"] == true)
             })

@@ -247,6 +247,7 @@ impl Workbench {
         self.tree_views.views = contributed_views(extensions);
         self.tree_views.containers = containers;
         self.load_raster_icons(cx);
+        *self.movable_views_cache.borrow_mut() = None;
         self.dispose_removed_view_commands();
         self.register_view_container_commands();
         let mut shown = Vec::new();
@@ -433,7 +434,7 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `TreeViewDataProvider.getChildrenBatch`: `$getChildren` answers one `[index, ...items]` group per parent.
+    /// mainThreadTreeViews.ts `getChildrenBatch`: a parent gets `[index, ...items]`, an error, or no group on cancellation.
     fn fetch_tree_children(&mut self, id: String, parents: Option<Vec<String>>, cx: &mut Context<Self>) -> Task<()> {
         let tree = self.tree_views.trees.entry(id.clone()).or_default();
         let keys: Vec<Option<String>> = match &parents {
@@ -473,8 +474,15 @@ impl Workbench {
                     return;
                 };
                 let mut children: Vec<Vec<Value>> = vec![Vec::new(); keys.len()];
+                let mut errors = Vec::new();
                 for group in groups {
-                    let Value::Array(mut group) = group else { continue };
+                    let Value::Array(mut group) = group else {
+                        // `convertTransferChildren`: an ITreeChildrenErrorDto leaves just this parent's slot empty.
+                        if let Some(message) = group["message"].as_str() {
+                            errors.push(message.to_owned());
+                        }
+                        continue;
+                    };
                     let Some(index) = group.first().and_then(Value::as_u64).map(|index| index as usize).filter(|index| *index < keys.len()) else { continue };
                     group.remove(0);
                     children[index] = group;
@@ -482,6 +490,9 @@ impl Workbench {
                 let mut checked = Vec::new();
                 for (key, items) in keys.iter().zip(children) {
                     checked.extend(tree.set_children(key.as_deref(), items));
+                }
+                for message in errors {
+                    workbench.notify_error(message);
                 }
                 if !checked.is_empty() {
                     workbench.send_checkbox_states(&id, &checked);
@@ -625,7 +636,7 @@ impl Workbench {
     }
 
     /// treeView.ts `showMessage` in views.css `.message`: a string as text, a markdown string by `processMessage`.
-    fn tree_view_message(&self, id: &str, message: &Value, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Div {
+    fn tree_view_message(&self, id: &str, message: &Value, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Div {
         let selector = format!("tree-message-{id}");
         let container = div().debug_selector(move || selector).flex().pt(px(4.)).pb(px(4.)).pl(px(18.)).pr(px(12.)).line_height(px(18.2));
         if let Some(text) = message.as_str() {

@@ -441,7 +441,7 @@ impl Workbench {
     }
 
     /// The Search view's context keys (searchView.ts, constants.ts `SearchContext`).
-    pub(super) fn search_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn search_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let visible = self.side_bar_view == SideBarView::Search;
         context.insert("searchViewletVisible".into(), json!(visible));
         if !visible {
@@ -1064,15 +1064,17 @@ impl Workbench {
     }
 
     /// A model with results changed: its file's matches are found again in it (`FileMatchImpl.updateMatchesForModel`).
-    pub(super) fn search_model_changed(&mut self, scheme: &str, path: &Path) {
-        let Some(pattern) = self.search.pattern.as_ref() else { return };
-        let Some(file) = self.search.result.files.iter().find(|file| file.path == path) else { return };
-        let Some(model) = self.editors.model(scheme, path) else { return };
+    /// Returns whether it had results, which the Search view shows.
+    pub(super) fn search_model_changed(&mut self, scheme: &str, path: &Path) -> bool {
+        let Some(pattern) = self.search.pattern.as_ref() else { return false };
+        let Some(file) = self.search.result.files.iter().find(|file| file.path == path) else { return false };
+        let Some(model) = self.editors.model(scheme, path) else { return false };
         let word_separators = self.setting(WORD_SEPARATORS.key).as_str().unwrap_or_default().to_string();
         let params = SearchParams { search_string: &pattern.pattern, is_regex: pattern.is_reg_exp, match_case: pattern.is_case_sensitive, word_separators: pattern.is_word_match.then_some(word_separators.as_str()) };
         let folder = file.folder;
         self.search.result.set_model_matches(folder, path, &model.document().lines, &params);
         self.update_result_count_message();
+        true
     }
 
     /// A click on a result row: a match opens in a preview editor, keeping the focus (`onPointer`), or pinned and

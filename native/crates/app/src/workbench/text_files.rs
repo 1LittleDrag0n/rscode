@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use config::configuration::Overrides;
+use config::service::layout::LAYOUT_SETTINGS_SCHEME;
 use exthost::main_thread_files::resource;
 use files::encoding;
 use files::user_data::FileUserDataProvider;
@@ -32,7 +33,7 @@ use crate::languages::{BINARY_TEXT_FILE_MODE, PLAINTEXT};
 use crate::notifications::{Action, Notification, Run, Severity};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 #[cfg(test)]
 mod untitled_tests;
 
@@ -167,6 +168,15 @@ impl Workbench {
         language.filter(|id| self.languages.is_registered(id))
     }
 
+    /// Record the stat of the version the editor sees, separately from
+    /// subsequent reads by the extension host or the conflict editor.
+    pub(super) fn read_layout_text(&mut self, path: &Path) -> Result<String, String> {
+        let mut settings = self.settings.lock().unwrap();
+        let file = settings.layout_file(&path.to_string_lossy()).ok_or("The layout does not exist.")?;
+        self.text_files.stats.insert((LAYOUT_SETTINGS_SCHEME.into(), path.to_path_buf()), file.stat());
+        Ok(file.content.clone())
+    }
+
     /// A model of a disk provider's resource (`on_disk`), its stat kept for the save conflict check.
     pub(super) fn read_document(&mut self, scheme: &str, path: &Path) -> std::io::Result<TextDocument> {
         files::unc::check_unc_access(path)?;
@@ -279,10 +289,17 @@ impl Workbench {
             .detach();
             return receiver;
         }
-        if on_disk(&scheme) {
+        if on_disk(&scheme) || scheme == LAYOUT_SETTINGS_SCHEME {
             let language_id = editor.document().language_id.clone();
             let written = self.write_text_file(&scheme, &path, &language_id, &bytes, options);
             let saved = self.finish_save(&scheme, &path, version, written, cx);
+            if saved && scheme == LAYOUT_SETTINGS_SCHEME {
+                let before = self.model_creation_options();
+                let change = self.settings.lock().unwrap().reload_layout_settings();
+                if !change.is_empty() {
+                    self.configuration_changed(&change, before, cx);
+                }
+            }
             self.save_signal(saved, reason);
             let _ = sender.send(saved);
             return receiver;
@@ -311,11 +328,25 @@ impl Workbench {
         let overrides = Overrides { resource: Some(path), override_identifier: Some(language_id) };
         let resolution = self.settings.lock().unwrap().get_value(Some("files.saveConflictResolution"), &overrides);
         let prevent_conflicts = resolution != Some(json!("overwriteFileOnDisk"));
-        if let (true, false, Some(&(mtime, size)), Some((disk_mtime, disk_size))) = (prevent_conflicts, options.ignore_modified_since, self.text_files.stats.get(&(scheme.to_string(), path.to_path_buf())), stat(path))
+        let current = if scheme == LAYOUT_SETTINGS_SCHEME {
+            self.settings.lock().unwrap().layout_file(&path.to_string_lossy()).map(|file| file.stat())
+        } else {
+            stat(path)
+        };
+        if let (true, false, Some(&(mtime, size)), Some((disk_mtime, disk_size))) = (prevent_conflicts, options.ignore_modified_since, self.text_files.stats.get(&(scheme.to_string(), path.to_path_buf())), current)
             && mtime < disk_mtime
             && size != disk_size
         {
             return Err(SaveError::ModifiedSince);
+        }
+        if scheme == LAYOUT_SETTINGS_SCHEME {
+            let mut settings = self.settings.lock().unwrap();
+            let resource = path.to_string_lossy();
+            settings.write_layout_file(&resource, &String::from_utf8_lossy(bytes)).map_err(SaveError::Other)?;
+            if let Some(file) = settings.layout_file(&resource) {
+                self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), file.stat());
+            }
+            return Ok(());
         }
         files::unc::check_unc_access(path).map_err(|error| SaveError::Other(files::unc::provider_message(&error)))?;
         if options.unlock {
@@ -646,6 +677,12 @@ impl Workbench {
     /// `textFileService.revert` of a file's model: read again in its encoding (`forceResolveFromFile`) and clean; a
     /// file that is gone leaves the text and only cleans the model.
     pub(super) fn revert_text_file(&mut self, scheme: &str, path: &Path, cx: &mut Context<Self>) -> Result<(), String> {
+        if scheme == LAYOUT_SETTINGS_SCHEME && self.editors.model(scheme, path).is_some() {
+            let text = self.read_layout_text(path)?;
+            self.update_model(scheme, path, &text, true, cx);
+            self.close_save_error(&uri_string(scheme, path), cx);
+            return Ok(());
+        }
         if !on_disk(scheme) {
             if let Some(model) = self.editors.model_mut(scheme, path) {
                 model.mark_saved();
@@ -735,7 +772,11 @@ impl Workbench {
     /// `files_changed`.
     pub fn start_file_watcher(&mut self, cx: &mut Context<Self>) {
         let (sender, mut receiver) = mpsc::unbounded::<Vec<Change>>();
-        let mut watcher = match Watcher::new(move |changes| drop(sender.unbounded_send(changes))) {
+        let file_changes = self.file_changes.clone();
+        let mut watcher = match Watcher::new(move |changes| {
+            file_changes.publish(&changes);
+            drop(sender.unbounded_send(changes));
+        }) {
             Ok(watcher) => watcher,
             Err(error) => return eprintln!("[File Watcher] {error}"),
         };
@@ -798,10 +839,13 @@ impl Workbench {
     pub(super) fn files_changed(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
         self.search_editor_files_changed(&changes, cx);
         // explorerService.ts `onDidChangeFiles`: the tree reads the disk as it draws, so a file added to or deleted
-        // from a folder it shows draws it again.
+        // from a folder it shows draws it again; so does a shown folder deleted or added itself, a workspace folder
+        // above all, whose parent the tree does not show and whose deleted children `coalesce` drops.
         if let Some(tree) = self.folder.as_ref() {
+            // A `.gitignore` edit or a folder's change lists the rows again for `key_context` too.
+            tree.invalidate_rows();
             let shown = |folder: &Path| tree.is_expanded(folder) || tree.workspace.folders.iter().any(|root| root.fs_path() == folder);
-            if changes.iter().any(|change| change.kind != ChangeType::Updated && change.path.parent().is_some_and(shown)) {
+            if changes.iter().any(|change| change.kind != ChangeType::Updated && (shown(&change.path) || change.path.parent().is_some_and(shown))) {
                 cx.notify();
             }
         }
@@ -827,7 +871,7 @@ impl Workbench {
                         self.reload_model(scheme, &change.path, cx);
                     }
                     if self.editors.model(super::save_conflict::CONFLICT_RESOLUTION_SCHEME, &change.path).is_some() {
-                        let _ = self.read_conflict_resolution_model(&change.path, cx);
+                        let _ = self.read_conflict_resolution_model(scheme, &change.path, cx);
                     }
                 }
                 ChangeType::Deleted if !self.text_files.orphaned.contains(&change.path) => {

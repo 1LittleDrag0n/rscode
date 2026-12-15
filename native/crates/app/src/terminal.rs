@@ -317,7 +317,9 @@ impl TerminalInstance {
     /// handled where they occur in the stream, so the command output between them is known.
     pub fn process(&mut self, bytes: &[u8], colors: &colors::TerminalColors) -> Processed {
         let text = self.decode(bytes);
-        self.record(json!({ "type": "output", "data": text }));
+        if self.recording.is_some() {
+            self.record(json!({ "type": "output", "data": text }));
+        }
         let mut shell_events = Vec::new();
         let mut fed = 0;
         let mut input_changed = false;
@@ -356,7 +358,7 @@ impl TerminalInstance {
         }
         self.feed(&text[fed..], colors);
         input_changed |= self.prompt_input.sync(&self.term);
-        if input_changed {
+        if input_changed && self.recording.is_some() {
             self.record(json!({ "type": "promptInputChange", "data": self.prompt_input.get_combined_string(false) }));
         }
         Processed { text, shell_events, input_changed }
@@ -468,6 +470,9 @@ impl TerminalInstance {
 
     /// The chunk as text; a character cut at its end waits for the next chunk (the PTY reads in 64 KiB pieces).
     fn decode(&mut self, bytes: &[u8]) -> String {
+        if self.utf8_tail.is_empty() && let Ok(text) = std::str::from_utf8(bytes) {
+            return text.to_owned();
+        }
         let mut data = std::mem::take(&mut self.utf8_tail);
         data.extend_from_slice(bytes);
         let complete = match std::str::from_utf8(&data) {
@@ -540,7 +545,9 @@ impl TerminalInstance {
     pub fn input(&mut self, data: &str) {
         self.cursor_initialized = true;
         self.current_mark = marks::CurrentMark::Bottom;
-        self.record(json!({ "type": "input", "data": data }));
+        if self.recording.is_some() {
+            self.record(json!({ "type": "input", "data": data }));
+        }
         self.last_input_event = Some(data.to_owned());
         self.write_input(data);
     }

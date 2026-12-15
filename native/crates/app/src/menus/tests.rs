@@ -327,6 +327,19 @@ fn the_github_share_items_fill_the_share_submenus() {
     assert_eq!(share(MenuId::ExplorerContext), (false, link("github.copyVscodeDevLinkWithoutRange", "Copy vscode.dev Link")));
     assert_eq!(share(MenuId::EditorContext), (false, link("github.copyVscodeDevLink", "Copy vscode.dev Link")));
     assert_eq!(share(MenuId::EditorTitleContext), (false, link("github.copyVscodeDevLinkWithoutRange", "Copy vscode.dev Link")));
+    // extensions/github/package.json: a repository alone does not make a virtual document shareable.
+    for scheme in ["file", "git", "vscode-remote", "vscode-notebook-cell", "untitled", "output", "custom"] {
+        let mut resource = context.clone();
+        resource.insert("resourceScheme".into(), json!(scheme));
+        let supported = matches!(scheme, "file" | "git" | "vscode-remote" | "vscode-notebook-cell");
+        for (menu, command) in [
+            (MenuId::EditorContextShare, "github.copyVscodeDevLink"),
+            (MenuId::ExplorerContextShare, "github.copyVscodeDevLinkWithoutRange"),
+            (MenuId::EditorTitleContextShare, "github.copyVscodeDevLinkWithoutRange"),
+        ] {
+            assert_eq!(ids(&menu_actions(&registry, menu, &resource)).contains(&command), supported, "{menu:?} {scheme}");
+        }
+    }
     // coreActions.ts: a notebook cell's toolbar menu shows the editor context Share submenu.
     let cell_context = HashMap::from([("github.hasGitHubRepo".to_string(), json!(true)), ("resourceScheme".to_string(), json!("vscode-notebook-cell")), ("activeEditor".to_string(), json!("workbench.editor.notebook"))]);
     assert!(menu_actions(&registry, MenuId::NotebookCellTitle, &cell_context).contains(&link("github.copyVscodeDevLink", "Copy vscode.dev Link").unwrap()));

@@ -1574,6 +1574,7 @@ pub(super) mod tests {
             block_comment: None,
             tokens: Default::default(),
             too_large_for_tokenization: false,
+            too_large_for_syncing: false,
             open_error: None,
         };
         let mut group = EditorGroup::default();

@@ -42,6 +42,11 @@ impl Workbench {
     pub(in crate::workbench) fn symbol_picks(&mut self, id: i64, value: &str, window: &Window, cx: &mut Context<Self>) -> Option<(Vec<Entry>, Vec<Accept>, bool)> {
         let Some(editor) = self.editors.active() else { return Some(label_pick(NO_EDITOR)) };
         let model_id = editor.model_id;
+        // `provideWithoutTextEditor` with `canPickWithOutlineService`: a custom editor's outline (customEditorOutline.ts).
+        if let Some(picks) = self.custom_outline_symbol_picks(value) {
+            self.quick_access.symbols = Some(SymbolPickState { input: id, model_id, symbols: None, _request: Task::ready(()) });
+            return Some(picks);
+        }
         if !self.has_document_symbol_provider(model_id) {
             return Some(label_pick(NO_PROVIDER));
         }

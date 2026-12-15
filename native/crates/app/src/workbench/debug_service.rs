@@ -976,6 +976,8 @@ impl Workbench {
         self.send_stack_frame_focus();
         self.debug.scopes.clear();
         self.debug.children.clear();
+        // The Variables view draws the scopes it showed until the new frame's come back unless it draws again now.
+        cx.notify();
         self.debug_view.expand_first_scope = self.debug_view.variables_view_created || self.is_view_visible(super::debug_view::VARIABLES_VIEW);
         self.debug_view.call_stack_selects_focus = self.debug_view.call_stack_view_created || self.is_view_visible(super::debug_view::CALL_STACK_VIEW);
         self.disassembly_focus_changed(cx);

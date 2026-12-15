@@ -2,6 +2,9 @@
 //! side by side when split, with the tabs list at their right once there are two terminals.
 
 pub(super) mod grid;
+#[cfg(target_os = "linux")]
+mod ime;
+mod pty_turn;
 #[cfg(test)]
 mod tests;
 
@@ -89,6 +92,8 @@ pub struct TerminalView {
     cursor_blinking: bool,
     cursor_blink_off: bool,
     cursor_blink_running: bool,
+    /// The view that drew the Terminal view last: the panel's part view, or the part's it moved to.
+    drawn_in: Option<gpui::EntityId>,
     /// The Cmd+trackpad zoom's fraction of a step not applied yet.
     pub(super) zoom_remainder: f32,
     /// Set once a terminal was created: `terminalHasBeenCreated`.
@@ -224,6 +229,7 @@ impl TerminalView {
             cursor_blinking: false,
             cursor_blink_off: false,
             cursor_blink_running: false,
+            drawn_in: None,
             zoom_remainder: 0.,
             find: super::terminal_find::TerminalFind::new(cx),
             has_been_created: false,
@@ -242,6 +248,10 @@ impl TerminalView {
             initial_hint_dismissed: Default::default(),
             more_actions_bounds: Default::default(),
         }
+    }
+
+    pub(super) fn drawn_in(&self) -> Option<gpui::EntityId> {
+        self.drawn_in
     }
 
     pub(super) fn active_instance_id(&self) -> Option<u32> {
@@ -421,10 +431,10 @@ impl Workbench {
             }
             Outcome::done()
         });
-        // terminalActions.ts `registerTerminalAppearanceActions`: with the appearance items, the panel on its own.
+        // terminalActions.ts `registerTerminalAppearanceActions`: with appearance customization on, opens Edit Terminal Tab.
         self.commands.register("workbench.action.terminal.changeColor", |workbench, _, window, cx| {
             match workbench.terminal_view.active_instance_id() {
-                Some(id) if workbench.appearance_customization_enabled() => workbench.show_terminal_appearance(id, super::appearance_customization::Row::Color, window, cx),
+                Some(id) if workbench.appearance_customization_enabled() => workbench.open_terminal_appearance_editor(vec![id], Some(super::appearance_customization::Row::Color), window, cx),
                 Some(id) => workbench.show_terminal_color_picker(id, window, cx),
                 None => {}
             }
@@ -432,7 +442,7 @@ impl Workbench {
         });
         self.commands.register("workbench.action.terminal.changeIcon", |workbench, _, window, cx| {
             match workbench.terminal_view.active_instance_id() {
-                Some(id) if workbench.appearance_customization_enabled() => workbench.show_terminal_appearance(id, super::appearance_customization::Row::Icon, window, cx),
+                Some(id) if workbench.appearance_customization_enabled() => workbench.open_terminal_appearance_editor(vec![id], Some(super::appearance_customization::Row::Icon), window, cx),
                 Some(id) => workbench.show_terminal_icon_picker(id, window, cx),
                 None => {}
             }
@@ -581,6 +591,7 @@ impl Workbench {
                 if workbench.terminal_view.groups.is_empty() {
                     workbench.create_terminal(None, false, window, cx);
                 }
+                workbench.terminal_view.drawn_in = Some(window.current_view());
                 workbench.terminal_body(window, cx).into_any_element()
             },
             actions: |workbench, _, cx| workbench.terminal_title_actions(cx).into_any_element(),
@@ -905,26 +916,42 @@ impl Workbench {
             return;
         }
         cx.spawn_in(window, async move |workbench, cx| {
-            while let Some(event) = receiver.next().await {
-                let mut events = vec![event];
-                while let Ok(event) = receiver.try_recv() {
-                    events.push(event);
-                }
+            let mut next = receiver.next().await;
+            while let Some(first) = next {
+                let mut pending = None;
+                let events = pty_turn::ready(first, || receiver.try_recv().ok(), &mut pending);
                 let handled = workbench.update_in(cx, |workbench, window, cx| workbench.terminal_events(id, events, window, cx));
                 if !matches!(handled, Ok(true)) {
                     break;
                 }
+                // Include output that arrived while finishing the update. Never delay a lone echo
+                // or poll an idle terminal; only a ready backlog needs a scheduler handoff.
+                next = match pending.or_else(|| receiver.try_recv().ok()) {
+                    Some(event) => {
+                        pty_turn::yield_once().await;
+                        Some(event)
+                    }
+                    None => receiver.next().await,
+                };
             }
         })
         .detach();
     }
 
     /// Returns false once the instance is gone.
-    fn terminal_events(&mut self, id: u32, events: Vec<PtyEvent>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn terminal_events(&mut self, id: u32, events: impl Iterator<Item = PtyEvent>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.terminal_view.instance(id).is_none() {
+            return false;
+        }
+        let colors = TerminalColors::new(&self.theme);
+        let auto_replies = self.setting("terminal.integrated.autoReplies");
+        let mut redraw_all = false;
         for event in events {
             match event {
                 PtyEvent::Data(bytes) => {
-                    if self.terminal_data(id, &bytes, window, cx) {
+                    let (changed, redraw) = self.apply_terminal_data(id, &bytes, &colors, &auto_replies, window, cx);
+                    redraw_all |= redraw;
+                    if changed {
                         self.sync_terminal_suggest(id, window, cx);
                     }
                 }
@@ -937,18 +964,28 @@ impl Workbench {
                 }
             }
         }
+        self.redraw_terminal_output(id, redraw_all, cx);
         self.terminal_view.instance(id).is_some()
     }
 
     /// Output of the process, a PTY's or an extension pty's: the screen, the clipboard and what the host listens to.
     /// Returns whether the prompt input changed.
     pub(super) fn terminal_data(&mut self, id: u32, bytes: &[u8], window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.terminal_view.instance(id).is_none() {
+            return false;
+        }
         let colors = TerminalColors::new(&self.theme);
         let auto_replies = self.setting("terminal.integrated.autoReplies");
-        let Some(instance) = self.terminal_view.instance_mut(id) else { return false };
-        let processed = instance.process(bytes, &colors);
+        let (changed, redraw_all) = self.apply_terminal_data(id, bytes, &colors, &auto_replies, window, cx);
+        self.redraw_terminal_output(id, redraw_all, cx);
+        changed
+    }
+
+    fn apply_terminal_data(&mut self, id: u32, bytes: &[u8], colors: &TerminalColors, auto_replies: &Value, window: &mut Window, cx: &mut Context<Self>) -> (bool, bool) {
+        let Some(instance) = self.terminal_view.instance_mut(id) else { return (false, false) };
+        let processed = instance.process(bytes, colors);
         let input_changed = processed.input_changed;
-        instance.answer_auto_replies(&auto_replies, &processed.text);
+        instance.answer_auto_replies(auto_replies, &processed.text);
         // xtermTerminal.ts loads ClipboardAddon: OSC 52 writes go to the clipboard and `?` reads it back.
         if let Some(text) = instance.clipboard_requests.drain(..).last() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -961,13 +998,25 @@ impl Workbench {
         self.task_output(id, &processed.text, cx);
         self.record_terminal_history(id, &processed.shell_events);
         let finished = processed.shell_events.iter().any(|event| matches!(event, crate::terminal::shell_integration::ShellEvent::CommandFinished(_)));
+        // A running command's output (`ExecutionData`) goes to the host alone; a command's start or end decorates.
+        let command_changed = processed.shell_events.iter().any(|event| !matches!(event, crate::terminal::shell_integration::ShellEvent::ExecutionData(_)));
         self.terminal_output_to_host(id, processed);
         if finished {
             self.terminal_command_finished_quick_fixes(id, cx);
         }
+        let notifications = self.terminal_view.instance(id).is_some_and(|instance| !instance.osc99_sequences.is_empty());
         self.terminal_osc99(id, window, cx);
-        cx.notify();
-        input_changed
+        (input_changed, notifications || command_changed)
+    }
+
+    fn redraw_terminal_output(&mut self, id: u32, redraw_all: bool, cx: &mut Context<Self>) {
+        // xterm.js draws its own canvas: plain output changes the terminal alone. A task's output feeds its problem
+        // matchers (Problems, the status bar), a command's start or end its decorations and the host, a
+        // notification sequence a toast.
+        match redraw_all || self.runs_task(id) {
+            true => cx.notify(),
+            false => self.notify_terminal_parts(id, cx),
+        }
     }
 
     /// terminalInstance.ts `_onProcessExit`: a non-zero exit shows its message, then the instance goes.
@@ -1060,11 +1109,16 @@ impl Workbench {
                 let running = workbench.update(cx, |workbench, cx| {
                     let view = &mut workbench.terminal_view;
                     view.cursor_blink_off = view.cursor_blinking && !view.cursor_blink_off;
-                    if view.cursor_blinking {
-                        cx.notify();
-                    }
                     view.cursor_blink_running = !view.instances.is_empty();
-                    view.cursor_blink_running
+                    let running = view.cursor_blink_running;
+                    // The focused terminal's cursor: the view that draws it.
+                    if view.cursor_blinking {
+                        match view.active_instance_id() {
+                            Some(id) => workbench.notify_terminal_parts(id, cx),
+                            None => cx.notify(),
+                        }
+                    }
+                    running
                 });
                 if !matches!(running, Ok(true)) {
                     break;
@@ -1297,7 +1351,7 @@ impl Workbench {
     }
 
     /// terminalContextKey.ts keys.
-    pub(super) fn terminal_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn terminal_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let view = &self.terminal_view;
         let focused = view.focus.is_focused(window);
         let find_focused = view.find.focus.is_focused(window);
@@ -1348,6 +1402,7 @@ impl Workbench {
         let mac_option_is_meta = self.setting("terminal.integrated.macOptionIsMeta") == true;
         let Some(instance) = self.terminal_view.active_instance_mut() else { return false };
         let application_cursor = instance.term.mode().contains(TermMode::APP_CURSOR);
+        let shown = instance.id;
         match keys::evaluate(keystroke, application_cursor, mac_option_is_meta) {
             // A task terminal whose process ended closes on any key (`waitOnExit`).
             KeyResult::Send(_) if instance.waiting_on_exit => {
@@ -1357,9 +1412,7 @@ impl Workbench {
             KeyResult::Send(data) => {
                 instance.input(&data);
                 let id = instance.id;
-                self.terminal_view.initial_hint_dismissed.insert(id);
-                self.terminal_view.suggest.user_data(&data);
-                self.terminal_view.command_guide = None;
+                self.terminal_did_type(id, &data);
             }
             KeyResult::PageUp => instance.scroll(Scroll::PageUp),
             KeyResult::PageDown => instance.scroll(Scroll::PageDown),
@@ -1367,8 +1420,14 @@ impl Workbench {
             KeyResult::None => return false,
         }
         self.sync_terminals_to_host();
-        cx.notify();
+        self.notify_terminal_parts(shown, cx);
         true
+    }
+
+    fn terminal_did_type(&mut self, id: u32, data: &str) {
+        self.terminal_view.initial_hint_dismissed.insert(id);
+        self.terminal_view.suggest.user_data(data);
+        self.terminal_view.command_guide = None;
     }
 
     /// `_skipTerminalCommands`: the defaults without the `-` entries of `terminal.integrated.commandsToSkipShell`,
@@ -1820,6 +1879,11 @@ impl Workbench {
         self.terminal_view.pane_bounds.insert(id, xterm_bounds);
         let sticky = self.terminal_sticky_scroll(id);
         let instance = self.terminal_view.instance(id).expect("resized above");
+        #[cfg(target_os = "linux")]
+        if focused && !detached {
+            let handler = ime::TerminalIme::new(cx.weak_entity(), instance, xterm_bounds);
+            window.handle_input(&self.terminal_view.focus, handler, cx);
+        }
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             grid::paint(xterm_bounds, instance, &look, window);
             if let Some(sticky) = &sticky {

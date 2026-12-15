@@ -21,6 +21,116 @@ impl Context for HashMap<String, Value> {
     }
 }
 
+/// The workbench's context keys (contextKeyService.ts): its own keys over the `config.*` keys of every setting
+/// (`ConfigAwareContextValuesContainer`), which are shared with the configuration rather than copied. The settings'
+/// keys are thousands, and the workbench takes its context several times a frame (menus, title actions, tab bar
+/// buttons): copying them each time, and freeing the copy, was a quarter of the main thread while the window drew.
+/// Reads see a key of the workbench's over a setting's of the same name, as when the settings' map was copied first
+/// and the workbench's keys written over it.
+#[derive(Clone, Debug, Default)]
+pub struct KeyContext {
+    /// The `config.*` keys, the configuration's (`Configuration::context_keys`).
+    config: Arc<HashMap<String, Value>>,
+    /// Every other key, and a setting's key written over.
+    keys: HashMap<String, Value>,
+    /// Settings' keys removed: hidden from reads, as `config` is shared.
+    removed: Vec<String>,
+}
+
+impl KeyContext {
+    /// The context of `config`'s keys and no other.
+    pub fn new(config: Arc<HashMap<String, Value>>) -> Self {
+        KeyContext { config, keys: HashMap::new(), removed: Vec::new() }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        match self.keys.get(key) {
+            Some(value) => Some(value),
+            None if self.removed.iter().any(|removed| removed == key) => None,
+            None => self.config.get(key),
+        }
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    pub fn insert(&mut self, key: String, value: Value) {
+        if !self.removed.is_empty() {
+            self.removed.retain(|removed| *removed != key);
+        }
+        self.keys.insert(key, value);
+    }
+
+    /// Sets `key` unless it has a value (`entry(key).or_insert(value)`).
+    pub fn insert_if_absent(&mut self, key: String, value: Value) {
+        if !self.contains_key(&key) {
+            self.insert(key, value);
+        }
+    }
+
+    /// Removes `key`, returning the value it had.
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
+        let previous = self.get(key).cloned();
+        self.keys.remove(key);
+        if self.config.contains_key(key) && !self.removed.iter().any(|removed| removed == key) {
+            self.removed.push(key.to_string());
+        }
+        previous
+    }
+
+    /// Every key and its value, each once.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        let shown = |key: &String| !self.keys.contains_key(key) && !self.removed.contains(key);
+        self.keys.iter().chain(self.config.iter().filter(move |(key, _)| shown(key)))
+    }
+
+    fn len(&self) -> usize {
+        self.iter().count()
+    }
+}
+
+impl Context for KeyContext {
+    fn value(&self, key: &str) -> Option<&Value> {
+        self.get(key)
+    }
+}
+
+impl PartialEq for KeyContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().all(|(key, value)| other.get(key) == Some(value))
+    }
+}
+
+impl From<HashMap<String, Value>> for KeyContext {
+    fn from(keys: HashMap<String, Value>) -> Self {
+        KeyContext { config: Arc::default(), keys, removed: Vec::new() }
+    }
+}
+
+impl FromIterator<(String, Value)> for KeyContext {
+    fn from_iter<I: IntoIterator<Item = (String, Value)>>(iter: I) -> Self {
+        HashMap::from_iter(iter).into()
+    }
+}
+
+impl Extend<(String, Value)> for KeyContext {
+    fn extend<I: IntoIterator<Item = (String, Value)>>(&mut self, iter: I) {
+        for (key, value) in iter {
+            self.insert(key, value);
+        }
+    }
+}
+
+impl std::ops::Index<&str> for KeyContext {
+    type Output = Value;
+
+    /// The value of `key`; panics without one, as `HashMap`'s index does.
+    fn index(&self, key: &str) -> &Value {
+        self.get(key).unwrap_or_else(|| panic!("no context key {key:?}"))
+    }
+}
+
 fn constant(key: &str) -> Option<bool> {
     constant_in(crate::keybindings::OS, key)
 }

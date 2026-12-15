@@ -835,7 +835,7 @@ impl Workbench {
     }
 
     /// The view's context keys: `activeViewlet` and `sideBarFocus` in the side bar, `extensionsSearchValue`, the list's `listFocus`, the box's `inputFocus`.
-    pub(super) fn extensions_context(&self, in_side_bar: bool, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn extensions_context(&self, in_side_bar: bool, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let viewlet = &self.extensions_viewlet;
         let input = viewlet.search_focus.is_focused(window);
         let list = viewlet.list_focus.is_focused(window);

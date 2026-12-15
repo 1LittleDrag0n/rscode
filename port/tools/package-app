@@ -16,7 +16,7 @@ import { buildProduct, copyAppFiles, displayVersion, rebuildNativeModule, writeF
 import { vscodeSrc } from './vscode-src.ts';
 
 const root = process.cwd();
-const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.150.0');
+const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.151.0');
 const extensionsDir = process.env.VSCODE_GPUI_EXTENSIONS ?? join(ref, 'extensions');
 const out = process.env.OUT ?? join(root, 'native/target/RSCode.app');
 const identity = process.env.IDENTITY ?? '-';

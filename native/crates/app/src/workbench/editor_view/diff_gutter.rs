@@ -2,7 +2,6 @@
 //! and the `diffEditor/gutter/hunk` actions of extensions (git's Stage Block), shown for the change at the cursor
 //! and for every change while the pointer is over the column. The text diff editor and each multi diff file have one.
 
-use std::collections::HashMap;
 
 use gpui::{Bounds, Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, div, prelude::*, px};
 use serde_json::{Value, json};
@@ -67,7 +66,7 @@ impl Workbench {
     }
 
     fn diff_hunk_actions(&self, input: &DiffInput, menu: MenuId) -> Vec<HunkAction> {
-        let mut context = HashMap::new();
+        let mut context = crate::contextkey::KeyContext::default();
         self.insert_diff_editor_context(&mut context);
         self.hunk_actions(menu, Some(&input.modified), input.inline_now, &context)
     }
@@ -76,7 +75,7 @@ impl Workbench {
     /// Block or Revert Selection where the modified side is writable (diffEditor.contribution.ts, an arrow side by side
     /// and a discard icon inline), then the extensions' `primary` items. A missing modified side is an empty read-only
     /// model (multiDiffEditorInput.ts `getReadonlyConfiguration`).
-    pub(super) fn hunk_actions(&self, menu: MenuId, modified: Option<&Side>, inline: bool, context: &HashMap<String, Value>) -> Vec<HunkAction> {
+    pub(super) fn hunk_actions(&self, menu: MenuId, modified: Option<&Side>, inline: bool, context: &crate::contextkey::KeyContext) -> Vec<HunkAction> {
         let mut actions = Vec::new();
         if modified.is_some_and(|modified| self.readonly(&modified.scheme, &modified.path).is_none()) {
             let icon = if inline { "discard" } else { "arrow-right" };

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{Context, PromptLevel, Window};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use super::model_events::Cursor;
@@ -87,7 +87,7 @@ impl Workbench {
     }
 
     /// historyService.ts `updateContextKeys`, for the stacks of the active group and editor.
-    pub(super) fn history_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn history_context(&self, context: &mut crate::contextkey::KeyContext) {
         let stacks = self.history.stacks.get(&self.navigation_key());
         let can = |filter: Filter, check: fn(&crate::navigation::Stack) -> bool| stacks.is_some_and(|stacks| check(stacks.stack(filter)));
         context.insert("canNavigateBack".into(), json!(can(Filter::None, |stack| stack.can_go_back())));

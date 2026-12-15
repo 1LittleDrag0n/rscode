@@ -21,4 +21,4 @@ You get an answer in the advisory. A fix is published with the advisory after a 
 
 In scope: the port's code in `native/` and `port/`, its patches to VS Code in `port/patches/`, the packaged app and its update feed, and problems in the extension host that the port's changes cause.
 
-Out of scope: vulnerabilities in VS Code itself, which also affect VS Code 1.150.0. Report those to Microsoft: [VS Code security policy](https://github.com/microsoft/vscode/security/policy). Vulnerabilities in a third-party extension go to its author.
+Out of scope: vulnerabilities in VS Code itself, which also affect VS Code 1.151.0. Report those to Microsoft: [VS Code security policy](https://github.com/microsoft/vscode/security/policy). Vulnerabilities in a third-party extension go to its author.

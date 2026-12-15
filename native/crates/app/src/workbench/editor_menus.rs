@@ -89,8 +89,8 @@ impl Workbench {
             actions = self.editor_title_secondary_actions(&context);
         }
         // layoutActions.ts `CustomizeLayoutAction`: in `MenuId.LayoutControlMenu`'s `1_layout` group while the editor
-        // actions are in the title bar.
-        if in_title_bar && editor_actions && self.setting("workbench.layoutControl.enabled") != json!(false) {
+        // actions are in the title bar, but while named layouts are enabled.
+        if in_title_bar && editor_actions && self.setting("workbench.layoutControl.enabled") != json!(false) && !self.named_layouts_control() {
             if !actions.is_empty() {
                 actions.push(MenuAction::Separator);
             }
@@ -110,7 +110,7 @@ impl Workbench {
 
     /// editorGroupView.ts `createEditorActions`' secondary actions: a merge editor's layout items, `MenuId.EditorTitle`
     /// but its `navigation` group, and "Reopen Editor With" last while another editor type can open the resource.
-    fn editor_title_secondary_actions(&mut self, context: &std::collections::HashMap<String, Value>) -> Vec<MenuAction> {
+    fn editor_title_secondary_actions(&mut self, context: &crate::contextkey::KeyContext) -> Vec<MenuAction> {
         let mut actions = match self.editors.active_merge() {
             Some(_) => self.merge_more_actions(),
             None => Vec::new(),

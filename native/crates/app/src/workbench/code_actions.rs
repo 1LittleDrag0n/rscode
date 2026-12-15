@@ -4,12 +4,13 @@
 //! commands and shown in the action widget (`action_widget.rs`).
 
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
-use gpui::{AnyElement, AnyWindowHandle, Bounds, Context, Div, MouseButton, MouseDownEvent, Task, Window, div, point, prelude::*, px};
+use gpui::{AnyElement, AnyWindowHandle, Bounds, Context, Div, HighlightStyle, MouseButton, MouseDownEvent, Task, Window, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -17,7 +18,7 @@ use super::action_widget::Anchor;
 use super::editor_message::MessagePart;
 use crate::action_list::{Item, ItemKind};
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, Position, Selection, char_column, utf16_column, column_x};
+use crate::editor::{OpenEditor, Position, Selection, char_column, expand_tabs, utf16_column, column_x};
 use crate::language_features::Candidate;
 use crate::markers::{Marker, ReadOptions};
 
@@ -198,7 +199,7 @@ impl Workbench {
     }
 
     /// `editorHasCodeActionsProvider` and `supportedCodeAction` of the active editor.
-    pub(super) fn code_actions_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn code_actions_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(editor) = self.editors.active() else { return };
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
@@ -425,7 +426,8 @@ impl Workbench {
                 true => self.release_code_action_set(set),
                 false => self.set_active_code_actions(Some(set)),
             }
-            return cx.notify();
+            // The lightbulb is the editor's.
+            return self.notify_active_editor_parts(cx);
         }
         if trigger.filter.include.is_some() {
             if let Some(item) = valid_action_to_apply(&trigger, &set) {
@@ -938,6 +940,48 @@ impl Workbench {
 
     /// The `quickfix-edit-highlight` of the focused action's ranges, or its diagnostics, on model line `index`.
     pub(super) fn code_action_highlights(&self, editor: &OpenEditor, index: usize, char_width: f32) -> Vec<Div> {
+        let columns = self.code_action_highlight_columns(editor, index);
+        if columns.is_empty() {
+            return Vec::new();
+        }
+        let border = self.theme.color("editor.findMatchHighlightBorder");
+        let mut highlights = Vec::new();
+        for (from, to) in columns {
+            let (left, right) = editor.line_layout(index).range(from, to);
+            let (left, right) = (left * char_width, right * char_width);
+            let mut highlight = div().absolute().top_0().h_full().left(px(left)).w(px(right - left)).bg(self.color("editor.findMatchHighlightBackground"));
+            if let Some(border) = border {
+                highlight = highlight.border_1().border_color(border);
+            }
+            highlights.push(highlight);
+        }
+        highlights
+    }
+
+    /// codeActionController.ts `quickfix-edit-highlight-inline` (1.151.0, #352678): the text of the highlighted ranges
+    /// in `editor.findMatchHighlightForeground`, set by the high contrast themes only.
+    pub(super) fn code_action_text_styles(&self, editor: &OpenEditor, index: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
+        let Some(color) = self.theme.color("editor.findMatchHighlightForeground") else { return Vec::new() };
+        let mut columns = self.code_action_highlight_columns(editor, index);
+        if columns.is_empty() {
+            return Vec::new();
+        }
+        let text = &editor.document().lines[index];
+        let byte = |column: usize| expand_tabs(&text.chars().take(column).collect::<String>(), tab_size).len();
+        columns.sort_unstable();
+        let mut styles: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+        for (from, to) in columns.into_iter().filter(|(from, to)| from < to) {
+            let range = byte(from)..byte(to);
+            match styles.last_mut() {
+                Some((last, _)) if range.start <= last.end => last.end = last.end.max(range.end),
+                _ => styles.push((range, HighlightStyle::from(color))),
+            }
+        }
+        styles
+    }
+
+    /// The character columns the focused action's ranges, or its diagnostics, cover on model line `index`.
+    fn code_action_highlight_columns(&self, editor: &OpenEditor, index: usize) -> Vec<(usize, usize)> {
         let Some(action) = self.action_widget_focused_action() else { return Vec::new() };
         let ranges = action["ranges"].as_array().filter(|ranges| !ranges.is_empty());
         let diagnostics = action["diagnostics"].as_array().filter(|diagnostics| !diagnostics.is_empty());
@@ -948,8 +992,7 @@ impl Workbench {
             (None, None) => return Vec::new(),
         };
         let text = &editor.document().lines[index];
-        let border = self.theme.color("editor.findMatchHighlightBorder");
-        let mut highlights = Vec::new();
+        let mut columns = Vec::new();
         for range in ranges {
             let number = |key: &str| range[key].as_u64().unwrap_or(1).max(1) as usize - 1;
             let (start_line, end_line) = (number("startLineNumber"), number("endLineNumber"));
@@ -958,15 +1001,9 @@ impl Workbench {
             }
             let from = if index == start_line { char_column(text, number("startColumn")) } else { 0 };
             let to = if index == end_line { char_column(text, number("endColumn")) } else { text.chars().count() };
-            let (left, right) = editor.line_layout(index).range(from, to);
-            let (left, right) = (left * char_width, right * char_width);
-            let mut highlight = div().absolute().top_0().h_full().left(px(left)).w(px(right - left)).bg(self.color("editor.findMatchHighlightBackground"));
-            if let Some(border) = border {
-                highlight = highlight.border_1().border_color(border);
-            }
-            highlights.push(highlight);
+            columns.push((from, to));
         }
-        highlights
+        columns
     }
 }
 

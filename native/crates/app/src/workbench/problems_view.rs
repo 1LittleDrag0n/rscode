@@ -426,7 +426,7 @@ impl Workbench {
     }
 
     /// The `${MARKERS_VIEW_ID}.active` key, the filter keys and `focusedView` while the view or its filter has focus.
-    pub(super) fn problems_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn problems_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         context.insert(format!("{MARKERS_VIEW_ID}.active"), json!(true));
         let filter_focused = self.problems.filter_focus.is_focused(window);
         let tree_focused = self.problems_focus.is_focused(window);
@@ -504,14 +504,10 @@ impl Workbench {
         if !event.keystroke.modifiers.shift {
             return self.select_problems_row(Some(row), cx);
         }
-        // `expandMultiSelection`: moving back into the selection drops the row left, else the new row joins.
         if index == Some(next) {
             return;
         }
-        match self.problems.selection.contains(&row) {
-            true => self.problems.selection.retain(|selected| Some(selected) != self.problems.selected.as_ref()),
-            false => self.problems.selection.push(row.clone()),
-        }
+        crate::list_tree::expand_multi_selection(&mut self.problems.selection, self.problems.selected.as_ref(), &row);
         self.problems.selected = Some(row);
         cx.notify();
     }

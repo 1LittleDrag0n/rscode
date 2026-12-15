@@ -252,6 +252,49 @@ fn problems_scroll_frame_time() {
     fixture.measure("Problems, 3000 markers", position, 5000., |workbench| f32::from(-workbench.scrollable_handle("problems-tree").offset().y));
 }
 
+fn notebook_cells(count: usize) -> Value {
+    let markdown = |index: usize| format!("## Section {index}\n\nThe model compares **{index} runs** of the simulation on the same seeds and reports the peak, its spread and the day of the peak.\n\n1. Write the prediction before the runs.\n2. Rank the options on the same seeds, $R_0 = 2.5$.\n\n$$H = \\frac{{\\log (R/S)}}{{\\log n}}$$\n");
+    let code = |index: usize| (0..12).map(|line| format!("value_{index}_{line} = np.asarray(results['option_{index}'])[{line}::2].mean() * {line} + offset  # {line}")).collect::<Vec<_>>().join("\n");
+    let stdout = |text: String| json!({ "mime": "application/vnd.code.notebook.stdout", "valueBytes": text.into_bytes() });
+    let cells = (0..count).map(|index| match index % 3 {
+        0 => json!({ "cellKind": 1, "language": "markdown", "source": markdown(index), "outputs": [], "metadata": {} }),
+        _ => {
+            let mut outputs = vec![json!({ "outputId": format!("out-{index}-text"), "items": [stdout(format!("peak {index}: 112.9 (91-136), day 61\n"))] })];
+            if index % 6 == 2 {
+                outputs.push(json!({ "outputId": format!("out-{index}-image"), "items": [{ "mime": "image/png", "valueBytes": [137, 80, 78, 71, 13, 10, 26, 10] }] }));
+            }
+            json!({ "cellKind": 2, "language": "python", "source": code(index), "outputs": outputs, "metadata": {} })
+        }
+    });
+    Value::Array(cells.collect())
+}
+
+#[test]
+#[ignore]
+fn notebook_scroll_frame_time() {
+    let mut fixture = fixture("notebook", "{}");
+    let uri = json!({ "scheme": "untitled", "authority": "", "path": "Untitled-1.ipynb", "query": "", "fragment": "" });
+    let data = json!({ "cells": notebook_cells(200), "metadata": {} });
+    fixture
+        .window
+        .update(&mut fixture.cx, |workbench, window, cx| {
+            let key = crate::notebook::uri_string(&uri);
+            workbench.host.notebooks.held.push(key.clone());
+            workbench.add_notebook(uri.clone(), "jupyter-notebook", &data, false, cx);
+            workbench.show_notebook(&key, &json!({}), window, cx).unwrap();
+            workbench.host.notebooks.held.clear();
+        })
+        .unwrap();
+    for _ in 0..3 {
+        fixture.cx.run_until_parked();
+        fixture.frame(None);
+    }
+    let tab = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.active_notebook_tab().unwrap().0).unwrap();
+    let bounds = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.notebook_list_scroller(tab).bounds()).unwrap();
+    let position = point(bounds.origin.x + bounds.size.width / 3., bounds.origin.y + bounds.size.height / 2.);
+    fixture.measure("Notebook, 200 cells", position, 5000., move |workbench| workbench.notebook_list_scroller(tab).position().y);
+}
+
 /// The editor scrolled while the Explorer has its file focused, among 40 expanded folders of 40 files: every
 /// `key_context` of the frame reads the focused row's keys.
 #[test]

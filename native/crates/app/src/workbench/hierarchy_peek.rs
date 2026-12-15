@@ -146,7 +146,7 @@ impl Workbench {
     }
 
     /// `editorHasCallHierarchyProvider`, `callHierarchyVisible` and `callHierarchyDirection`, and the type ones.
-    pub(super) fn hierarchy_peek_context(&self, editor: &OpenEditor, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn hierarchy_peek_context(&self, editor: &OpenEditor, window: &Window, context: &mut crate::contextkey::KeyContext) {
         context.insert("editorHasCallHierarchyProvider".into(), json!(self.hierarchy_provider(HierarchyKind::Calls, editor).is_some()));
         context.insert("editorHasTypeHierarchyProvider".into(), json!(self.hierarchy_provider(HierarchyKind::Types, editor).is_some()));
         let Some(widget) = &self.hierarchy_peek.widget else { return };

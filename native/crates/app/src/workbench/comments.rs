@@ -20,6 +20,8 @@ pub(super) struct Comments {
     pub(super) widgets: Vec<ThreadWidget>,
     /// The open reply and edit forms, any number across threads and comments (`CommentReply`, `CommentNode`).
     pub(super) forms: Vec<Reply>,
+    /// Drafts waiting for an extension to recreate their thread and reply editor.
+    pub(super) pending: Vec<super::comment_thread_widget::PendingThread>,
     /// The drawn height of each comment's body by controller, thread, editor model and `uniqueIdInThread`, which sizes
     /// its zone in that editor.
     pub(super) body_heights: std::collections::HashMap<(u64, u64, u32, u64), f32>,
@@ -47,7 +49,7 @@ pub(super) struct Comments {
 impl Comments {
     pub(super) fn new(cx: &mut Context<Workbench>) -> Comments {
         let view = super::comments_view::ViewState::new(cx);
-        Comments { controllers: Vec::new(), collapsed: Default::default(), widgets: Vec::new(), forms: Vec::new(), body_heights: Default::default(), additional_heights: Default::default(), thread_focus: cx.focus_handle(), focused_thread: None, view, commenting: Default::default(), commenting_disabled: false, reaction_commands: Vec::new(), floating: Default::default(), hovered: None, view_registered: false, input_models: 0 }
+        Comments { controllers: Vec::new(), collapsed: Default::default(), widgets: Vec::new(), forms: Vec::new(), pending: Vec::new(), body_heights: Default::default(), additional_heights: Default::default(), thread_focus: cx.focus_handle(), focused_thread: None, view, commenting: Default::default(), commenting_disabled: false, reaction_commands: Vec::new(), floating: Default::default(), hovered: None, view_registered: false, input_models: 0 }
     }
 }
 
@@ -104,7 +106,10 @@ impl Workbench {
                     controller.reaction_handler = arg(1)["reactionHandler"] == true;
                 }
             }
-            "$unregisterCommentController" => self.comments.controllers.retain(|controller| controller.handle != handle),
+            "$unregisterCommentController" => {
+                self.close_comment_forms(handle, None);
+                self.comments.controllers.retain(|controller| controller.handle != handle);
+            }
             "$createCommentThread" => {
                 let Some(controller) = self.comment_controller_mut(handle) else { return Outcome::done() };
                 let range = Some(arg(4)).filter(|range| !range.is_null());
@@ -117,7 +122,7 @@ impl Workbench {
                 thread.revealed = reveal;
                 let thread_handle = thread.handle;
                 controller.threads.push(thread);
-                if reveal {
+                if !self.resume_pending_comment(handle, thread_handle, cx) && reveal {
                     self.expand_comment_reply(handle, thread_handle, window, cx);
                 }
             }
@@ -136,13 +141,18 @@ impl Workbench {
             }
             "$deleteCommentThread" => {
                 let thread_handle = arg(1).as_u64().unwrap_or_default();
+                self.close_comment_forms(handle, Some(thread_handle));
                 if let Some(controller) = self.comment_controller_mut(handle) {
                     controller.threads.retain(|thread| thread.handle != thread_handle);
                 }
             }
             "$updateCommentingRanges" => {
-                if let Some(controller) = self.comment_controller_mut(handle) {
+                if let Some(controller) = self.comment_controller_mut(handle)
+                    && !controller.has_commenting_ranges
+                {
                     controller.has_commenting_ranges = true;
+                    let owner = format!("{}-{}", controller.id, controller.extension_id);
+                    self.request_pending_comment_templates(handle, &owner);
                 }
                 self.refresh_commenting_ranges(false, cx);
             }

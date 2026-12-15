@@ -4,7 +4,7 @@
 // app files in resources/app (port/tools/app-files.ts; product.rs BUNDLED_APP). The packages' native modules, built
 // for macOS by the reference's pnpm install, are rebuilt for Linux with node-gyp. Then it writes
 // RSCode-<display version>-linux-<arch>.tar.gz, the folder as RSCode-<display version>-linux-<arch>.AppImage
-// (port/tools/linux/appimage), as RSCode-<display version>-linux-<arch>.deb (port/tools/linux/deb) and as
+// and its .zsync file (port/tools/linux/appimage), as RSCode-<display version>-linux-<arch>.deb (port/tools/linux/deb) and as
 // RSCode-<display version>-linux-<arch>.rpm (port/tools/linux/rpm) next to the folder, and the feed entries of port/notes.md "Update feed":
 // linux-<arch>-prerelease.json and, unless PRERELEASE=1, linux-<arch>.json.
 // Run on Linux after `cargo gc build --release -p app` and port/tools/build-exthost, for the host's arch:
@@ -81,7 +81,7 @@ await Bun.$`tar -czf ${archive} -C ${dirname(out)} ${basename(out)}`;
 await writeFeedEntries(archive, product, platform, arch);
 const size = (await Bun.$`du -sh ${out}`.text()).split('\t')[0];
 const appImage = join(dirname(out), `RSCode-${displayVersion(product)}-${platform}-${arch}.AppImage`);
-await Bun.$`port/tools/linux/appimage ${out} ${name} ${appImage}`;
+await Bun.$`port/tools/linux/appimage ${out} ${name} ${appImage} ${displayVersion(product)}`;
 const deb = join(dirname(out), `RSCode-${displayVersion(product)}-${platform}-${arch}.deb`);
 await Bun.$`port/tools/linux/deb ${out} ${deb}`;
 const rpm = join(dirname(out), `RSCode-${displayVersion(product)}-${platform}-${arch}.rpm`);

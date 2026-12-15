@@ -320,7 +320,7 @@ impl Workbench {
     }
 
     /// The suggest context keys of suggest.ts `Context` and the controller.
-    pub(super) fn suggest_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn suggest_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(editor) = self.editors.active() else { return };
         let uri = editor.document().uri();
         let candidate = crate::language_features::Candidate { uri: &uri, language: &editor.document().language_id };

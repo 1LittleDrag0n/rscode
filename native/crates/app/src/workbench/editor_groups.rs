@@ -396,7 +396,7 @@ impl Workbench {
     }
 
     /// The editor part's context keys (editorPart.ts `handleContextKeys`, editorGroupView.ts).
-    pub(super) fn editor_groups_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn editor_groups_context(&self, context: &mut crate::contextkey::KeyContext) {
         let groups = self.part_groups(self.editor_groups.part);
         // The modal group is in no grid: its keys follow the part's group active before it.
         let active = self.editors.group_ids_mru().into_iter().find(|group| groups.contains(group)).expect("the part has a group");
@@ -420,6 +420,12 @@ impl Workbench {
             groups.extend(self.part_groups(part));
         }
         groups
+    }
+
+    /// editorParts.ts `getGroups(GRID_APPEARANCE)` includes the modal part for editor lookups and host columns.
+    /// Keep it out of the grid used for splits and layout.
+    pub(super) fn groups_including_modal(&self) -> impl Iterator<Item = u32> {
+        self.groups_in_grid_order().into_iter().chain(self.modal_group_open().then_some(MODAL_GROUP))
     }
 
     /// A part's groups in grid order.
@@ -1419,17 +1425,24 @@ impl Workbench {
             |_, _, _| (),
             move |_, _, window, _| {
                 let moved = workbench.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
                     moved.update(cx, |workbench, cx| {
                         let grid = workbench.editor_groups.grid.as_mut().expect("a sash drags in the grid");
                         let Some((_, orientation)) = grid.dragged_sash() else { return };
                         let position = if orientation == Orientation::Horizontal { event.position.x } else { event.position.y };
-                        grid.drag_sash(f32::from(position), event.modifiers.alt);
-                        cx.notify();
+                        if grid.drag_sash(f32::from(position), event.modifiers.alt) {
+                            workbench.notify_editor_view(cx);
+                        }
                     });
                 });
                 let released = workbench.clone();
-                window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
                     released.update(cx, |workbench, cx| {
                         workbench.editor_groups.grid.as_mut().expect("a sash drags in the grid").end_sash_drag();
                         cx.notify();

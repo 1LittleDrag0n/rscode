@@ -157,7 +157,7 @@ impl Workbench {
     }
 
     /// The `refactorPreview.*` context keys.
-    pub(super) fn refactor_preview_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn refactor_preview_context(&self, context: &mut crate::contextkey::KeyContext) {
         let preview = self.refactor_preview.preview.as_ref();
         context.insert("refactorPreview.enabled".into(), json!(preview.is_some()));
         context.insert("refactorPreview.hasCategories".into(), json!(preview.is_some_and(|preview| preview.categories.len() > 1)));

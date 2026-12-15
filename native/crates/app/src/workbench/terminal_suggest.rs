@@ -544,7 +544,7 @@ impl Workbench {
     }
 
     /// terminalSuggest and simpleSuggestWidget context keys.
-    pub(super) fn terminal_suggest_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn terminal_suggest_context(&self, context: &mut crate::contextkey::KeyContext) {
         let suggest = &self.terminal_view.suggest;
         context.insert("terminalSuggestWidgetVisible".into(), json!(suggest.visible()));
         context.insert("simpleSuggestWidgetHasFocusedSuggestion".into(), json!(suggest.visible() && suggest.focused.is_some()));

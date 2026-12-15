@@ -1,10 +1,9 @@
 //! bannerPart.ts: the banner under the title bar. It shows the item of the highest priority, the latest on a tie,
 //! from the restricted mode banner (workspace_trust_view.rs) and the installation folder warning (window.ts).
 
-use std::collections::HashMap;
 
 use gpui::{ClickEvent, Context, Div, FocusHandle, KeyDownEvent, MouseButton, Window, div, prelude::*, px};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
@@ -57,7 +56,7 @@ impl Workbench {
         });
     }
 
-    pub(super) fn banner_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn banner_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         context.insert("bannerFocused".into(), json!(self.banner.focus.is_focused(window)));
     }
 

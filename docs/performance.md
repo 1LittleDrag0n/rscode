@@ -2,7 +2,7 @@
 
 "Fast" is a property the project checks, not a hope. This file has the budgets the port holds today, the rules that keep hot paths fast, how to measure, and the gates that fail on a regression. [ARCHITECTURE.md](../ARCHITECTURE.md) has the map of the code.
 
-The goal: the fastest code editor there is, with every feature of VS Code 1.150.0. Fastest means ahead on every benchmark we can run (startup, input latency, frame time, scroll, open a large file, search, terminal throughput, quit) and the lowest memory (RSS, peak footprint, footprint at idle), against Zed and against every smaller native editor we can measure. A feature is never cut to win a number: the port stays 1:1, and the work goes into making the feature cheap.
+The goal: the fastest code editor there is, with every feature of VS Code 1.151.0. Fastest means ahead on every benchmark we can run (startup, input latency, frame time, scroll, open a large file, search, terminal throughput, quit) and the lowest memory (RSS, peak footprint, footprint at idle), against Zed and against every smaller native editor we can measure. A feature is never cut to win a number: the port stays 1:1, and the work goes into making the feature cheap.
 
 The targets are two editors today. VS Code 1.148.0 is the floor: the port must not be worse on a budget, and one budget is ([idle CPU](#whole-app-measured-from-outside)). Zed is the bar for a native editor: the port must be ahead of it, and level is a gap. RSS at 90 s may be up to 1.2 times Zed's, for the extension host process Zed does not have ([Zed](#zed)). Another editor joins as a reference through `port/tools/bench`, the way Zed did.
 
@@ -36,7 +36,7 @@ The margins come from the spread of the samples in `port/results/benchmark.md`. 
 | Typing in a 50,000-line TypeScript file | Under 16 ms per edit at p95 | `app/src/syntax.rs::typing_latency_on_a_large_file` |
 | Comment and trim whitespace on that file | Under 16 ms | the same test |
 | The same with VS Code's tree-sitter grammar | Under 16 ms of main thread per edit at p95; the background's parse and chunks reported apart | `app/src/syntax.rs::typing_latency_on_a_large_file_with_tree_sitter` |
-| Scroll frame: Explorer, editor (plain, with extension decorations on every line, and tokenized by tree-sitter), Extensions, Settings, Source Control (750 changes), the focused Explorer beside Source Control, Problems (3000 markers), the editor with its file focused in an expanded Explorer | Under 8 ms at the median and at p95 | `app/src/workbench/scroll_frame_time.rs` |
+| Scroll frame: Explorer, editor (plain, with extension decorations on every line, and tokenized by tree-sitter), Extensions, Settings, Source Control (750 changes), the focused Explorer beside Source Control, Problems (3000 markers), the editor with its file focused in an expanded Explorer, a notebook of 200 cells | Under 8 ms at the median and at p95 | `app/src/workbench/scroll_frame_time.rs` |
 | A change inside one part draws only that part | Render counts | `app/src/workbench/part_view/tests.rs` |
 
 16 ms is one frame at 60 Hz. 8 ms is one frame at 120 Hz. The gate values are constants in the tests, so the test is the one place to change them.

@@ -81,7 +81,7 @@ fn now_millis() -> u64 {
 impl Workbench {
     /// The workbench's testingContextKeys.ts keys of testServiceImpl.ts, testProfileService.ts `refreshContextKeys`
     /// and testResultService.ts.
-    pub(super) fn testing_service_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn testing_service_context(&self, context: &mut crate::contextkey::KeyContext) {
         let testing = &self.testing;
         let any_controller = |capability: u64| json!(testing.controllers.values().any(|controller| controller.capabilities & capability != 0));
         let mut profiles = 0;

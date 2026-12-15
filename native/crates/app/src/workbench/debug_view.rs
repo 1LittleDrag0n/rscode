@@ -3,7 +3,7 @@
 //! Watch, Call Stack, Breakpoints and Loaded Scripts views (variablesView.ts, watchExpressionsView.ts,
 //! callStackView.ts, breakpointsView.ts, loadedScriptsView.ts).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use gpui::{ClickEvent, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, Rgba, Window, div, prelude::*, px};
 use serde_json::{Value, json};
@@ -224,7 +224,7 @@ impl Workbench {
 
     /// viewPane.ts `ViewWelcomeController`: a `viewsWelcome` entry shows while its `when` holds, and an entry with
     /// no `when` always does.
-    fn welcome_when_holds(when: Option<&str>, context: &HashMap<String, Value>) -> bool {
+    fn welcome_when_holds(when: Option<&str>, context: &dyn crate::contextkey::Context) -> bool {
         let Some(when) = when.and_then(crate::contextkey::Expr::deserialize) else { return true };
         when.evaluate(context)
     }
@@ -1161,6 +1161,7 @@ pub(super) fn set_hovered(hovered: &mut Option<String>, key: &str, entered: bool
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::path::Path;
 
     use gpui::TestAppContext;
@@ -1353,7 +1354,7 @@ mod tests {
         assert!(Workbench::welcome_when_holds(Some("debugStartLanguage == 'rust'"), &context), "the debug keys still hold");
         assert!(Workbench::welcome_when_holds(Some("workbenchState != 'empty' && debugStartLanguage == 'rust'"), &context));
         assert!(!Workbench::welcome_when_holds(Some("workbenchState == 'empty'"), &context));
-        assert!(!Workbench::welcome_when_holds(Some("workspaceFolderCount == 0"), &HashMap::new()), "an absent key is not a holding key");
+        assert!(!Workbench::welcome_when_holds(Some("workspaceFolderCount == 0"), &HashMap::<String, Value>::new()), "an absent key is not a holding key");
     }
 
     #[test]

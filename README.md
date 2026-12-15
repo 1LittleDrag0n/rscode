@@ -22,11 +22,14 @@
 
 ![RSCode with the VS Code source open, dark theme](port/assets/screenshot.png)
 
-VS Code 1.150.0 rebuilt as a native app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. Same look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. Not a fork: this repository holds the port only, and VS Code is a plain checkout of its release tag that the build reads and never edits.
+VS Code 1.151.0 rebuilt as a native app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. Same look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. Not a fork: this repository holds the port only, and VS Code is a plain checkout of its release tag that the build reads and never edits.
 
 Extensions come from Open VSX, and more VS Code galleries can be added as stores.
 
 Builds for macOS, Linux and Windows.
+
+> [!WARNING]
+> Download RSCode only from the [official releases](https://github.com/rokartur/rscode/releases) or [rscode.app](https://rscode.app). `rscode.dev` and `rscode.org` are not affiliated with this project in any way: do not download or run any files from those domains.
 
 ## Benchmark
 
@@ -61,13 +64,13 @@ Release builds with default settings, the same built-in extensions in RSCode and
 ## Coverage
 
 <!-- coverage:start -->
-**637 of 639 items done (99%).** 440 of the 442 parts of VS Code 1.150.0 the port covers match upstream 1:1. The other 2 work, with open gaps listed below. 156 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+**646 of 678 items done (95%).** 410 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1. The other 32 work, with open gaps listed below. 156 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
-    "Matches VS Code 1:1" : 440
-    "Works, with open gaps" : 2
+    "Matches VS Code 1:1" : 410
+    "Works, with open gaps" : 32
     "Work items still open" : 0
     "Left out on purpose" : 156
 ```
@@ -76,23 +79,56 @@ pie showData
 
 | What | Matches 1:1 | With gaps | Left out | Done |
 |---|---:|---:|---:|---|
-| Platform services: files, configuration, keybindings, windows, updates | 68 | 1 | 43 | `███████████████████░` 98% |
-| Workbench features: debug, Git, terminal, search, settings, extensions view | 72 | 1 | 34 | `███████████████████░` 98% |
-| Workbench services: editors, views, layout, themes, storage | 67 | 0 | 30 | `████████████████████` 100% |
-| Built-in extensions: languages, themes, Git, Markdown, npm | 90 | 0 | 6 | `████████████████████` 100% |
-| Extension API: the calls extensions make into the editor | 59 | 0 | 31 | `████████████████████` 100% |
+| Platform services: files, configuration, keybindings, windows, updates | 61 | 8 | 43 | `█████████████████░░░` 88% |
+| Workbench features: debug, Git, terminal, search, settings, extensions view | 65 | 8 | 34 | `█████████████████░░░` 89% |
+| Workbench services: editors, views, layout, themes, storage | 59 | 8 | 30 | `█████████████████░░░` 88% |
+| Built-in extensions: languages, themes, Git, Markdown, npm | 89 | 1 | 6 | `███████████████████░` 98% |
+| Extension API: the calls extensions make into the editor | 57 | 2 | 31 | `███████████████████░` 96% |
 | Editor features: find, folding, suggest, hover, multi-cursor | 57 | 0 | 3 | `████████████████████` 100% |
-| Window parts: title bar, activity bar, side bar, panel, status bar | 12 | 0 | 2 | `████████████████████` 100% |
-| Extension host: runs unmodified VS Code extensions | 7 | 0 | 0 | `████████████████████` 100% |
+| Window parts: title bar, activity bar, side bar, panel, status bar | 9 | 3 | 2 | `███████████████░░░░░` 75% |
+| Extension host: runs unmodified VS Code extensions | 6 | 1 | 0 | `█████████████████░░░` 85% |
 | Base library | 0 | 0 | 5 | all left out |
 | Whole-app checks: look, memory, no telemetry, Open VSX gallery | 5 | 0 | 0 | `████████████████████` 100% |
-| Text editor core: model, view, cursor | 2 | 0 | 2 | `████████████████████` 100% |
+| Text editor core: model, view, cursor | 1 | 1 | 2 | `██████████░░░░░░░░░░` 50% |
 | Port-only features: settings import from VS Code | 1 | 0 | 0 | `████████████████████` 100% |
-| **All** | **440** | **2** | **156** | `███████████████████░` 99% |
+| **All** | **410** | **32** | **156** | `██████████████████░░` 92% |
 
-"Matches 1:1" means upstream's tests or a named check against VS Code pass. Parts that work with open gaps, by gap count:
+"Matches 1:1" means upstream's tests or a named check against VS Code pass. The chart counts each part once, even when several issues describe its gaps.
 
-`platform/globalKeybindings` 2, `workbench/contrib/webview` 1.
+| Works, with open gaps | Gaps | Related issues |
+|---|---:|---|
+| `workbench/contrib/webview` | 7 | [#595](https://github.com/rokartur/rscode/issues/595), [#444](https://github.com/rokartur/rscode/issues/444), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#366](https://github.com/rokartur/rscode/issues/366), [#14](https://github.com/rokartur/rscode/issues/14) |
+| `editor/browser` | 5 | [#526](https://github.com/rokartur/rscode/issues/526), [#477](https://github.com/rokartur/rscode/issues/477), [#455](https://github.com/rokartur/rscode/issues/455), [#421](https://github.com/rokartur/rscode/issues/421), [#420](https://github.com/rokartur/rscode/issues/420) |
+| `workbench/contrib/terminal` | 3 | [#748](https://github.com/rokartur/rscode/issues/748), [#417](https://github.com/rokartur/rscode/issues/417), [#99](https://github.com/rokartur/rscode/issues/99) |
+| `platform/files` | 2 | [#631](https://github.com/rokartur/rscode/issues/631), [#301](https://github.com/rokartur/rscode/issues/301) |
+| `platform/globalKeybindings` | 2 | — |
+| `workbench/contrib/codeEditor` | 2 | [#370](https://github.com/rokartur/rscode/issues/370), [#326](https://github.com/rokartur/rscode/issues/326) |
+| `workbench/parts/editor` | 2 | [#601](https://github.com/rokartur/rscode/issues/601), [#341](https://github.com/rokartur/rscode/issues/341) |
+| `workbench/parts/titlebar` | 2 | [#282](https://github.com/rokartur/rscode/issues/282), [#564](https://github.com/rokartur/rscode/issues/564) |
+| `workbench/services/themes` | 2 | [#367](https://github.com/rokartur/rscode/issues/367), [#336](https://github.com/rokartur/rscode/issues/336) |
+| `workbench/services/views` | 2 | [#464](https://github.com/rokartur/rscode/issues/464), [#634](https://github.com/rokartur/rscode/issues/634) |
+| `extension/typescript-language-features` | 1 | [#422](https://github.com/rokartur/rscode/issues/422) |
+| `mainthread/MainThreadTextEditors` | 1 | [#601](https://github.com/rokartur/rscode/issues/601) |
+| `mainthread/MainThreadTreeViews` | 1 | [#241](https://github.com/rokartur/rscode/issues/241) |
+| `platform/dialogs` | 1 | [#394](https://github.com/rokartur/rscode/issues/394) |
+| `platform/environment` | 1 | [#352](https://github.com/rokartur/rscode/issues/352) |
+| `platform/launch` | 1 | [#161](https://github.com/rokartur/rscode/issues/161) |
+| `platform/markdown` | 1 | [#454](https://github.com/rokartur/rscode/issues/454) |
+| `platform/window` | 1 | [#393](https://github.com/rokartur/rscode/issues/393) |
+| `platform/workspaces` | 1 | [#368](https://github.com/rokartur/rscode/issues/368) |
+| `seam/bun-runtime` | 1 | [#226](https://github.com/rokartur/rscode/issues/226) |
+| `workbench/contrib/customEditor` | 1 | [#172](https://github.com/rokartur/rscode/issues/172) |
+| `workbench/contrib/markers` | 1 | [#451](https://github.com/rokartur/rscode/issues/451) |
+| `workbench/contrib/scm` | 1 | [#618](https://github.com/rokartur/rscode/issues/618) |
+| `workbench/contrib/search` | 1 | [#746](https://github.com/rokartur/rscode/issues/746) |
+| `workbench/contrib/testing` | 1 | [#466](https://github.com/rokartur/rscode/issues/466) |
+| `workbench/parts/views` | 1 | [#452](https://github.com/rokartur/rscode/issues/452) |
+| `workbench/services/contextmenu` | 1 | [#716](https://github.com/rokartur/rscode/issues/716) |
+| `workbench/services/extensions` | 1 | [#573](https://github.com/rokartur/rscode/issues/573) |
+| `workbench/services/history` | 1 | [#173](https://github.com/rokartur/rscode/issues/173) |
+| `workbench/services/storage` | 1 | [#240](https://github.com/rokartur/rscode/issues/240) |
+| `workbench/services/textfile` | 1 | [#719](https://github.com/rokartur/rscode/issues/719) |
+| `workbench/services/textMate` | 1 | [#649](https://github.com/rokartur/rscode/issues/649) |
 
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
@@ -100,6 +136,7 @@ pie showData
 | M24 Windows | 36 | 0 | `████████████████████` 100% |
 | M21 uplift | 54 | 0 | `████████████████████` 100% |
 | M29 uplift | 72 | 0 | `████████████████████` 100% |
+| M33 uplift | 39 | 0 | `████████████████████` 100% |
 
 </details>
 <!-- coverage:end -->
@@ -152,6 +189,7 @@ Counted from the agent session logs, each call once; cost at OpenRouter list pri
 - macOS: `darwin-arm64` for Apple silicon, `darwin-x64` for Intel. Signed, notarized, updates itself. Or install with [Homebrew](https://brew.sh): `brew install --cask rscode`.
 - Linux: `linux-x64` and `linux-arm64` Debian packages (`.deb`), RPM packages (`.rpm`), archives (`.tar.gz`) and AppImages (`.AppImage`), glibc 2.39 or newer: Ubuntu 24.04, Debian 13. The `.deb` and the `.rpm` install what they need and put `rscode` on PATH (`sudo apt install ./RSCode-<version>-linux-x64.deb`, `sudo dnf install ./RSCode-<version>-linux-x64.rpm`); the archive and the AppImage need WebKitGTK 4.1, GTK 3 and OpenSSL 3 installed (Ubuntu, Debian: `sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0t64 libssl3t64`; Fedora: `sudo dnf install webkit2gtk4.1 gtk3 'libssl.so.3()(64bit)'`). A preview: webviews in X11 sessions only (WebKitGTK 4.1), no self-update, the rest in the "M23 Linux" rows of [port/ledger.md](port/ledger.md).
 - Windows: `win32-x64` and `win32-arm64` user setups (`RSCodeUserSetup-<arch>-<version>.exe`) and zips. Unsigned, so SmartScreen warns on the first run. The user setup adds `rscode` to PATH and updates itself; the zip links to the download.
+- Flatpak and Snap previews are available as build targets in the [Linux workflow](.github/workflows/linux.yml). See [local installation and permissions](docs/packaging.md#flatpak-and-snap-previews). Store publication is pending.
 - Nix: [flake.nix](flake.nix) packages the Linux archives and moves to each release once that release builds ([update-flake.yml](.github/workflows/update-flake.yml)). Run it with `nix run github:rokartur/rscode`, or install `packages.<system>.default` from a NixOS or Home Manager configuration.
 
 ## Build
@@ -159,8 +197,8 @@ Counted from the agent session logs, each call once; cost at OpenRouter list pri
 Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0, [Bun](https://bun.sh) 1.4.5, Node.js 24 and [Zig](https://ziglang.org) 0.17 (it builds the terminal's libghostty-vt):
 
 ```sh
-git clone --branch 1.150.0 --depth 1 https://github.com/microsoft/vscode upstream
-(cd upstream && npx -y pnpm@12.16.0 install && npx -y pnpm@12.16.0 run compile)
+git clone --branch 1.151.0 --depth 1 https://github.com/microsoft/vscode upstream
+(cd upstream && npx -y pnpm@12.26.0 install && npx -y pnpm@12.26.0 run compile)
 cargo install cargo-gc --version 0.2.0 --locked
 bun port/tools/build-exthost
 (cd native && cargo gc build --release -p app)

@@ -62,9 +62,9 @@ pub struct TimelineView {
 /// What a title toolbar item runs.
 enum ToolbarRun {
     Command(String),
-    Menu(Vec<MenuAction>, HashMap<String, Value>),
+    Menu(Vec<MenuAction>, crate::contextkey::KeyContext),
     /// The "...": its menu takes the Views submenu while the view is merged with its container.
-    More(Vec<MenuAction>, HashMap<String, Value>),
+    More(Vec<MenuAction>, crate::contextkey::KeyContext),
 }
 
 impl TimelineView {
@@ -154,7 +154,7 @@ impl Workbench {
 
     /// The pane's context keys and timelineService.ts `updateHasProviderContext`; `timelineFocused` while the tree
     /// has focus.
-    pub(in crate::workbench) fn timeline_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(in crate::workbench) fn timeline_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if self.timeline.focus.is_focused(window) {
             context.insert("timelineFocused".into(), json!(true));
         }
@@ -451,7 +451,7 @@ impl Workbench {
 
     /// The menus' context: the keybinding keys, `view`, and the `config.` keys their `when` clauses read, which
     /// upstream's context key service resolves from the configuration.
-    fn timeline_menu_context(&self, menus: &[MenuItem], window: &Window) -> HashMap<String, Value> {
+    fn timeline_menu_context(&self, menus: &[MenuItem], window: &Window) -> crate::contextkey::KeyContext {
         static CONFIG_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"config\.[\w.-]+").expect("valid pattern"));
         let mut context = self.key_context(window);
         context.insert("view".into(), json!(TIMELINE_VIEW_ID));
@@ -467,7 +467,7 @@ impl Workbench {
 
     /// `getItemContext`: the item's `timelineItem`, and the list selection keys set per item since they do not
     /// apply to an item outside the selection.
-    fn timeline_item_context(&self, item: &TimelineItem, mut context: HashMap<String, Value>) -> HashMap<String, Value> {
+    fn timeline_item_context(&self, item: &TimelineItem, mut context: crate::contextkey::KeyContext) -> crate::contextkey::KeyContext {
         let selection = self.timeline_multi_selection(item);
         if let Some(context_value) = &item.context_value {
             context.insert("timelineItem".into(), json!(context_value));
@@ -834,7 +834,7 @@ impl Workbench {
     /// A toolbar icon that shows `actions` as a menu below it (`DropdownMenuActionViewItem`); the view's "..." when
     /// `more`.
     #[allow(clippy::too_many_arguments, reason = "the menu, its context and arguments, and the icon")]
-    fn timeline_dropdown(&self, icon: &'static str, title: String, actions: Vec<MenuAction>, context: HashMap<String, Value>, more: bool, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn timeline_dropdown(&self, icon: &'static str, title: String, actions: Vec<MenuAction>, context: crate::contextkey::KeyContext, more: bool, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
         self.timeline_icon_button(icon, title, foreground).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
@@ -856,7 +856,7 @@ impl Workbench {
     }
 
     /// `getItemActions`: the `inline` group of `MenuId.TimelineItemContext` for the item, shown on hover.
-    fn timeline_inline_actions(&self, menus: &[MenuItem], item: &TimelineItem, context: HashMap<String, Value>, cx: &mut Context<Self>) -> Div {
+    fn timeline_inline_actions(&self, menus: &[MenuItem], item: &TimelineItem, context: crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Div {
         let context = self.timeline_item_context(item, context);
         let inline: Vec<MenuItem> = menus.iter().filter(|menu| menu.menu == MenuId::TimelineItemContext && menu.group == "inline").cloned().collect();
         let args = self.timeline_item_args(item);

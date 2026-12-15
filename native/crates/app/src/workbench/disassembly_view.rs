@@ -330,7 +330,7 @@ impl Workbench {
     }
 
     /// list.contribution.ts `listFocus` and `listHasSelectionOrFocus` while the table has focus.
-    pub(super) fn disassembly_list_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn disassembly_list_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let view = &self.disassembly_view;
         if view.focus.is_focused(window) {
             context.insert("listFocus".into(), json!(true));

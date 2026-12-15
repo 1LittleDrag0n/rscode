@@ -455,6 +455,10 @@ impl Workbench {
         };
         let text = self.hover_text(&content, window);
         let shown = self.hovers.shown.as_mut().expect("checked above");
+        // The replacement owns new link spans and a new size. Return focus to the
+        // container so the next Tab uses the current content (hoverWidget.ts addFocusTrap).
+        shown.focused_link = None;
+        shown.measured = Rc::default();
         shown.text = text;
         shown.target.content = content.clone();
         self.hovers.last = Some(shown.target.clone());

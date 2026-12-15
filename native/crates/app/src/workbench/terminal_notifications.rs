@@ -18,6 +18,10 @@ const DISABLE: u64 = u64::MAX;
 impl Workbench {
     /// The OSC 99 sequences the instance's last output carried.
     pub(super) fn terminal_osc99(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        // A normal echo has no notification. Resolve view visibility only for complete OSC 99 sequences.
+        if self.terminal_view.instance(id).is_none_or(|instance| instance.osc99_sequences.is_empty()) {
+            return;
+        }
         let group_visible = self.terminal_view.group_instances().into_iter().any(|group| group.contains(&id) && self.terminal_view.active_instance_id().is_some_and(|active| group.contains(&active)));
         let env = Env { enabled: self.setting(ENABLE_NOTIFICATIONS) == true, window_focused: window.is_window_active(), terminal_visible: self.terminal_view_visible() && group_visible };
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
@@ -124,5 +128,30 @@ impl Workbench {
 
     fn osc99_notification_key(&self, id: u32, handler_key: u64) -> Option<u64> {
         self.terminal_view.osc99_notifications.iter().find(|(instance, key, _)| *instance == id && *key == handler_key).map(|(_, _, notification)| *notification)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn ordinary_echo_does_not_drop_or_replay_a_split_osc99(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let id = workbench.terminal_view.create_detached(80, 10, workbench.terminal_config());
+            workbench.terminal_data(id, b"x\x1b]99;i=split;Hello", window, cx);
+            assert!(workbench.terminal_view.osc99_notifications.is_empty());
+            workbench.terminal_data(id, b" World\x07", window, cx);
+            assert_eq!(workbench.terminal_view.osc99_notifications.len(), 1);
+            let (_, _, key) = workbench.terminal_view.osc99_notifications[0];
+            assert_eq!(workbench.notifications.model.item(key).unwrap().message.raw, "Hello World");
+            workbench.terminal_data(id, b"y", window, cx);
+            assert_eq!(workbench.terminal_view.osc99_notifications.len(), 1);
+            assert_eq!(workbench.terminal_view.osc99_notifications[0].2, key);
+        });
     }
 }

@@ -14,7 +14,7 @@ import { taggedClone, untagSource } from './ref-nls-clone.ts';
 const out = process.argv[2] ?? 'native/crates/app/src/command_palette/reference-commands.json';
 // contextkey.ts `getContextKeyInfo`: RawContextKey.all() sorted by key, the context key descriptions keybindings.json completes.
 const contextKeysOut = process.argv[3] ?? 'native/crates/app/src/contextkey/reference-context-keys.json';
-const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.150.0');
+const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.151.0');
 const electron = join(ref, '.build/electron/Code - OSS.app/Contents/MacOS/Code - OSS');
 const port = 9338;
 

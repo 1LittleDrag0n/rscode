@@ -668,6 +668,10 @@ impl Tokenization {
         }
     }
 
+    pub fn cancel_background_tokenization(&self) {
+        self.background_scheduled.set(false);
+    }
+
     /// `DefaultBackgroundTokenizer._beginBackgroundTokenization`: true when lines wait for tokens and no background
     /// tokenization is scheduled yet, which the caller then schedules; with tree-sitter, the lines whose tokens a
     /// result changed wait to be read again.
@@ -975,6 +979,18 @@ mod tests {
         let (first, state) = grammar.tokenize_line("let a = 1;", None).unwrap();
         let (second, _) = grammar.tokenize_line("let b = 2;", Some(&state)).unwrap();
         assert!(Rc::ptr_eq(&first[0].scopes, &second[0].scopes), "{:?}", first[0].scopes.names());
+    }
+
+    #[test]
+    fn background_tokenization_can_resume_after_the_editor_detaches() {
+        let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+        let languages = Languages::new(&extensions);
+        let lines: Vec<String> = (0..200).map(|line| format!("let a{line} = {line};")).collect();
+        let tokens = Tokenization::new(languages.grammars.grammar("typescript"));
+        assert!(tokens.begin_background_tokenization(&lines));
+        assert!(!tokens.begin_background_tokenization(&lines));
+        tokens.cancel_background_tokenization();
+        assert!(tokens.begin_background_tokenization(&lines));
     }
 
     /// An edit that leaves a line's end state as it was retokenizes that line only; one that changes it carries on

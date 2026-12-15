@@ -117,7 +117,7 @@ impl Workbench {
     }
 
     /// `editorHasDocumentFormattingProvider` and its relatives (editorContextKeys.ts, `EditorContextKeysManager`).
-    pub(super) fn format_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn format_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(editor) = self.editors.active() else { return };
         let document = self.document_formatters(editor).len();
         let range = self.range_formatters(editor).len();

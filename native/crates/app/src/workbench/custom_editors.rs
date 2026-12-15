@@ -63,6 +63,8 @@ struct Provider {
     text: bool,
     supports_move: bool,
     supports_navigation: bool,
+    /// The proposed `customEditorOutline`: the provider resolves an outline for its custom editors.
+    supports_outline: bool,
     /// `supportsMultipleEditorsPerDocument`: else an editor of the resource is a singleton the open moves.
     supports_multiple_editors: bool,
     /// The proposed `customEditorDiffs` capabilities (extHostCustomEditors.ts).
@@ -100,6 +102,8 @@ pub(super) struct CustomEditor {
     /// The backup a restored editor creates its document from.
     pub(super) backup_id: Option<String>,
     pub(super) navigation: Navigation,
+    /// The outline the extension provides for a custom editor (customEditorInput.ts `outline`).
+    pub(super) outline: Option<super::custom_editor_outline::CustomOutline>,
     /// The part of a diff the panel shows over the diff editor's tab.
     pub(super) diff: Option<DiffPart>,
 }
@@ -164,6 +168,7 @@ impl Workbench {
                 }
                 let capabilities = arg(3);
                 let provider = Provider { extension: arg(0), options: arg(2), text: method == "$registerTextEditorProvider", supports_move: capabilities["supportsMove"] == true, supports_navigation: capabilities["supportsNavigation"] == true,
+                    supports_outline: capabilities["supportsOutline"] == true,
                     supports_multiple_editors: method == "$registerTextEditorProvider" || arg(4) == true,
                     supports_inline_diff: capabilities["supportsInlineDiff"] == true,
                     supports_side_by_side_diff: capabilities["supportsSideBySideDiff"] == true,
@@ -175,6 +180,7 @@ impl Workbench {
                 let view_type = arg(0).as_str().unwrap_or_default().to_owned();
                 self.webview_panels.custom_editors.providers.remove(&view_type);
                 self.dispose_custom_text_editor_navigations(&view_type, cx);
+                self.dispose_custom_editor_outlines(&view_type, cx);
             }
             "$onDidChangeCustomTextEditorSelection" => {
                 let Some(custom) = self.webview_panel_mut(arg(0).as_str().unwrap_or_default()).and_then(|panel| panel.custom.as_mut()) else { return Outcome::done() };
@@ -184,6 +190,10 @@ impl Workbench {
                     Navigation::None => {}
                 }
                 cx.notify();
+            }
+            "$onDidChangeCustomEditorOutline" => {
+                let (version, active) = (arg(1).as_i64().unwrap_or_default(), arg(3).as_i64().unwrap_or(-1));
+                self.custom_editor_outline_changed(arg(0).as_str().unwrap_or_default(), version, &arg(2), active, window, cx);
             }
             "$onDidEdit" => self.push_custom_document_edit(&arg(0), &view_type, arg(2).as_i64().unwrap_or_default(), arg(3).as_str(), cx),
             "$onContentChange" => self.change_custom_document_content(&arg(0), &view_type, cx),
@@ -405,8 +415,8 @@ impl Workbench {
 
     /// The root context service's keys an editor's `when` reads: the configuration's, the extensions' and
     /// `isEditContextSupported`. The focus-scoped keys of `key_context` live in scoped services upstream.
-    fn resolver_context(&self) -> std::collections::HashMap<String, Value> {
-        let mut context = self.settings.lock().unwrap().configuration.context_keys();
+    fn resolver_context(&self) -> crate::contextkey::KeyContext {
+        let mut context = crate::contextkey::KeyContext::new(self.settings.lock().unwrap().configuration.context_keys());
         context.insert("isEditContextSupported".into(), json!(crate::webview::EDIT_CONTEXT_SUPPORTED));
         // `setContext` writes the same global service, so it overrides a built-in key.
         context.extend(self.context_keys.clone());
@@ -616,6 +626,48 @@ impl Workbench {
         editors.into_iter().map(|(_, _, editor)| editor).collect()
     }
 
+    /// contextkeys.ts `canSwitchUntitledEditor` (1.151.0, #352734): an untitled resource can be handed to another
+    /// editor only while the editor showing it (`editor_id`) is backed by its text model: the text editor, or a text
+    /// based custom editor (`EditorInputCapabilities.UsesTextModel`) with the model still there. A binary custom editor
+    /// or a notebook took the contents over. A diff checks both sides.
+    pub(super) fn can_switch_untitled_editor(&self, resource: &Value, editor_id: &str) -> bool {
+        if let Some(diff) = self.editors.active_diff()
+            && uri_parts(resource).is_ok_and(|(scheme, path)| diff.modified.scheme == scheme && diff.modified.path == path)
+        {
+            let original = uri_value(&diff.original.scheme, &diff.original.path);
+            if !self.can_switch_untitled_side(&original, editor_id) {
+                return false;
+            }
+        }
+        self.can_switch_untitled_side(resource, editor_id)
+    }
+
+    fn can_switch_untitled_side(&self, resource: &Value, editor_id: &str) -> bool {
+        let Ok((scheme, path)) = uri_parts(resource) else { return true };
+        if scheme != "untitled" || editor_id == TEXT_EDITOR_ID {
+            return true;
+        }
+        let uses_text_model = self.webview_panels.custom_editors.providers.get(editor_id).is_some_and(|provider| provider.text);
+        uses_text_model && self.editors.model(scheme, &path).is_some()
+    }
+
+    /// editorResolverService.ts `getEditors({ excludeExclusiveEditors: true, untitledResource })` (1.151.0, #352732):
+    /// every editor not `exclusive` that can open an untitled resource, the text editor first and the others by rank,
+    /// as `resource_editors` gives them. Every contributed editor creates untitled inputs (customEditors.ts,
+    /// notebookServiceImpl.ts, whose `canSupportResource` takes `untitled`); a glob that names another scheme or is empty
+    /// does not apply (`isGlobPatternApplicableToUntitled`).
+    pub(super) fn untitled_editors(&self) -> Vec<(String, String, String, u8, bool)> {
+        let mut editors = vec![(TEXT_EDITOR_ID.to_owned(), "Text Editor".to_owned(), "Built-in".to_owned(), RANK_BUILTIN, false)];
+        for contribution in self.editor_contributions() {
+            if contribution.rank == RANK_EXCLUSIVE || editors.iter().any(|(id, ..)| *id == contribution.view_type) || !contribution.patterns.iter().any(|pattern| glob_applies_to_untitled(pattern)) {
+                continue;
+            }
+            editors.push((contribution.view_type, contribution.display_name, contribution.provider, contribution.rank, false));
+        }
+        editors[1..].sort_by_key(|(.., rank, _)| std::cmp::Reverse(*rank));
+        editors
+    }
+
     /// editorResolverService.ts `getResourceForPatternMatching`: an untitled resource without an extension or an
     /// associated file matches editor globs by the first extension of its model's language, e.g. `Untitled-1.txt`.
     fn pattern_resource(&self, scheme: &str, path: &Path) -> std::path::PathBuf {
@@ -662,7 +714,11 @@ impl Workbench {
         let (default_id, pattern) = self.default_editor(scheme, &path, true, false);
         let mut entries = Vec::new();
         let mut ids = Vec::new();
-        let mut editors = self.resource_editors(scheme, &path, false);
+        // openWithEditorPicker.ts `getEditorPicks`: an untitled resource lists the editors that can open it.
+        let mut editors = match scheme {
+            "untitled" => self.untitled_editors(),
+            _ => self.resource_editors(scheme, &path, false),
+        };
         editors.sort_by_key(|(id, ..)| id != TEXT_EDITOR_ID);
         for (id, label, detail, _, _) in editors {
             let description = match (id == current, id == default_id) {
@@ -814,7 +870,7 @@ impl Workbench {
         let multiple = provider.supports_multiple_editors;
         let title = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let backup_id = options["backupId"].as_str().map(str::to_owned);
-        let custom = CustomEditor { resource: resource.clone(), resolved: false, backup_id, navigation: Navigation::None, diff: None };
+        let custom = CustomEditor { resource: resource.clone(), resolved: false, backup_id, navigation: Navigation::None, outline: None, diff: None };
         let source = self.editors.id;
         let handle = if text {
             // The selection goes to the panel (`$revealCustomTextEditorRange`), not to the text model under it.
@@ -828,7 +884,9 @@ impl Workbench {
         } else {
             // editorResolverService.ts `resolveEditor` opens in the group `findGroup` picks for `options.position`, the
             // column `vscode.openWith` passed (rscode#371), before it looks for the resource's editor.
-            self.activate_column(&options["position"], None);
+            if !self.enter_requested_modal_group(&options["position"], window, cx) {
+                self.activate_column(&options["position"], None);
+            }
             let shows = |panel: &WebviewPanel| panel.view_type == view_type && panel.custom.as_ref().is_some_and(|custom| custom.resource == *resource);
             let in_active_group = |panel: &WebviewPanel| self.editors.editors.iter().any(|editor| panel.shows(editor));
             // A custom document with several editors gets one more in the active group.
@@ -900,7 +958,7 @@ impl Workbench {
                 Some(panel) => panel.handle.clone(),
                 None => {
                     let diff = DiffPart { side, original: original_resource.clone(), modified: modified.clone(), joint, tab: tab_id };
-                    let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, diff: Some(diff) };
+                    let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, outline: None, diff: Some(diff) };
                     let handle = self.next_custom_editor_handle();
                     let mut panel = WebviewPanel::new(handle.clone(), DIFF_EDITOR_SCHEME.into(), tab_path.clone(), view_type, title, &extension, Value::Null, retain, Some(custom));
                     panel.find_enabled = find_enabled;
@@ -1031,7 +1089,7 @@ impl Workbench {
         self.copy_custom_editor_diff(source, copy);
         let Some(panel) = self.webview_panels.panels.iter().find(|panel| panel.editor == Some(source)) else { return };
         let resource = panel.custom.as_ref().expect("a custom text editor's panel").resource.clone();
-        let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, diff: None };
+        let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, outline: None, diff: None };
         let view_type = panel.view_type.clone();
         self.attach_custom_text_editor(copy, &view_type, custom).expect("the resource of an open panel");
     }
@@ -1052,7 +1110,7 @@ impl Workbench {
             })
             .collect();
         for (scheme, path, view_type, title, find_enabled, resource, diff) in sides {
-            let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, diff: Some(diff) };
+            let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, outline: None, diff: Some(diff) };
             let (extension, retain) = self.custom_editor_provider(&view_type).expect("the provider of an open diff");
             let mut panel = WebviewPanel::new(self.next_custom_editor_handle(), scheme, path, &view_type, title, &extension, Value::Null, retain, Some(custom));
             panel.find_enabled = find_enabled;
@@ -1086,7 +1144,7 @@ impl Workbench {
             let init = |panel: &WebviewPanel, index| json!({ "title": panel.title, "contentOptions": {}, "options": provider.options, "active": active == Some(index) });
             // `editorGroupToColumn`: the index in grid order of the group that shows the editor.
             let group = self.webview_editor_group(&panel.handle).map(|(group, _)| group);
-            let column = group.and_then(|group| self.groups_in_grid_order().iter().position(|id| *id == group)).unwrap_or(0);
+            let column = group.and_then(|group| self.groups_including_modal().position(|id| id == group)).unwrap_or(0);
             let (method, resolve) = match &custom.diff {
                 Some(part) if part.side == DiffSide::Inline => {
                     ("$resolveCustomEditorInlineDiff", vec![part.original.clone(), part.modified.clone(), json!(panel.handle), json!(panel.view_type), init(panel, index), json!(column)])
@@ -1107,13 +1165,14 @@ impl Workbench {
                 _ => ("$resolveCustomEditor", vec![custom.resource.clone(), json!(panel.handle), json!(panel.view_type), init(panel, index), json!(column)]),
             };
             let navigate = (provider.text && provider.supports_navigation && custom.diff.is_none()).then(|| custom.resource.clone());
-            resolves.push((panel.handle.clone(), panel.view_type.clone(), creates, method, resolve, navigate));
+            let outline = (!provider.text && provider.supports_outline && custom.diff.is_none()).then(|| custom.resource.clone());
+            resolves.push((panel.handle.clone(), panel.view_type.clone(), creates, method, resolve, navigate, outline));
             self.webview_panels.panels[index].custom.as_mut().expect("checked above").resolved = true;
         }
         for index in paired {
             self.webview_panels.panels[index].custom.as_mut().expect("a diff side").resolved = true;
         }
-        for (handle, view_type, creates, method, resolve, navigate) in resolves {
+        for (handle, view_type, creates, method, resolve, navigate, outline) in resolves {
             let created: Vec<_> = creates.into_iter().map(|args| ((args[0].clone(), args[2].is_string()), self.host.call_cancellable("ExtHostCustomEditors", "$createCustomDocument", args))).collect();
             // mainThreadCustomEditors.ts resolves the editor once `$createCustomDocument` answered: the host's
             // `$resolveCustomEditor` looks the document up.
@@ -1139,6 +1198,10 @@ impl Workbench {
                     },
                     Err(error) => Err(error),
                 };
+                // `void this.resolveCustomEditorOutline(...)`: the open does not wait for the outline.
+                if let (Ok(_), Some(resource)) = (&result, outline) {
+                    let _ = workbench.update(cx, |workbench, cx| workbench.resolve_custom_editor_outline(&handle, &view_type, resource, cx));
+                }
                 if let (Ok(_), Some(resource)) = (&result, navigate) {
                     let Ok(navigation) = workbench.update(cx, |workbench, _| workbench.resolve_custom_text_editor_navigation(&handle, &view_type, resource)) else { return };
                     if let Some(navigation) = navigation {
@@ -1254,6 +1317,7 @@ impl Workbench {
                     let old_handle = std::mem::replace(&mut panel.handle, handle);
                     custom.resolved = false;
                     custom.navigation = Navigation::None;
+                    custom.outline = None;
                     panel.webview = None;
                     panel.first_load_messages = Some(Vec::new());
                     panel.html.clear();
@@ -1348,6 +1412,21 @@ fn memento_contributions(memento: &Value) -> Vec<Contribution> {
         });
     }
     contributions
+}
+
+/// editorResolverService.ts `isGlobPatternApplicableToUntitled` (1.151.0, #352732): not empty, and a scheme it
+/// starts with (`custom-scheme:/**`) is `untitled`.
+fn glob_applies_to_untitled(pattern: &str) -> bool {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return false;
+    }
+    // `^([a-zA-Z][a-zA-Z0-9+.-]*):`
+    let scheme_end = pattern.find(':').filter(|&end| {
+        let scheme = &pattern[..end];
+        scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    });
+    scheme_end.is_none_or(|end| pattern[..end].eq_ignore_ascii_case("untitled"))
 }
 
 fn custom_editor_contributions(extensions: &[exthost::scan::ScannedExtension]) -> Vec<Contribution> {

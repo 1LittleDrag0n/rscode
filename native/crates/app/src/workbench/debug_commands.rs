@@ -1,7 +1,6 @@
 //! The debug commands of debugCommands.ts, debugEditorActions.ts and the views' actions, with the context keys of
 //! debug.ts that their keybindings and menus read.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use futures::channel::oneshot;
@@ -504,7 +503,7 @@ impl Workbench {
     }
 
     /// debug.ts context keys.
-    pub(super) fn debug_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn debug_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let state = self.debug.state();
         let focused = self.debug.focused_session();
         context.insert("debugState".into(), json!(state.context_value()));
@@ -767,7 +766,7 @@ mod tests {
                 let focus = super::super::debug_service::DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(3) };
                 workbench.set_debug_focus(focus, super::super::debug_service::Reveal::TakingFocus, window, cx);
                 if !laid_out {
-                    workbench.editor_laid_out(viewport, None, cx);
+                    _ = workbench.editor_laid_out(viewport, None);
                 }
                 workbench.editors.active().unwrap().scroll.top
             })

@@ -573,6 +573,37 @@ fn tab_loops_over_a_trap_focus_hovers_links(cx: &mut TestAppContext) {
     assert_ne!(side_bar(cx), before, "Enter opened the command link");
 }
 
+/// hoverWidget.ts (#352029): Tab sets up the focus trap when it is pressed, so actions rendered after the hover shows
+/// are in it, and Shift+Tab from the container reaches the last one then, not the one from when the hover opened.
+#[gpui::test]
+fn tab_in_a_hover_sets_up_the_focus_trap_after_its_actions_render(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-late-actions", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        window.focus(&workbench.status_bar_focus, cx);
+        let bounds = Bounds { origin: point(px(100.), px(100.)), size: size(px(50.), px(20.)) };
+        workbench.show_focused_hover(super::HoverTarget { id: "target".into(), content: super::HoverContent::Text("Status".into()), options: HoverOptions::managed(), bounds, mouse_x: None }, true, window, cx);
+    });
+    let focused = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.hovers.shown.as_ref().map(|shown| shown.focused_link));
+    let replace = |cx: &mut gpui::VisualTestContext, value: &str| workbench.update_in(cx, |workbench, window, cx| {
+        let content = super::HoverContent::Markdown(serde_json::json!({ "value": value, "isTrusted": true }));
+        workbench.replace_shown_hover(&"target".into(), Some(content), window);
+        cx.notify();
+    });
+    cx.simulate_keystrokes("tab");
+    assert_eq!(focused(cx), Some(None), "a loading hover keeps the focus");
+    replace(cx, "[Open](https://example.com)");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(focused(cx), Some(Some(0)));
+    replace(cx, "[Open](https://example.com) [Toggle](command:workbench.action.toggleSidebarVisibility)");
+    assert_eq!(focused(cx), Some(None), "replacing focused content returns focus to the container");
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(focused(cx), Some(Some(1)));
+    let before = workbench.read_with(cx, |workbench, _| workbench.side_bar_visible());
+    cx.simulate_keystrokes("enter");
+    assert_eq!(focused(cx), None);
+    assert_ne!(workbench.read_with(cx, |workbench, _| workbench.side_bar_visible()), before);
+}
+
 /// statusbarActions.ts: in the focused status bar Home, End and the arrows move an entry focus through the drawn
 /// entries, past the ends around; Escape drops the entry, then leaves for the editor; showHover shows the entry's hover.
 #[gpui::test]

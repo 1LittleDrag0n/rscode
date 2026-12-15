@@ -27,7 +27,7 @@ body:
     id: expected
     attributes:
       label: What was the expected result?
-      placeholder: What VS Code 1.150.0 does here
+      placeholder: What VS Code 1.151.0 does here
   - type: textarea
     id: screenshots
     attributes:

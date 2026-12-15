@@ -372,7 +372,8 @@ impl Workbench {
     /// the focus the widget held back to the editor.
     pub(super) fn follow_content_hover_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(shown) = &self.content_hover.shown {
-            let drawn = self.content_hover.drawn.replace(false);
+            // The editor part kept its frame: the hover it drew still shows.
+            let drawn = self.content_hover.drawn.replace(false) || !self.part_drew(super::part_view::CachedPart::Grid(super::layout::Part::Editor));
             if !drawn || self.editor_scroll(shown.anchor.model_id) != shown.scroll {
                 self.content_hover.operation = None;
                 self.content_hover.reschedule = None;

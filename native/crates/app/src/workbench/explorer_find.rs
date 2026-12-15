@@ -340,7 +340,7 @@ impl Workbench {
     }
 
     /// The find keys of the Explorer's context (listService.ts `treeFindOpen`, files.ts `explorerFindProviderActive`).
-    pub(super) fn explorer_find_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn explorer_find_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("listSupportsFind".into(), json!(true));
         context.insert("treeFindOpen".into(), json!(self.explorer.find.open));
         context.insert("explorerFindProviderActive".into(), json!(self.folder.as_ref().is_some_and(|tree| tree.is_filtering())));

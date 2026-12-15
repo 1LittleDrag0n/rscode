@@ -5,7 +5,6 @@
 // item with `isInlineEdit` is dropped.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -195,7 +194,7 @@ impl Workbench {
 
     /// `inlineSuggestionVisible`, `inlineSuggestionHasIndentation`, `inlineSuggestionHasIndentationLessThanTabSize`,
     /// `editor.hasSelection` and `cursorBeforeGhostText`.
-    pub(super) fn inline_completions_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn inline_completions_context(&self, context: &mut crate::contextkey::KeyContext) {
         let ghost = self.inline_completions.ghosts.first().filter(|ghost| !ghost.is_empty());
         context.insert("inlineSuggestionVisible".into(), json!(ghost.is_some()));
         let Some(editor) = self.editors.active() else { return };
@@ -1003,7 +1002,7 @@ impl Workbench {
     }
 
     /// `createCommandAction`: an icon button whose tooltip appends its keybinding; actionbar.css dims it disabled.
-    fn inline_hint_button(&self, command: &'static str, label: &str, icon: &str, enabled: bool, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn inline_hint_button(&self, command: &'static str, label: &str, icon: &str, enabled: bool, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Stateful<Div> {
         let tooltip = self.keybindings.resolver.append_keybinding(label, command, context);
         let button = self.icon(icon, 22., 16., self.color("icon.foreground")).id(format!("inline-suggestion-{command}")).debug_selector(move || format!("inline-suggestion-{command}")).rounded(px(4.));
         if !enabled {
@@ -1018,7 +1017,7 @@ impl Workbench {
     }
 
     /// `StatusBarViewItem`: the item's short title and its keybinding's keys at 60% (inlineCompletionsHintsWidget.css).
-    fn inline_status_bar_item(&self, id: String, title: String, enabled: bool, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn inline_status_bar_item(&self, id: String, title: String, enabled: bool, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Stateful<Div> {
         let keys = self.keybindings.resolver.lookup_primary_keybinding(&id, context).map(|item| item.keybinding.iter().flat_map(|chord| chord.key_caps()).collect::<Vec<_>>()).unwrap_or_default();
         // `unthemedKeybindingLabelOptions`: the key borders take the text's color.
         let border = self.color("editorHoverWidget.foreground");

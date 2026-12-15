@@ -255,7 +255,7 @@ impl Workbench {
     }
 
     /// `commentsFilterFocus` (the filter widget's `focusContextKey`) and the history input's keys.
-    pub(super) fn comments_filter_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn comments_filter_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let focused = self.comments.view.filter_focus.is_focused(window);
         context.insert("commentsFilterFocus".into(), json!(focused));
         if focused {
@@ -568,7 +568,7 @@ impl Workbench {
 
     /// `CommentsMenus.getActions`: the view's context overlaid with the thread's controller, resource scheme, context
     /// value and `canReply`.
-    fn comments_view_thread_context(&self, controller: u64, thread: &Thread, window: &Window) -> HashMap<String, Value> {
+    fn comments_view_thread_context(&self, controller: u64, thread: &Thread, window: &Window) -> crate::contextkey::KeyContext {
         let mut context = self.key_context(window);
         let owner = self.comments.controllers.iter().find(|candidate| candidate.handle == controller).map(|owner| owner.id.clone());
         context.insert("commentController".into(), json!(owner));
@@ -588,8 +588,8 @@ impl Workbench {
     }
 
     /// `commentsOnContextMenu`: focuses the thread's row and shows the menu but its inline group.
-    pub(super) fn comments_thread_menu_actions(&self, controller: u64, thread: u64, window: &Window) -> (Vec<MenuAction>, HashMap<String, Value>) {
-        let Some(state) = self.comment_thread(controller, thread) else { return (Vec::new(), HashMap::new()) };
+    pub(super) fn comments_thread_menu_actions(&self, controller: u64, thread: u64, window: &Window) -> (Vec<MenuAction>, crate::contextkey::KeyContext) {
+        let Some(state) = self.comment_thread(controller, thread) else { return (Vec::new(), Default::default()) };
         let context = self.comments_view_thread_context(controller, state, window);
         (menu_group_actions(&self.comments_view_thread_menus(), MenuId::CommentsViewThreadActions, &context, |group| group != "inline"), context)
     }

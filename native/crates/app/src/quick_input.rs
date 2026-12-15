@@ -91,6 +91,8 @@ pub struct Item {
     /// `IQuickPickItem.id`: what quickPickPin.ts matches pins by when set.
     pub id: Option<String>,
     pub label: String,
+    /// IQuickPickItem.ariaLabel, without the icon markup of the visible label.
+    pub aria_label: Option<Box<str>>,
     pub description: Option<String>,
     pub detail: Option<String>,
     pub always_show: bool,
@@ -131,6 +133,7 @@ impl Default for Item {
             handle: 0,
             id: None,
             label: String::new(),
+            aria_label: None,
             description: None,
             detail: None,
             always_show: false,

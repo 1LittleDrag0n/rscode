@@ -210,7 +210,7 @@ impl Workbench {
     }
 
     /// The list's context keys while it has focus (`handleContextKeys`, WorkbenchList's `listFocus`).
-    pub(super) fn open_editors_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn open_editors_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if !self.open_editors_focus.is_focused(window) {
             return;
         }

@@ -452,7 +452,7 @@ impl Workbench {
         ui.model.muted_sources = ui.sources.iter().filter(|(.., muted)| *muted).map(|(id, ..)| id.clone()).collect();
     }
 
-    pub(super) fn notifications_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn notifications_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let ui = &self.notifications;
         context.insert("notificationCenterVisible".into(), json!(ui.center_visible));
         context.insert("notificationToastsVisible".into(), json!(ui.toasts_visible()));

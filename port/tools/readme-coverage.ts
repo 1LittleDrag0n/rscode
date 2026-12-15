@@ -25,10 +25,11 @@ const areaNames: Record<string, string> = {
 };
 const empty = () => ({ verified: 0, ported: 0, stub: 0, todo: 0, removed: 0, 'n/a': 0 });
 const areas = new Map<string, ReturnType<typeof empty>>();
-const openRows: { id: string; gaps: number }[] = [];
+const openRows: { id: string; gaps: number; issues: string[] }[] = [];
 const workNames: Record<string, string> = {
 	'M21 uplift': 'the VS Code 1.148.0 uplift',
 	'M29 uplift': 'the VS Code 1.150.0 uplift',
+	'M33 uplift': 'the VS Code 1.151.0 uplift',
 	'M23 Linux': 'Linux',
 	'M24 Windows': 'Windows',
 };
@@ -62,7 +63,8 @@ for (const line of ledger.units) {
 	counts[status as keyof typeof counts]++;
 	areas.set(area, counts);
 	if (status !== 'verified' && status !== 'removed' && status !== 'n/a') {
-		openRows.push({ id: id.slice(2), gaps: gaps.match(/\[[^\]]+ [SML]\]/g)?.length ?? 0 });
+		const issues = [...new Set(Array.from(gaps.matchAll(/rscode#(\d+)/g), match => match[1]))];
+		openRows.push({ id: id.slice(2), gaps: gaps.match(/\[[^\]]+ [SML]\]/g)?.length ?? 0, issues });
 	}
 }
 
@@ -107,10 +109,14 @@ for (const [area, c] of [...areas].sort((a, b) => inScope(b[1]) + leftOut(b[1]) 
 	lines.push(`| ${areaNames[area]} | ${c.verified} | ${inScope(c) - c.verified} | ${leftOut(c)} | ${bar(c)} |`);
 }
 lines.push(`| **All** | **${total.verified}** | **${inScope(total) - total.verified}** | **${leftOut(total)}** | ${bar(total)} |`);
-lines.push('', '"Matches 1:1" means upstream\'s tests or a named check against VS Code pass. ' + (openRows.length === 0 ? 'No part works with open gaps.' : 'Parts that work with open gaps, by gap count:'));
+lines.push('', '"Matches 1:1" means upstream\'s tests or a named check against VS Code pass. ' + (openRows.length === 0 ? 'No part works with open gaps.' : 'The chart counts each part once, even when several issues describe its gaps.'));
 openRows.sort((a, b) => b.gaps - a.gaps || a.id.localeCompare(b.id));
 if (openRows.length > 0) {
-	lines.push('', openRows.map(row => `\`${row.id}\` ${row.gaps}`).join(', ') + '.');
+	lines.push('', '| Works, with open gaps | Gaps | Related issues |', '|---|---:|---|');
+	for (const row of openRows) {
+		const links = row.issues.map(number => `[#${number}](https://github.com/rokartur/rscode/issues/${number})`);
+		lines.push(`| \`${row.id}\` | ${row.gaps} | ${links.join(', ') || '—'} |`);
+	}
 }
 lines.push('', '| Milestone work | Done | Open | Progress |', '|---|---:|---:|---|');
 for (const [milestone, c] of [...workItems].sort((a, b) => b[1].open - a[1].open)) {

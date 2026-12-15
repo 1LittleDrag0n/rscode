@@ -169,7 +169,7 @@ impl Workbench {
         self.links.caches = lists.iter().filter_map(|(handle, list)| Some((*handle, list["cacheId"].as_u64()?))).collect();
         self.links.active = None;
         self.update_active_link(cx);
-        cx.notify();
+        self.notify_active_editor_parts(cx);
     }
 
     fn release_links(&mut self) {

@@ -353,7 +353,7 @@ impl Workbench {
         self.tasks.definitions.iter().filter(|definition| enabled(&definition.when)).map(|definition| definition.task_type.clone()).collect()
     }
 
-    pub(super) fn task_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn task_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("taskCommandsRegistered".into(), Value::Bool(self.tasks.commands_registered));
         // tasks.ts `TASK_RUNNING_STATE`: taskService.ts sets it from `isActiveSync`, which asks whether any active
         // task holds a terminal; the port's active tasks all run in one.
@@ -779,6 +779,11 @@ impl Workbench {
             matchers.push(matcher);
         }
         (!matchers.is_empty()).then(|| ProblemCollector::new(matchers, &WorkbenchMarkers(self)))
+    }
+
+    /// Whether terminal `terminal` runs a task, whose output its problem matchers read.
+    pub(super) fn runs_task(&self, terminal: u32) -> bool {
+        self.tasks.active.iter().any(|active| active.terminal == terminal)
     }
 
     /// Task terminal output for its problem collector.

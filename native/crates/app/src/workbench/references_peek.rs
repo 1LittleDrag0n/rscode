@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, ScrollEvent, Stateful, Window, div, prelude::*, px};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use super::peek_view::{LayoutStorage, PeekKind, PeekLayout, UI_FONT};
@@ -128,7 +128,7 @@ impl Workbench {
     }
 
     /// `referenceSearchVisible`, and the list keys of the tree when it has the focus.
-    pub(super) fn references_peek_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn references_peek_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         context.insert("referenceSearchVisible".into(), json!(self.references_peek_visible()));
         // peekView.ts `PeekContext.inPeekEditor` and `isInEmbeddedEditor` of the preview's own context.
         if self.peek_preview_focused(window) {

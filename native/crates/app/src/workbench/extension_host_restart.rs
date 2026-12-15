@@ -86,7 +86,15 @@ impl Workbench {
                     return false;
                 }
             }
-            workbench.update(cx, |workbench, cx| workbench.stop_extension_host(cx)).is_ok()
+            let Ok((start, drain)) = workbench.update(cx, |workbench, cx| (workbench.extension_host_starts, workbench.drain_extension_locks(cx))) else { return false };
+            drain.await;
+            workbench.update(cx, |workbench, cx| {
+                if workbench.extension_host_starts != start {
+                    return false;
+                }
+                workbench.stop_extension_host(cx);
+                true
+            }).unwrap_or(false)
         })
     }
 
@@ -105,6 +113,7 @@ impl Workbench {
     }
 
     pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) {
+        self.extension_locks.dispose(cx);
         self.host.stop_extension_host();
         self.host.started = false;
         self.host.folder_locations_requested = false;
@@ -241,14 +250,18 @@ impl Workbench {
 }
 
 /// Answers the host requests the session forwards to the workbench, each on the window's thread.
-pub fn serve_host_requests(mut requests: UnboundedReceiver<ForwardedRequest>, reply_sender: WakingSender<(u32, Result<Value, Value>)>, window: &mut Window, cx: &mut Context<Workbench>) {
+pub fn serve_host_requests(start: u32, mut requests: UnboundedReceiver<ForwardedRequest>, reply_sender: WakingSender<(u32, Result<Value, Value>)>, window: &mut Window, cx: &mut Context<Workbench>) {
     cx.spawn_in(window, async move |workbench, cx| {
         while let Some(request) = requests.next().await {
             let req = request.req;
             // A cancellation answers nothing itself; the request it cancels gets its answer. An observed call
             // was answered by the session.
             let cancel = request.method == "$cancel" || req == exthost::session::OBSERVED_REQ;
-            let Ok(outcome) = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx)) else { break };
+            // A stopped host can still have messages in this channel. Its calls must never enter
+            // the replacement host's lock queue or outlive the registrations just disposed.
+            let Ok(Some(outcome)) = workbench.update_in(cx, |workbench, window, cx| {
+                workbench.is_current_host(start).then(|| workbench.handle_host_request(request, window, cx))
+            }) else { break };
             let result = match outcome {
                 _ if cancel => continue,
                 Outcome::Ready(result) => result,

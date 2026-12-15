@@ -35,7 +35,14 @@ test('with every covered part verified, the block names no open parts', () => {
 test('an open part is listed with its gap count', () => {
 	const readme = coverageBlock(['| a | port feature | M1 | verified |  | check |', '| b | port feature | M1 | ported | [x S] | check |']);
 	expect(readme).toContain('The other one works, with open gaps listed below.');
-	expect(readme).toContain('`b` 1.');
+	expect(readme).toContain('| `b` | 1 | — |');
+});
+
+test('one part counts once and links each issue in its gaps once, ignoring historical evidence', () => {
+	const readme = coverageBlock(['| b | port feature | M32 | ported | [3 S] rscode#1 <br> [3 M] rscode#1 and rscode#2 | check rscode#3 |']);
+	expect(readme).toContain('"Works, with open gaps" : 1');
+	expect(readme).toContain('| `b` | 2 | [#1](https://github.com/rokartur/rscode/issues/1), [#2](https://github.com/rokartur/rscode/issues/2) |');
+	expect(readme).not.toContain('issues/3');
 });
 
 test('the README coverage block matches the ledger (fix: bun port/tools/readme-coverage.ts)', () => {

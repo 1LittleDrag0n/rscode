@@ -4,12 +4,12 @@
 // `toContentHtml` does (under a nonce CSP) and writes it into a frame, the editor mounts there, and
 // edit-context-check.swift types, composes, deletes and replaces a selection in a WKWebView.
 // Usage, on the Studio at a mirror root: port/tools/gui-lane port/tools/edit-context-check (env REF, default
-// ~/Developer/vscode-ref-1.150.0).
+// ~/Developer/vscode-ref-1.151.0).
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.150.0');
+const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.151.0');
 const pnpm = join(ref, 'node_modules/.pnpm');
 const packageDir = join(pnpm, readdirSync(pnpm).find(name => name.startsWith('@vscode+markdown-editor@'))!, 'node_modules/@vscode/markdown-editor');
 const scratch = mkdtempSync(join(tmpdir(), 'edit-context-check-'));

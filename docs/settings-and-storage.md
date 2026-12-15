@@ -16,7 +16,7 @@ Settings are the `config` crate, storage and profiles are the `storage` crate, a
 
 ## Layers and precedence
 
-`config/src/configuration.rs::consolidated` merges, later wins: defaults, application, user, workspace, the folder that holds the resource, then the `[language]` block of that merge, then policy over everything. The port has no remote and no in-memory layer; `config/src/configuration.rs::to_data` still sends the remote one empty (`userRemote`), in upstream's shape.
+`config/src/configuration.rs::consolidated` merges, later wins: defaults, application, user, workspace, the folder that holds the resource, the active named layout, then the `[language]` block of that merge, then policy over everything. The port has no remote and no in-memory layer; `config/src/configuration.rs::to_data` still sends the remote one empty (`userRemote`), in upstream's shape.
 
 | Layer | File | Scopes it accepts |
 |---|---|---|
@@ -25,6 +25,7 @@ Settings are the `config` crate, storage and profiles are the `storage` crate, a
 | User | the profile's `settings.json`, `tasks.json`, `mcp.json` | all in the default profile, `PROFILE_SCOPES` in another |
 | Workspace | `settings`, `launch`, `tasks` of the `.code-workspace` file; in a folder window, the folder's layer | `WORKSPACE_SCOPES` |
 | Folder | `settings.json`, `tasks.json`, `launch.json`, `mcp.json` of the folder's configuration folders | `FOLDER_SCOPES` in a workspace, `WORKSPACE_SCOPES` in a folder window |
+| Layout | `vscode-layout-settings:/<id>/settings.json` in application storage | core settings marked `layoutOverridable` |
 | Policy | CFPreferences on macOS, a policy file on Linux | settings that declare a `policy` |
 
 A key outside the accepted scopes is dropped at parse time, not at read time. An untrusted window also drops restricted and unregistered keys from the workspace and folder layers (`config/src/service.rs::update_workspace_trust`).
@@ -37,12 +38,13 @@ Port decision, not upstream: a folder's configuration is read from `.vscode`, `.
 
 A read is `config/src/service.rs::get_value` with `config/src/configuration.rs::Overrides` (a resource and a language). In the workbench use `app/src/workbench/explorer_actions.rs::setting` for a plain key and `app/src/workbench/format.rs::language_setting` for a value of the editor's language. A read takes the settings lock and reads the cached merge, so a `render` can ask for the value it needs each frame and needs no listener.
 
-A write returns a `config/src/model.rs::Change`, the keys and language overrides that changed. Nothing is emitted: the caller carries the `Change` to whoever must hear it. There are four sources:
+A write returns a `config/src/model.rs::Change`, the keys and language overrides that changed. Nothing is emitted: the caller carries the `Change` to whoever must hear it. There are five sources:
 
 1. A file edited on disk. `app/src/workbench/configuration.rs::watch_settings_files` watches the folders of `config/src/service.rs::watched_files`, and `config/src/service.rs::reload_changed_files` reloads the layers whose size or modification time moved.
 2. The workbench. `config/src/service.rs::update_value_derived` writes where the key is already set, else into user settings, where the default value removes the key. `config/src/service.rs::update_value` writes to a named target.
 3. The extension host. `exthost/src/main_thread_configuration.rs::MainThreadConfiguration` runs on the session thread on the same `Arc<Mutex<Settings>>` and sends `$acceptConfigurationChanged` before its reply, as upstream's event fires before the update resolves.
 4. A new registry (extensions added or removed), a policy change, a trust change, a profile switch, another workspace or other folders: `set_registry`, `set_policy_values`, `update_workspace_trust`, `set_profile`, `set_workspace`, `write_workspace_folders` of `config/src/service.rs::Settings`.
+5. A named layout is selected or its settings change. `app/src/workbench/named_layouts.rs::apply_named_layout_settings` applies the active layer in each window. The Settings editor binds each edit to the active layout when typing starts. A JSONC document keeps its original layout ID across switches. The workbench reads the document through `app/src/workbench/text_files.rs::read_layout_text` and checks its modification time and size on save.
 
 `app/src/workbench/configuration.rs::configuration_changed` is the one place that plays upstream's `onDidChangeConfiguration` listeners: it tells the host, then refreshes what the workbench derived from a setting and keeps (the theme, icon themes, model indentation, folding, the proxy), then notifies.
 

@@ -48,6 +48,9 @@ pub enum MenuId {
     PanelAlignmentMenu,
     /// layoutDensityActions.ts `LayoutDensityMenu`.
     LayoutDensityMenu,
+    /// namedLayouts.contribution.ts `NamedLayoutsMenu`: the menu of the layout control in the title bar while named
+    /// layouts are enabled. Its `navigation` group, the layouts, is `Workbench::named_layouts_menu_actions`.
+    NamedLayoutsMenu,
     ThemesSubMenu,
     /// userDataProfile.ts `ProfilesMenu` and `OpenProfileMenu`.
     ProfilesMenu,
@@ -210,6 +213,8 @@ pub enum MenuId {
     CommentThreadTitleContext,
     /// `MenuId.CommentThreadCommentContext`: the context menu of a comment in a thread widget.
     CommentThreadCommentContext,
+    /// `MenuId.CommentGlyphContext`: the context menu of a comment gutter glyph (#352925).
+    CommentGlyphContext,
     TerminalStickyScrollContext,
     /// A `contributes.submenus` entry, `MenuId.for('api:<id>')`, by registration order.
     Api(usize),
@@ -486,7 +491,24 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::GlobalActivity, None, "update.install", "Install Update... (1)", "7_update", 0., Some("updateState == 'downloaded'"), None),
     (MenuId::GlobalActivity, None, "update.restart", "Restart to Update (1)", "7_update", 2., Some("updateState == 'ready'"), None),
     // modernUI.contribution.ts
-    (MenuId::GlobalActivity, Some(MenuId::LayoutDensityMenu), "", "Layout Density", "2_configuration", 8., Some("config.workbench.experimental.modernUI == true"), None),
+    // While named layouts are enabled, the layout control in the title bar offers it, if the title bar is visible and
+    // shows the layout control.
+    (
+        MenuId::GlobalActivity,
+        Some(MenuId::LayoutDensityMenu),
+        "",
+        "Layout Density",
+        "2_configuration",
+        8.,
+        Some("config.workbench.experimental.modernUI == true && config.workbench.namedLayouts.enabled != true || config.workbench.experimental.modernUI == true && config.workbench.layoutControl.enabled == false || config.workbench.experimental.modernUI == true && !titleBarVisible || config.workbench.experimental.modernUI == true && isSessionsWindow"),
+        None,
+    ),
+    // namedLayouts.contribution.ts `NamedLayoutsMenu`: `1_state` and `4_manage`; Save Layout is in no menu.
+    (MenuId::NamedLayoutsMenu, Some(MenuId::LayoutDensityMenu), "", "Layout Density", "1_state", 4., Some("config.workbench.experimental.modernUI == true"), None),
+    (MenuId::NamedLayoutsMenu, None, "workbench.action.newLayout", "New Layout...", "4_manage", 2., None, Some("config.workbench.namedLayouts.enabled == true")),
+    (MenuId::NamedLayoutsMenu, None, "workbench.action.renameLayout", "Rename Layout...", "4_manage", 3., Some("config.workbench.namedLayouts.enabled == true && hasNamedLayouts"), Some("config.workbench.namedLayouts.enabled == true && hasNamedLayouts")),
+    (MenuId::NamedLayoutsMenu, None, "workbench.action.customizeLayout", "Customize Layout...", "4_manage", 4., None, None),
+    (MenuId::NamedLayoutsMenu, None, "workbench.action.deleteLayout", "Delete Layout...", "4_manage", 5., Some("config.workbench.namedLayouts.enabled == true && hasNamedLayouts"), Some("config.workbench.namedLayouts.enabled == true && hasNamedLayouts")),
     // clipboard.ts, editor.contribution.ts: the Copy As and Share submenus, shown once an extension fills them.
     (MenuId::MenubarEditMenu, Some(MenuId::MenubarCopy), "", "Copy As", "2_ccp", 3., None, None),
     (MenuId::MenubarFileMenu, Some(MenuId::MenubarShare), "", "Share", "45_share", 1., Some("!isSessionsWindow"), None),
@@ -973,6 +995,16 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
         let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
         items.push(MenuItem { menu: MenuId::ExtensionContext, entry, title: title.into(), group: String::new(), order, when: Expr::deserialize(when) });
     }
+    // commentsEditorContribution.ts: the gutter glyph's menu, in order, while the workspace has commenting.
+    let glyph = Expr::deserialize("workspaceHasCommenting");
+    for (id, title, order) in [
+        ("workbench.action.collapseAllComments", "Collapse All Comments", 1.),
+        ("workbench.action.expandAllComments", "Expand All Comments", 2.),
+        ("workbench.action.toggleCommenting", "Toggle Editor Commenting", 3.),
+    ] {
+        let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+        items.push(MenuItem { menu: MenuId::CommentGlyphContext, entry, title: title.into(), group: "inline".into(), order, when: glyph.clone() });
+    }
     let entry = Entry::Command { id: "workbench.extensions.action.toggleApplyToAllProfiles".into(), precondition: None, toggled: Toggled::when(Expr::deserialize("isApplicationScopedExtension")), alt: None };
     let when = Expr::deserialize("extensionStatus == 'installed' && !isDefaultApplicationScopedExtension && !isBuiltinExtension && isWorkspaceScopedExtension == false");
     items.push(MenuItem { menu: MenuId::ExtensionContext, entry, title: "Apply Extension to all Profiles".into(), group: "2_configure".into(), order: 3., when });
@@ -1102,6 +1134,15 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
         let entry = Entry::Command { id: "workbench.action.toggleMultiCursorModifier".into(), precondition: None, toggled: None, alt: None };
         let when = Expr::deserialize(&format!("multiCursorModifier == '{current}'"));
         items.push(MenuItem { menu: MenuId::MenubarSelectionMenu, entry, title: title.into(), group: "4_config".into(), order: 1., when });
+    }
+    // namedLayouts.contribution.ts `NamedLayoutsMenu` `1_state`: what the window shows, checked while shown.
+    for (id, title, order, precondition, toggled) in [
+        ("workbench.action.toggleSidebarVisibility", "Primary Side Bar", 1., Some("!layoutMode"), "sideBarVisible"),
+        ("workbench.action.toggleAuxiliaryBar", "Secondary Side Bar", 2., None, "secondarySideBarVisible"),
+        ("workbench.action.togglePanel", "Panel", 3., None, "panelVisible"),
+    ] {
+        let entry = Entry::Command { id: id.into(), precondition: precondition.and_then(Expr::deserialize), toggled: Toggled::when(Expr::deserialize(toggled)), alt: None };
+        items.push(MenuItem { menu: MenuId::NamedLayoutsMenu, entry, title: title.into(), group: "1_state".into(), order, when: None });
     }
     // The Appearance items with their check: menu, command, title, group, order, `when`, `toggled`.
     for (menu, id, title, group, order, when, toggled) in APPEARANCE_TOGGLES {

@@ -121,6 +121,9 @@ impl Workbench {
 /// The settings target of `path` and whether its settings sit under the workspace file's `settings` key; `None` for
 /// any other file. A single folder's settings file is the workspace's, as `getEditableSettingsURI` has it.
 pub(super) fn settings_file_target(settings: &Settings, scheme: &str, path: &Path) -> Option<(Target, bool)> {
+    if scheme == config::service::layout::LAYOUT_SETTINGS_SCHEME {
+        return config::service::layout::layout_id(&path.to_string_lossy()).map(|_| (Target::Layout, false));
+    }
     let user_files = settings.user_files();
     if scheme == files::user_data::SCHEME {
         let user = path == user_files.settings || user_files.default_settings.as_deref() == Some(path);
@@ -165,6 +168,10 @@ pub fn unsupported_settings_markers(text: &str, target: Target, in_workspace_fil
     let mut markers = Vec::new();
     for setting in parse_settings(text, in_workspace_file) {
         if is_override_key(&setting.key) {
+            if target == Target::Layout {
+                markers.push(hint(&setting.range, "This setting cannot be applied because a layout cannot define language specific values.", true));
+                continue;
+            }
             for setting in &setting.overrides {
                 match registry.property(&setting.key) {
                     Some(property) if property.scope != Scope::LanguageOverridable => markers.push(hint(
@@ -198,6 +205,10 @@ pub fn unsupported_settings_markers(text: &str, target: Target, in_workspace_fil
         // `handlePolicyConfiguration`: a policy value hides the scope checks.
         if !property.schema["policy"].is_null() && policy.get_value(Some(&setting.key)).is_some() {
             markers.push(hint(&setting.range, "This setting cannot be applied because it is configured in the system policy.", true));
+            continue;
+        }
+        if target == Target::Layout && !registry.is_layout_overridable(&setting.key) {
+            markers.push(hint(&setting.range, "This setting cannot be applied because a layout cannot define it.", true));
             continue;
         }
         let scope = property.scope;

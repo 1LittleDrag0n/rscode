@@ -518,7 +518,7 @@ fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContex
 fn git_1_148_scm_welcome_and_open_merge_editor_follow_their_context_keys() {
     use crate::workbench::views_welcome::{SCM_VIEW, view_contents, visible_contents};
     let git = exthost::scan::scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/git"), true).unwrap();
-    let context = |opening: bool| std::collections::HashMap::from([("config.git.enabled".to_string(), json!(true)), ("git.openingLocation".to_string(), json!(opening)), ("git.activeResourceHasMergeConflicts".to_string(), json!(true))]);
+    let context = |opening: bool| crate::contextkey::KeyContext::from_iter([("config.git.enabled".to_string(), json!(true)), ("git.openingLocation".to_string(), json!(opening)), ("git.activeResourceHasMergeConflicts".to_string(), json!(true))]);
     let contents = view_contents(SCM_VIEW, std::slice::from_ref(&git));
     let shown = |opening: bool| visible_contents(&contents, &context(opening)).into_iter().any(|content| content.content == "Opening the Git repository...");
     assert!(shown(true));

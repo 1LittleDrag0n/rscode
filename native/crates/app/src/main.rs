@@ -127,6 +127,8 @@ mod testing_coverage;
 mod tf_idf;
 mod theme;
 mod timeline;
+#[cfg(target_os = "macos")]
+mod touch_bar;
 mod trusted_domains;
 mod undo_redo;
 mod untitled;
@@ -299,6 +301,8 @@ fn main() -> anyhow::Result<()> {
     let window_args = [args.as_slice(), &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home))].concat();
     let app = AppState { args: window_args, runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
     let startup = WindowRequest { workspace, files, development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() };
+    #[cfg(target_os = "macos")]
+    touch_bar::ignore_stale_finder_observations();
     let application = application();
     // A click on the Dock icon without a window opens an empty one, as `app.on('activate')` does in app.ts.
     application.on_reopen(|cx| {
@@ -774,8 +778,8 @@ static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| versio
 
 fn version_for_quality(quality: Option<&str>) -> String {
     match quality {
-        Some(quality) if quality != "stable" => format!("1.150.0-{quality}"),
-        _ => "1.150.0".to_owned(),
+        Some(quality) if quality != "stable" => format!("1.151.0-{quality}"),
+        _ => "1.151.0".to_owned(),
     }
 }
 

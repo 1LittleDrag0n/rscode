@@ -6,7 +6,7 @@
 //! `settingsAndSync` (settings sync), the web-only SetupWeb walkthrough and the remote start entries (Open
 //! Repository..., Connect to..., Open Tunnel...).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -730,17 +730,17 @@ fn theme_paths(location: &Path, value: &Value) -> ThemePaths {
 }
 
 /// Context keys the walkthrough `when` clauses read that only exist in the web or remote workbench.
-pub fn platform_context(context: &mut HashMap<String, Value>) {
-    context.entry("openFolderWorkspaceSupport".into()).or_insert(json!(true));
-    context.entry("workspacePlatform".into()).or_insert(json!("mac"));
+pub fn platform_context(context: &mut crate::contextkey::KeyContext) {
+    context.insert_if_absent("openFolderWorkspaceSupport".into(), json!(true));
+    context.insert_if_absent("workspacePlatform".into(), json!("mac"));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn context(pairs: &[(&str, Value)]) -> HashMap<String, Value> {
-        let mut context: HashMap<String, Value> = pairs.iter().map(|(key, value)| (key.to_string(), value.clone())).collect();
+    fn context(pairs: &[(&str, Value)]) -> crate::contextkey::KeyContext {
+        let mut context: crate::contextkey::KeyContext = pairs.iter().map(|(key, value)| (key.to_string(), value.clone())).collect();
         platform_context(&mut context);
         context
     }
@@ -818,12 +818,12 @@ mod tests {
 
     #[test]
     fn filters_start_entries_and_steps_by_when() {
-        let shown = |context: &HashMap<String, Value>| START_ENTRIES.iter().filter(|entry| when_holds(entry.when, context)).map(|entry| entry.id).collect::<Vec<_>>();
+        let shown = |context: &crate::contextkey::KeyContext| START_ENTRIES.iter().filter(|entry| when_holds(entry.when, context)).map(|entry| entry.id).collect::<Vec<_>>();
         let open: &[&str] = if cfg!(target_os = "macos") { &["topLevelOpenMac"] } else { &["topLevelOpenFile", "topLevelOpenFolder"] };
         assert_eq!(shown(&context(&[("config.git.enabled", json!(true))])), [&["welcome.showNewFileEntries"], open, &["topLevelGitClone"]].concat());
         assert_eq!(shown(&context(&[("config.git.enabled", json!(true)), ("git.missing", json!(true)), ("workbenchState", json!("workspace"))])), [&["welcome.showNewFileEntries"], open].concat());
         let beginner = &built_in(Path::new("/app"))[2];
-        let steps = |context: &HashMap<String, Value>| beginner.steps.iter().filter(|step| when_holds(step.when.as_deref(), context)).map(|step| step.id.as_str()).collect::<Vec<_>>();
+        let steps = |context: &crate::contextkey::KeyContext| beginner.steps.iter().filter(|step| when_holds(step.when.as_deref(), context)).map(|step| step.id.as_str()).collect::<Vec<_>>();
         let empty_window = context(&[("config.git.enabled", json!(true)), ("workspaceFolderCount", json!(0)), ("isWorkspaceTrusted", json!(false))]);
         assert_eq!(steps(&empty_window), ["extensions", "terminal", "scmClone", "shortcuts", "workspaceTrust"]);
     }

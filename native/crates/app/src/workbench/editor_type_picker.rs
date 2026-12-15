@@ -58,7 +58,8 @@ fn available_editors(editors: Vec<(String, String, String, u8, bool)>, current: 
         .filter(|(id, _, _, _, universal_option)| id == current || (!universal_option && !hidden.contains(&id.as_str())))
         .map(|(id, label, provider, _, _)| (id, label, provider))
         .collect();
-    (editors.len() > 1).then_some(editors)
+    // 1.151.0 (#352734): also none when the active editor is not among the matched ones.
+    (editors.len() > 1 && editors.iter().any(|(id, _, _)| id == current)).then_some(editors)
 }
 
 /// `labelWithSource`: an extension's editor names its extension, a built-in one does not.
@@ -107,6 +108,9 @@ impl Workbench {
         };
         if self.editors.active_tab().is_some_and(|tab| self.editors.side_by_sides.contains_key(&tab.model_id) && !self.editors.plain_side_by_sides.contains(&tab.model_id)) {
             current = SPLIT_SETTINGS_EDITOR_ID.to_owned();
+        }
+        if !self.can_switch_untitled_editor(&resource, &current) {
+            return None;
         }
         let (scheme, path) = uri_parts(&resource).ok()?;
         let is_diff = diff.is_some();
@@ -261,12 +265,16 @@ impl Workbench {
             set_default.push(MenuAction::Command { id: default_command, title, enabled: true, checked: *id == types.default_id, alt: None });
         }
         let mut actions = reopen;
-        actions.push(MenuAction::Separator);
-        let submenu_title = match diff {
-            true => format!("Set Default (Diff Only) for '{}'", types.pattern),
-            false => format!("Set Default for '{}'", types.pattern),
-        };
-        actions.push(MenuAction::Submenu { title: submenu_title, actions: set_default, checked: false });
+        // Only for a resource with an extension (1.151.0, #352734), as the open with picker: no `*.txt` association
+        // from an untitled file without one.
+        if uri_parts(&types.resource).is_ok_and(|(_, path)| path.extension().is_some()) {
+            actions.push(MenuAction::Separator);
+            let submenu_title = match diff {
+                true => format!("Set Default (Diff Only) for '{}'", types.pattern),
+                false => format!("Set Default for '{}'", types.pattern),
+            };
+            actions.push(MenuAction::Submenu { title: submenu_title, actions: set_default, checked: false });
+        }
         if let Some((original, modified)) = types.diff {
             actions.push(MenuAction::Separator);
             for (command, title, side) in [(OPEN_ORIGINAL, "Open Original", original), (OPEN_MODIFIED, "Open Modified", modified)] {

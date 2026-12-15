@@ -298,6 +298,8 @@ pub(crate) struct RetainedState {
     /// The focus of the input handler last given to the platform window, if
     /// one was. See [`note_restored_input_handler`].
     pub(crate) installed_input_focus: Option<Option<crate::FocusId>>,
+    /// The focus retained subtrees read. See [`crate::fast::focus_reads`].
+    pub(crate) focus_reads: crate::fast::focus_reads::FocusReads,
     /// The text system's font generation at the start of the last frame drawn.
     /// When [`crate::TextSystem::add_fonts`] bumps it, retained subtrees and
     /// scroll layers cannot be reused from earlier frames.
@@ -323,6 +325,7 @@ impl RetainedState {
             rendering_since: FxHashMap::default(),
             render_writes: FxHashMap::default(),
             installed_input_focus: None,
+            focus_reads: Default::default(),
             font_generation: None,
         }
     }

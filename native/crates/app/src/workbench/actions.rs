@@ -99,6 +99,16 @@ impl Workbench {
             workbench.revert_dirty_notebooks(cx);
             Outcome::done()
         });
+        // editorActions.ts RevertAndCloseEditorAction: discard even when another group shows the
+        // same model. A failed revert still closes the active tab without a save prompt.
+        self.commands.register("workbench.action.revertAndCloseActiveEditor", |workbench, _, _, cx| {
+            if let Some(index) = workbench.editors.active_index() {
+                let active = [index];
+                let dirty: &[usize] = if workbench.tab_is_dirty(index) { &active } else { &[] };
+                workbench.discard_and_close(dirty, &active, cx);
+            }
+            Outcome::done()
+        });
         self.commands.register("workbench.action.closeAllEditors", |workbench, _, window, cx| workbench.close_all_editors(window, cx));
         // editorCommands.ts: the group's mass closes leave its sticky editors (`excludeSticky: true`).
         self.commands.register("workbench.action.closeEditorsInGroup", |workbench, _, window, cx| workbench.close_editors(workbench.non_sticky_editors(), window, cx));

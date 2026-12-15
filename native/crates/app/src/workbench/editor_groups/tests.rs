@@ -903,3 +903,23 @@ fn closing_the_breakpoint_widget_in_another_group_removes_its_zone(cx: &mut Test
     assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// editorActions.ts: the default shortcuts repeat across changes of focus, with the original group still active
+/// when it moves. Plain arrows return to the editor after a Focus chord.
+#[gpui::test]
+fn keybinding_repeat_focuses_and_moves_real_editor_groups(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("group-repeat", &["a.txt", "b.txt"], cx);
+    run(&workbench, "workbench.action.moveEditorToRightGroup", cx);
+    let press = |keys: &str, cx: &mut VisualTestContext| cx.simulate_keystrokes(&crate::keybindings::primary_keys(keys));
+    press("secondary-k secondary-left", cx);
+    assert_eq!(groups(&workbench, cx).1, 0);
+    press("secondary-right", cx);
+    assert_eq!(groups(&workbench, cx).1, 1);
+    press("left", cx);
+    assert_eq!(groups(&workbench, cx).1, 1);
+    press("secondary-k left", cx);
+    assert_eq!(groups(&workbench, cx), (vec![vec!["b.txt".to_string()], vec!["a.txt".to_string()]], 0));
+    press("right", cx);
+    assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string()], vec!["b.txt".to_string()]], 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}

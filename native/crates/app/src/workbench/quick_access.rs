@@ -64,6 +64,8 @@ pub enum Accept {
     /// An `edt ` pick: the editor and its group.
     Editor { group: u32, model_id: u32 },
     Symbol(goto_symbol::SymbolTarget),
+    /// A symbol of a custom editor's outline (customEditorOutline.ts).
+    OutlineSymbol(super::custom_editor_outline::OutlineSymbolTarget),
     WorkspaceSymbol(workspace_symbols::WorkspaceSymbol),
     /// A `view ` pick.
     View(views::ViewTarget),
@@ -562,6 +564,8 @@ impl Workbench {
             Accept::Terminal(terminal) => return self.accept_terminal_pick(terminal, in_background, window, cx),
             Accept::Editor { group, model_id } => return self.accept_editor_pick(group, model_id, in_background, window, cx),
             Accept::Symbol(target) => return self.go_to_symbol(&target, in_background, false, window, cx),
+            // `outline.reveal(element.element, {}, false, false)`.
+            Accept::OutlineSymbol(target) => return self.reveal_custom_outline_symbol(&target, false, false, window, cx),
             Accept::WorkspaceSymbol(symbol) => return self.open_workspace_symbol(symbol, in_background, window, cx),
             Accept::View(target) => return self.accept_view_pick(target, window, cx),
             Accept::Debug(pick) => return self.accept_debug_pick(pick, window, cx),

@@ -45,6 +45,34 @@ fn run(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, command:
 }
 
 #[gpui::test]
+fn merge_diff_algorithm_applies_to_inputs_and_result(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-algorithm", cx);
+    std::fs::write(dir.join("base.txt"), "").unwrap();
+    for file in ["incoming.txt", "current.txt", "result.txt"] {
+        std::fs::write(dir.join(file), "added\n").unwrap();
+    }
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.diffAlgorithm", Some(&json!("advanced"))).unwrap());
+    run(&workbench, cx, "_open.mergeEditor", vec![json!({
+        "base": file_uri(&dir.join("base.txt")),
+        "input1": { "uri": file_uri(&dir.join("incoming.txt")) },
+        "input2": { "uri": file_uri(&dir.join("current.txt")) },
+        "output": file_uri(&dir.join("result.txt")),
+    })]);
+    workbench.update(cx, |workbench, _| {
+        for (algorithm, insertion) in [(None, true), (Some("advanced"), false), (Some("advanced-wasm"), true)] {
+            if let Some(value) = algorithm {
+                workbench.settings.lock().unwrap().update_value_derived("mergeEditor.diffAlgorithm", Some(&json!(value))).unwrap();
+            }
+            assert!(workbench.sync_merge());
+            let model = workbench.editors.active_merge().unwrap().model.as_ref().unwrap();
+            assert_eq!(model.ranges[0].base.is_empty(), insertion);
+            assert_eq!(model.result_diffs[0].original.is_empty(), insertion);
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppContext) {
     let (dir, workbench, receiver, cx) = workbench_in("merge-open", cx);
     let args = json!({

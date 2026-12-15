@@ -456,7 +456,9 @@ impl Workbench {
         }
         let before = model.document().indentation;
         model.set_language(language_id, &self.languages, &self.settings.lock().unwrap());
-        self.host.send("ExtHostDocuments", "$acceptModelLanguageChanged", vec![model.document().uri(), json!(language_id)]);
+        if !model.document().too_large_for_syncing {
+            self.host.send("ExtHostDocuments", "$acceptModelLanguageChanged", vec![model.document().uri(), json!(language_id)]);
+        }
         let active = self.editors.active().is_some_and(|editor| editor.document().scheme == scheme && editor.document().path == path);
         if active {
             self.send_indentation_if_changed(Some(before));
@@ -548,7 +550,9 @@ impl Workbench {
             return;
         }
         editor.document_mut().encoding = encoding.to_string();
-        self.host.send("ExtHostDocuments", "$acceptEncodingChanged", vec![uri, json!(encoding)]);
+        if !editor.document().too_large_for_syncing {
+            self.host.send("ExtHostDocuments", "$acceptEncodingChanged", vec![uri, json!(encoding)]);
+        }
         cx.notify();
         if scheme != "untitled" {
             drop(self.save_editor(index, cx));

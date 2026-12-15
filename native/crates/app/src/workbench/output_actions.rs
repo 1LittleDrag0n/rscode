@@ -1,7 +1,6 @@
 //! output.contribution.ts actions of the Output view: switch output, Show Output Channels, clear, auto scroll, open
 //! in editor, the active channel's log level, the level and category filters and the filter text.
 
-use std::collections::HashMap;
 
 use gpui::{Bounds, Context, Pixels, Window};
 use serde_json::{Value, json};
@@ -129,7 +128,7 @@ impl Workbench {
     }
 
     /// outputServices.ts context keys of the active channel and the view's filters.
-    pub(super) fn output_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    pub(super) fn output_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         context.insert(format!("{OUTPUT_VIEW_ID}.active"), json!(true));
         context.insert("inOutput".into(), json!(self.output_focused(window)));
         context.insert("outputView.scrollLock".into(), json!(self.output_view.scroll_lock));

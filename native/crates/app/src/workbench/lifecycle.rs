@@ -120,6 +120,8 @@ impl Workbench {
         let veto = self.veto_shutdown(reason, window, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             if veto.await == Ok(false) {
+                let Ok(drain) = workbench.update(cx, |workbench, cx| workbench.drain_extension_locks(cx)) else { return };
+                drain.await;
                 let _ = workbench.update_in(cx, |workbench, window, cx| {
                     workbench.will_save_state();
                     let window_count = cx.windows().into_iter().filter(|handle| handle.downcast::<Workbench>().is_some()).count();
@@ -137,6 +139,7 @@ impl Workbench {
         self.save_editor_part_state();
         self.save_suggest_memory();
         self.save_code_lens_cache();
+        self.save_pending_comments();
     }
 
     /// The `onBeforeShutdown` vetoes of this window: true when one vetoed. A shutdown asked while another runs is
@@ -196,12 +199,16 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
         windows.sort_by_key(|handle| handle.window_id().as_u64());
         windows
     });
-    for handle in windows.unwrap_or_default() {
+    let windows = windows.unwrap_or_default();
+    for handle in &windows {
         let Ok(veto) = handle.update(cx, |workbench, window, cx| workbench.veto_shutdown(ShutdownReason::Quit, window, cx)) else { continue };
         if veto.await.unwrap_or(true) {
             return false;
         }
     }
+    // Only after every veto has cleared, drain all hosts in parallel before removing their windows.
+    let drains = windows.into_iter().filter_map(|handle| handle.update(cx, |workbench, _, cx| workbench.drain_extension_locks(cx)).ok()).collect::<Vec<_>>();
+    futures::future::join_all(drains).await;
     // An app update, not `cx.update`: a window update checks this window out, and `handle.update` of it fails.
     AsyncApp::update(cx, |cx| {
         save_windows_state(cx);

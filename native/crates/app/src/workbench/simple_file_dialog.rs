@@ -74,6 +74,8 @@ pub struct SimpleFileDialogPrompt {
     path: String,
     create: bool,
     is_resolving: bool,
+    /// simpleFileDialog.ts: what was typed in the prompt, with its selection, kept for the file picker.
+    edited: Option<(String, (usize, usize))>,
 }
 
 impl Workbench {
@@ -228,8 +230,11 @@ impl Workbench {
         prompt.custom_label = Some("Cancel".into());
         prompt.custom_secondary = true;
         prompt.set_value(path_from(&path, false));
+        // The caret starts after the path, so a typed character continues it.
+        let end = prompt.input_box.len();
+        prompt.set_value_selection(Some((end, end)));
         prompt.events.clear();
-        let id = self.quick_inputs.add(prompt, Owner::SimpleFileDialogPrompt(SimpleFileDialogPrompt { dialog, path, create, is_resolving: false }));
+        let id = self.quick_inputs.add(prompt, Owner::SimpleFileDialogPrompt(SimpleFileDialogPrompt { dialog, path, create, is_resolving: false, edited: None }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }
@@ -251,25 +256,37 @@ impl Workbench {
                         if let Some(pick) = self.quick_inputs.get_mut(dialog) {
                             pick.validation_message = Some(format!("Could not create folder: {error}"));
                         }
-                        self.show_simple_file_dialog_again(dialog, window, cx);
+                        self.show_simple_file_dialog_again(dialog, None, window, cx);
                     }
                 }
             }
             Event::Hide => {
-                let (dialog, resolving) = (prompt.dialog, prompt.is_resolving);
+                let (dialog, resolving, edited) = (prompt.dialog, prompt.is_resolving, prompt.edited.clone());
                 self.quick_inputs.remove(id);
                 if !resolving {
-                    self.show_simple_file_dialog_again(dialog, window, cx);
+                    self.show_simple_file_dialog_again(dialog, edited, window, cx);
                 }
             }
-            Event::ChangeValue(_) | Event::Custom => self.hide_quick_input_by_id(id, window, cx),
+            Event::ChangeValue(_) => {
+                // Typing continues in the file picker, at the caret the prompt had (simpleFileDialog.ts `onDidChangeValue`).
+                let edited = self.quick_inputs.get(id).map(|pick| {
+                    let range = pick.input_box.selected_range();
+                    (pick.input_box.value.clone(), (range.start, range.end))
+                });
+                if let Some(Owner::SimpleFileDialogPrompt(prompt)) = self.quick_inputs.owner_mut(id) {
+                    prompt.edited = edited;
+                }
+                self.hide_quick_input_by_id(id, window, cx);
+            }
+            Event::Custom => self.hide_quick_input_by_id(id, window, cx),
             _ => {}
         }
         cx.notify();
     }
 
     /// The prompt answered no: the file pick shows again with its items, and the accept is over.
-    fn show_simple_file_dialog_again(&mut self, dialog: i64, window: &mut Window, cx: &mut Context<Self>) {
+    /// `edited` is the path typed in the prompt, which the picker continues.
+    fn show_simple_file_dialog_again(&mut self, dialog: i64, edited: Option<(String, (usize, usize))>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Owner::SimpleFileDialog(state)) = self.quick_inputs.owner_mut(dialog) else { return };
         state.hidden = false;
         state.is_resolving -= 1;
@@ -279,8 +296,16 @@ impl Workbench {
         if let Some(pick) = self.quick_inputs.get_mut(dialog) {
             let items = pick.items().to_vec();
             pick.set_items(items);
+            if let Some((value, _)) = &edited {
+                pick.set_value(value.clone());
+            }
         }
         self.flush_quick_input_events(window, cx);
+        if let Some((_, selection)) = edited
+            && let Some(pick) = self.quick_inputs.get_mut(dialog)
+        {
+            pick.set_value_selection(Some(selection));
+        }
     }
 }
 

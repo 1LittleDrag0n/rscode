@@ -944,7 +944,7 @@ pub struct Inspection {
     pub value: Value,
     pub default_value: Value,
     pub is_configured: bool,
-    /// `overriddenScopeList`: `user:` or `workspace:`, then `<scope>:<language>`, where another scope sets it.
+    /// `overriddenScopeList`: `workspace:`, `user:` or `layout:`, then `<scope>:<language>`, where another scope sets it.
     pub overridden_scopes: Vec<String>,
     /// `overriddenDefaultsLanguageList`: the languages whose default overrides set it.
     pub overridden_default_languages: Vec<String>,
@@ -960,6 +960,8 @@ pub fn inspect_setting(configuration: &Configuration, key: &str, target: Target,
     let target_layer = |inspected: &Inspected| match target {
         Target::Workspace => inspected.workspace.clone(),
         Target::WorkspaceFolder => inspected.workspace_folder.clone(),
+        // The Layout tab shows the values of the active named layout, also of settings that apply to all profiles.
+        Target::Layout => inspected.layout.clone(),
         _ => inspected.user_local.clone(),
     };
     let selected = target_layer(&inspected);
@@ -999,6 +1001,10 @@ pub fn inspect_setting(configuration: &Configuration, key: &str, target: Target,
     }
     if (language.is_some() || !user_target) && inspected.user_local.value.is_some() {
         overridden_scopes.push("user:".to_string());
+    }
+    // A named layout has no language specific values.
+    if language.is_none() && target != Target::Layout && inspected.layout.value.is_some() {
+        overridden_scopes.push("layout:".to_string());
     }
     let is_selected = |id: &str, scope_is_target: bool| language == Some(id) && scope_is_target;
     let overridden_default_languages = overridden_default_languages.into_iter().filter(|id| language != Some(id.as_str())).collect();
@@ -1052,8 +1058,12 @@ pub fn matches_all_tags(setting: &Setting, inspection: &Inspection, filters: &[S
     any_tags && filters.iter().all(|tag| has(tag))
 }
 
-/// `matchesScope`: whether the setting can be written in the target.
+/// `matchesScope`: whether the setting can be written in the target. A named layout can only define the settings that
+/// are layout overridable.
 pub fn matches_scope(setting: &Setting, target: Target) -> bool {
+    if target == Target::Layout {
+        return setting.schema["layoutOverridable"] == true;
+    }
     let Some(scope) = setting.scope else { return true };
     match target {
         Target::Application => APPLICATION_SCOPES.contains(&scope),

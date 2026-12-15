@@ -2,7 +2,6 @@
 //! `DocumentPasteEditProvider`s prepare data on copy and turn a paste into edits; the first edit applies and, with
 //! more than one, the post-paste widget switches to another (Cmd+. or its button). Paste As picks one.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use exthost::main_thread::serialized_error;
@@ -128,7 +127,7 @@ impl Workbench {
     }
 
     /// `pasteWidgetVisible` and `dropWidgetVisible`.
-    pub(super) fn paste_edits_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn paste_edits_context(&self, context: &mut crate::contextkey::KeyContext) {
         let drop = self.paste_edits.widget.as_ref().is_some_and(|widget| widget.drop);
         context.insert("pasteWidgetVisible".into(), json!(self.paste_widget_valid() && !drop));
         context.insert("dropWidgetVisible".into(), json!(self.paste_widget_valid() && drop));
@@ -557,6 +556,8 @@ fn file_transfer_items(paths: &[PathBuf]) -> (Vec<Value>, Vec<(String, PathBuf)>
             "application/unknown" => "",
             mime => mime,
         };
+        // dataTransfer.ts `createFileDataTransferItemFromFile`: `URI.file(path)`, a native path, not `URI.parse`
+        // (a `?`, `#` or drive letter in the path would be a URI part).
         let file_data = json!({ "name": name, "uri": crate::editor::uri_value("file", path), "id": id });
         items.push(json!([mime, { "id": id, "asString": "", "fileData": file_data }]));
         files.push((id, path.clone()));

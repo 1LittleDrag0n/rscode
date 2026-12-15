@@ -1,7 +1,6 @@
 //! outlineActions.ts and outlineViewState.ts: the Outline view's title actions (Collapse All or Expand All, then
 //! Follow Cursor, Filter on Type and Sort By under More Actions...) and their state in workspace storage.
 
-use std::collections::HashMap;
 
 use gpui::{Bounds, Context, Div, MouseButton, MouseDownEvent, Window, div, prelude::*, px};
 use serde_json::{Value, json};
@@ -165,7 +164,7 @@ impl Workbench {
         items
     }
 
-    fn outline_menu_context(&self, window: &Window) -> HashMap<String, Value> {
+    fn outline_menu_context(&self, window: &Window) -> crate::contextkey::KeyContext {
         let state = &self.outline_pane.view_state;
         let mut context = self.key_context(window);
         context.insert("view".into(), json!(OUTLINE_VIEW));
@@ -213,7 +212,7 @@ impl Workbench {
 
     /// A button opening `actions` where the mouse went down, or below the button for Enter and Space; the view's "..."
     /// when `more`.
-    fn outline_menu_button(&self, icon: &'static str, title: String, actions: Vec<MenuAction>, context: HashMap<String, Value>, more: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn outline_menu_button(&self, icon: &'static str, title: String, actions: Vec<MenuAction>, context: crate::contextkey::KeyContext, more: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (pressed_actions, pressed_context) = (actions.clone(), context.clone());
         let menu = move |workbench: &mut Workbench, actions: Vec<MenuAction>| if more { workbench.view_secondary_actions(OUTLINE_VIEW, actions) } else { actions };
         self.outline_action_button(icon, title)

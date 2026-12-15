@@ -90,7 +90,7 @@ impl Workbench {
     }
 
     /// `editorHasRenameProvider` and `renameInputVisible`.
-    pub(super) fn rename_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn rename_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(editor) = self.editors.active() else { return };
         context.insert("editorHasRenameProvider".into(), json!(!self.rename_handles(editor).is_empty()));
         context.insert("renameInputVisible".into(), json!(self.rename.widget.is_some()));

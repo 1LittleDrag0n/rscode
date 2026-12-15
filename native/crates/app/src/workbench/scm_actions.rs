@@ -382,7 +382,7 @@ impl Workbench {
     }
 
     /// The context keys of the view's title (`view`, `ContextKeys` of scmViewPane.ts) and its `config.` reads.
-    pub(super) fn scm_view_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn scm_view_context(&self, context: &mut crate::contextkey::KeyContext) {
         let repositories: Vec<u64> = self.visible_scm_providers().iter().map(|provider| provider.handle).collect();
         let collapsible = repositories.len() > 1;
         let structural_diff_enabled = self.setting("scm.structuralDiff.enabled");
@@ -417,13 +417,13 @@ impl Workbench {
     }
 
     /// The view title's `...`: `MenuId.SCMTitle` but its navigation group, with the view's args.
-    pub(super) fn scm_more_actions(&self, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn scm_more_actions(&self, context: crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         self.more_actions_button("scm-title-more", SCM_CHANGES_VIEW, MenuId::ScmTitle, context, args, foreground, cx)
     }
 
     /// A toolbar's "More Actions..." button of `view`: the menu's actions outside `navigation`, submenus inline
     /// between separators.
-    pub(super) fn more_actions_button(&self, id: &'static str, view: &'static str, menu: MenuId, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn more_actions_button(&self, id: &'static str, view: &'static str, menu: MenuId, context: crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (click_context, click_args) = (context.clone(), args.clone());
         self.icon("ellipsis", 22., 16., foreground)
             .id(id)
@@ -446,14 +446,14 @@ impl Workbench {
             }))
     }
 
-    fn show_more_actions(&mut self, view: &str, menu: MenuId, context: &HashMap<String, Value>, position: gpui::Point<gpui::Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_more_actions(&mut self, view: &str, menu: MenuId, context: &crate::contextkey::KeyContext, position: gpui::Point<gpui::Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
         let actions = flatten_submenus(self.menu_actions_outside(menu, "navigation", context));
         let actions = self.view_secondary_actions(view, actions);
         self.show_context_menu_actions(actions, context, Bounds::new(position, Default::default()), args, window, cx);
     }
 
     /// `getMenuActions(...).filter(group => group[0] !== excluded)`.
-    fn menu_actions_outside(&self, menu: MenuId, excluded: &str, context: &HashMap<String, Value>) -> Vec<MenuAction> {
+    fn menu_actions_outside(&self, menu: MenuId, excluded: &str, context: &crate::contextkey::KeyContext) -> Vec<MenuAction> {
         let registry: Vec<MenuItem> = self.menus.iter().filter(|item| item.menu != menu || item.group != excluded).cloned().collect();
         menu_actions(&registry, menu, context)
     }
@@ -466,7 +466,7 @@ impl Workbench {
         let mut context = self.scm_context(provider, None, None, window);
         let kind = self.setting("terminal.sourceControlRepositoriesKind");
         context.insert("config.terminal.sourceControlRepositoriesKind".into(), json!(kind.as_str().unwrap_or("integrated")));
-        context.entry("remoteName".into()).or_insert(json!(""));
+        context.insert_if_absent("remoteName".into(), json!(""));
         let mut args = vec![Self::provider_arg(provider)];
         if selection.contains(&provider.handle) {
             let others = selection.iter().filter(|&&handle| handle != provider.handle).filter_map(|&handle| self.scm.model.provider(handle));
@@ -486,7 +486,7 @@ impl Workbench {
     }
 
     /// The Graph view's context: `view`, the history item count, view mode and current ref keys.
-    fn scm_graph_context(&self, provider: &Provider, window: &Window) -> HashMap<String, Value> {
+    fn scm_graph_context(&self, provider: &Provider, window: &Window) -> crate::contextkey::KeyContext {
         let mut context = self.scm_context(provider, None, None, window);
         let [current, remote, base] = &self.scm_graph.refs;
         context.insert("view".into(), json!(HISTORY_VIEW_PANE_ID));
@@ -585,7 +585,7 @@ impl Workbench {
     /// `_onContextMenu`'s history item refs: each `MenuId.SCMHistoryItemRefContext` command that some of the item's refs
     /// show becomes a submenu of those refs, each running the command with the ref id after the menu's arguments.
     /// Returns the submenus' menu items; the commands of the previous menu are disposed.
-    fn register_scm_history_item_ref_actions(&mut self, references: &[HistoryItemRef], context: &HashMap<String, Value>) -> Vec<MenuItem> {
+    fn register_scm_history_item_ref_actions(&mut self, references: &[HistoryItemRef], context: &crate::contextkey::KeyContext) -> Vec<MenuItem> {
         for (id, registration) in std::mem::take(&mut self.scm_graph.ref_commands) {
             self.commands.dispose(&id, registration);
         }

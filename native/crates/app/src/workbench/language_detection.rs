@@ -238,7 +238,7 @@ fn start_worker(app_root: &Path) -> std::io::Result<Worker> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    exthost::hide_console(&mut command);
+    exthost::detach_console(&mut command);
     let mut child = command.spawn()?;
     let stdin = child.stdin.take().expect("piped");
     let stdout = child.stdout.take().expect("piped");

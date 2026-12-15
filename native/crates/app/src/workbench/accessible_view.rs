@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use gpui::{ClickEvent, ClipboardItem, Context, FocusHandle, Keystroke, Role, ScrollEvent, Window, div, prelude::*, px};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use super::content_hover::PartContent;
@@ -39,11 +39,13 @@ pub struct AccessibleViewState {
     pub toolbar_focus: FocusHandle,
     /// `_lastProviderPosition`: where the cursor was when each provider's view closed.
     last_positions: HashMap<&'static str, Position>,
+    /// The notebook output provider's state while its view shows (notebook_accessible_view.rs).
+    notebook: Option<super::notebook_accessible_view::NotebookOutputView>,
 }
 
 impl AccessibleViewState {
     pub fn new(cx: &mut Context<Workbench>) -> Self {
-        AccessibleViewState { shown: None, focus: cx.focus_handle(), toolbar_focus: cx.focus_handle(), last_positions: HashMap::new() }
+        AccessibleViewState { shown: None, focus: cx.focus_handle(), toolbar_focus: cx.focus_handle(), last_positions: HashMap::new(), notebook: None }
     }
 }
 
@@ -71,6 +73,8 @@ enum Provider {
     ExtensionHelp(&'static str),
     /// customEditors.ts: a custom editor's `accessibilityHelpContent`, by view type.
     CustomEditorHelp(&'static str),
+    /// notebookAccessibleView.ts: the outputs of a notebook cell.
+    Notebook,
 }
 
 impl Provider {
@@ -84,6 +88,7 @@ impl Provider {
             Provider::Terminal(_) => "terminal",
             Provider::TerminalHelp(_) => "terminal-help",
             Provider::ExtensionHelp(view) | Provider::CustomEditorHelp(view) => view,
+            Provider::Notebook => "notebook",
         }
     }
 
@@ -95,6 +100,7 @@ impl Provider {
             Provider::Notification(_) => Some("accessibility.verbosity.notification"),
             Provider::Comments => Some("accessibility.verbosity.comments"),
             Provider::Terminal(_) | Provider::TerminalHelp(_) => Some("accessibility.verbosity.terminal"),
+            Provider::Notebook => Some("accessibility.verbosity.notebook"),
             Provider::ExtensionHelp(_) | Provider::CustomEditorHelp(_) => None,
         }
     }
@@ -164,7 +170,11 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("editor.action.accessibleView", |workbench, _, window, cx| {
-            if let Some(key) = workbench.notification_focused(window) {
+            // `NotebookAccessibleView` (priority 100) when its cell has output text.
+            if let Some((view, content)) = workbench.notebook_output_view(window) {
+                workbench.accessibility.view.notebook = Some(view);
+                workbench.show_accessible_view_content(Provider::Notebook, false, false, (content, Vec::new(), Vec::new()), window, cx);
+            } else if let Some(key) = workbench.notification_focused(window) {
                 workbench.show_accessible_view(Provider::Notification(key), false, window, cx);
             } else if workbench.terminal_view.focus.is_focused(window) {
                 workbench.show_terminal_accessible_buffer(window, cx);
@@ -238,13 +248,13 @@ impl Workbench {
     }
 
     /// The context keys of accessibilityConfiguration.ts the view sets.
-    pub(super) fn accessible_view_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn accessible_view_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(shown) = &self.accessibility.view.shown else { return };
         context.insert("accessibleViewIsShown".into(), json!(!shown.help));
         context.insert("accessibilityHelpIsShown".into(), json!(shown.help));
         context.insert("accessibleViewCurrentProviderId".into(), json!(shown.provider.id()));
         context.insert("accessibleViewVerbosityEnabled".into(), json!(self.accessible_view_verbose(shown.provider)));
-        context.insert("accessibleViewSupportsNavigation".into(), json!(!shown.help && matches!(shown.provider, Provider::Notification(_))));
+        context.insert("accessibleViewSupportsNavigation".into(), json!(!shown.help && matches!(shown.provider, Provider::Notification(_) | Provider::Notebook)));
         context.insert("accessibleViewHasUnassignedKeybindings".into(), json!(!shown.unassigned.is_empty()));
         context.insert("accessibleViewHasAssignedKeybindings".into(), json!(!shown.assigned.is_empty()));
         context.insert("accessibleViewOnLastLine".into(), json!(shown.selection.head.line + 1 == shown.lines.len()));
@@ -311,6 +321,11 @@ impl Workbench {
             (Provider::Notification(key), _) => self.notification_accessible_content(key)?,
             (Provider::ExtensionHelp(view), _) => self.view_accessibility_help_content(view)?,
             (Provider::CustomEditorHelp(view_type), _) => self.custom_editor_accessibility_help(view_type)?,
+            (Provider::Notebook, _) => {
+                let view = self.accessibility.view.notebook.as_ref()?;
+                let (handles, text) = self.notebook_output_cells(view.tab)?;
+                view.content(&handles, &text)
+            }
         };
         if !help {
             return Some((content, Vec::new(), Vec::new()));
@@ -388,6 +403,9 @@ impl Workbench {
             true => "Pressing Tab in the current editor will move focus to the next focusable element. Toggle this behavior<keybinding:editor.action.toggleTabFocusMode>.",
             false => "Pressing Tab in the current editor will insert the tab character. Toggle this behavior<keybinding:editor.action.toggleTabFocusMode>.",
         });
+        // editorAccessibilityHelp.ts `getEditorGroupKeyRepeatInfo` names the defaults even after a remap.
+        let repeat = crate::nls::localize_key(Some("vs/workbench/contrib/accessibility/browser/editorAccessibilityHelp#editor.groupKeyRepeat"), "For a second after the default shortcut Ctrl+K Ctrl+arrow (Cmd+K Cmd+arrow on macOS) focuses an editor group, or Ctrl+K arrow (Cmd+K arrow on macOS) moves one, Ctrl+arrow (Cmd+arrow on macOS) or an arrow alone, respectively, does so again in that arrow's direction, and each repeat restarts the second; a remapped shortcut does not start this.");
+        content.push(repeat.as_ref());
         content.extend([
             "Use code folding to collapse blocks of code and focus on the code you're interested in via the Toggle Folding Command<keybinding:editor.toggleFold>.",
             "Use Intellisense to improve coding efficiency and reduce errors. Trigger suggestions<keybinding:editor.action.triggerSuggest>.",
@@ -617,6 +635,11 @@ impl Workbench {
                     self.focus_webview_panel(&handle, window, cx);
                 }
             }
+            Provider::Notebook => {
+                if let Some(view) = self.accessibility.view.notebook.take() {
+                    self.close_notebook_output_view(view, window, cx);
+                }
+            }
         }
     }
 
@@ -650,6 +673,16 @@ impl Workbench {
 
     /// The notification provider's `provideNextContent`/`providePreviousContent`: the list moves its focus.
     fn accessible_view_navigate(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.accessibility.view.shown.as_ref().is_some_and(|shown| !shown.help && shown.provider == Provider::Notebook) {
+            // `provideNextContent` and `providePreviousContent`: nothing past either end.
+            let Some(mut view) = self.accessibility.view.notebook.take() else { return };
+            let content = self.notebook_output_cells(view.tab).and_then(|(handles, text)| view.navigate(&handles, if next { 1 } else { -1 }, &text));
+            self.accessibility.view.notebook = Some(view);
+            if let Some(content) = content {
+                self.show_accessible_view_content(Provider::Notebook, false, false, (content, Vec::new(), Vec::new()), window, cx);
+            }
+            return;
+        }
         let Some(Provider::Notification(key)) = self.accessibility.view.shown.as_ref().filter(|shown| !shown.help).map(|shown| shown.provider) else { return };
         let items = &self.notifications.model.items;
         let Some(index) = items.iter().position(|item| item.key == key) else { return };
@@ -1078,6 +1111,8 @@ fn selected_text(lines: &[String], selection: Selection) -> String {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
 
     #[test]
@@ -1126,6 +1161,10 @@ mod tests {
         assert!(help && view_focused);
         assert_eq!(lines[0], "The application is configured to never be optimized for usage with a Screen Reader.");
         assert_eq!(lines[2], "You are in a code editor.");
+        let repeat = lines.iter().find(|line| line.contains("each repeat restarts the second")).unwrap();
+        for shortcut in ["Ctrl+K Ctrl+arrow", "Cmd+K Cmd+arrow", "Ctrl+K arrow", "Cmd+K arrow"] {
+            assert!(repeat.contains(shortcut));
+        }
         let (go_to_symbol, alt) = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { ("Shift+Command+O", "Option") } else { ("Control+Shift+O", "Alt") };
         assert!(lines.iter().any(|line| *line == format!("Go to Symbol ({go_to_symbol}) to quickly navigate between symbols in the current file.")), "{lines:#?}");
         assert!(lines.iter().any(|line| line.contains("(unassigned keybinding)")));
@@ -1178,7 +1217,7 @@ mod tests {
         let help = |cx: &mut gpui::VisualTestContext, proposals: Value, focused: bool| {
             workbench.update_in(cx, |workbench, window, cx| {
                 workbench.extensions = vec![extension(proposals)];
-                let custom = CustomEditor { resource: json!({ "scheme": "file", "path": "/w/a.pdf" }), resolved: true, backup_id: None, navigation: Navigation::None, diff: None };
+                let custom = CustomEditor { resource: json!({ "scheme": "file", "path": "/w/a.pdf" }), resolved: true, backup_id: None, navigation: Navigation::None, outline: None, diff: None };
                 let handle = workbench.add_custom_document_editor("test.pdfEditor", "a.pdf".into(), &Value::Null, false, Some(custom), false);
                 workbench.webview_panel_mut(&handle).unwrap().focused = focused;
                 drop(workbench.execute_command("editor.action.accessibilityHelp", Vec::new(), window, cx));
