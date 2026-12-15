@@ -387,6 +387,18 @@ fn a_shifted_symbol_keystroke_resolves_to_its_us_key_with_shift() {
     assert_eq!(super::Chord::from_keystroke(&keystroke(".", false)), chord("cmd+."));
 }
 
+/// GPUI on Linux names the numpad operators after their keysym without `KP_` ("add" for KP_Add); keybindings name
+/// them numpad_add and the like, as upstream's key codes do.
+#[test]
+fn a_numpad_operator_keystroke_resolves_to_its_numpad_key() {
+    let keystroke = |key: &str| gpui::Keystroke { modifiers: gpui::Modifiers { control: true, ..Default::default() }, key: key.into(), key_char: None };
+    assert_eq!(super::Chord::from_keystroke(&keystroke("add")), chord("ctrl+numpad_add"));
+    assert_eq!(super::Chord::from_keystroke(&keystroke("subtract")), chord("ctrl+numpad_subtract"));
+    assert_eq!(super::Chord::from_keystroke(&keystroke("multiply")), chord("ctrl+numpad_multiply"));
+    assert_eq!(super::Chord::from_keystroke(&keystroke("divide")), chord("ctrl+numpad_divide"));
+    assert_eq!(super::Chord::from_keystroke(&keystroke("decimal")), chord("ctrl+numpad_decimal"));
+}
+
 // keybindingIO.test.ts `readUserKeybindingItem` cases. A rule whose command is not a string is dropped where upstream
 // keeps it with a null command, which binds nothing.
 #[test]

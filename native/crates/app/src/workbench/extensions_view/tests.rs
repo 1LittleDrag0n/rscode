@@ -203,3 +203,26 @@ fn copied_extension_info_names_its_store_and_skips_a_missing_link() {
     assert_eq!(last_line(&linkless), "Publisher: Pub");
     assert_eq!(gallery_link(&linkless), None, "Copy Link copies nothing for it");
 }
+
+/// extensionEnablementService.ts `_isDisabledInEnv`: `--disable-extensions` keeps every user extension out of the
+/// window and leaves the built-in ones, and `--disable-extension <id>` names one whatever its origin. Neither is
+/// written to storage, so the extensions the host starts with are the only place the flags can take effect.
+#[test]
+fn the_command_line_flags_disable_extensions_at_startup() {
+    let dir = std::env::temp_dir().join(format!("rscode-disable-in-env-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let scan = |name: &str, is_builtin: bool| {
+        let folder = dir.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let manifest = serde_json::json!({ "name": name, "publisher": "test", "version": "1.0.0", "engines": { "vscode": "*" } });
+        std::fs::write(folder.join("package.json"), manifest.to_string()).unwrap();
+        exthost::scan::scan_extension(&folder, is_builtin).unwrap()
+    };
+    let extensions = [scan("one", false), scan("two", false), scan("builtin", true)];
+    let disabled = |disabled_in_env: &[String], disable_all: bool| disabled_at_startup(&extensions, &mut storage::Storage::in_memory(), None, disabled_in_env, disable_all, &[], None, None);
+    assert!(disabled(&[], false).is_empty(), "no flag leaves every extension enabled");
+    assert_eq!(disabled(&[], true), ["test.one", "test.two"], "--disable-extensions keeps the built-in extensions");
+    assert_eq!(disabled(&["test.TWO".to_owned()], false), ["test.two"], "--disable-extension matches the id ignoring case");
+    assert_eq!(disabled(&["test.builtin".to_owned()], false), ["test.builtin"], "--disable-extension names a built-in extension too");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -328,6 +328,9 @@ impl Workbench {
                 .id("dialog-modal-block")
                 .absolute()
                 .inset_0()
+                // `.monaco-dialog-modal-block` takes every pointer event: where GPUI draws a webview under the dialog
+                // (`webview_panels::over_webviews`), its view would get the right clicks, scrolls and moves.
+                .occlude()
                 .flex()
                 .items_center()
                 .justify_center()

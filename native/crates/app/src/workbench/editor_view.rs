@@ -1742,6 +1742,7 @@ impl Workbench {
                 workbench.window_lost_focus_auto_save(cx);
             }
             workbench.trigger_code_actions_on_focus_change(cx);
+            workbench.cursor_blink_window_activation_changed(cx);
         });
         self.editor_focus_listeners = vec![blur, banner_blur, text_blur, text_focus, window_deactivated];
     }
@@ -1824,7 +1825,7 @@ impl Workbench {
     pub(super) fn editor_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (x, y) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
-            ScrollDelta::Lines(delta) => (delta.x, delta.y),
+            ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
         };
         if self.active_editor_option(&MOUSE_WHEEL_ZOOM) {
             let modifiers = event.modifiers;
@@ -1843,7 +1844,7 @@ impl Workbench {
         let fast = event.modifiers.alt;
         let scrolled = match event.delta {
             // scrollableElement.ts: only a physical mouse wheel scrolls smoothly.
-            ScrollDelta::Lines(_) => self.scroll_smoothly(cx, |editor, viewport| {
+            ScrollDelta::Lines(_) | ScrollDelta::Pages(_) => self.scroll_smoothly(cx, |editor, viewport| {
                 editor.scroll_by_wheel(x, y, fast, viewport);
             }),
             ScrollDelta::Pixels(_) => {
@@ -2096,7 +2097,10 @@ impl Workbench {
         // only the focused one has the code editor's focus.
         let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME;
         let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some() || self.editors.active_multi_diff().is_some() || self.editors.active_merge().is_some();
-        let focused = !self.editor_groups.drawing_inactive && self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
+        // GPUI keeps the focused handle while another app is active, where the DOM blurs the textarea: the cursors hide
+        // and stop blinking, the selection and the current line take their inactive colors (viewCursors.ts
+        // `onFocusChanged`, selections.css `.focused`, currentLineHighlight.ts `_focused`).
+        let focused = !self.editor_groups.drawing_inactive && window.is_window_active() && self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
         let layout = cursor_blink::Layout {
             width: self.editors.viewport.width,
             height: self.editors.viewport.height,
@@ -2525,6 +2529,9 @@ impl Workbench {
                     .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         // The empty area under the lines (CONTENT_EMPTY) has its own press.
                         cx.stop_propagation();
+                        if !workbench.row_line_active(model_id, index) {
+                            return;
+                        }
                         window.focus(&workbench.editor_focus, cx);
                         let modifiers = event.modifiers;
                         let visible = visible_at(workbench, event.position.x);
@@ -2544,11 +2551,17 @@ impl Workbench {
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
+                        if !workbench.row_line_active(model_id, index) {
+                            return;
+                        }
                         let visible = visible_at(workbench, event.position.x);
                         workbench.show_text_context_menu(index, layout_x_at(workbench, event.position.x), event.position, window, cx);
                         workbench.show_long_line(index, visible, char_width, cx);
                     }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                        if !workbench.row_line_active(model_id, index) {
+                            return;
+                        }
                         window.focus(&workbench.editor_focus, cx);
                         workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                         let visible = visible_at(workbench, event.position.x);
@@ -2557,7 +2570,7 @@ impl Workbench {
                         workbench.show_long_line(index, visible, char_width, cx);
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, window, cx| {
-                        if !workbench.row_editor_active(model_id) {
+                        if !workbench.row_line_active(model_id, index) {
                             return;
                         }
                         let visible = visible_at(workbench, event.position.x);
@@ -2574,7 +2587,7 @@ impl Workbench {
                         workbench.definition_link_mouse_up(index, visible, event.modifiers, event.click_count, window, cx);
                     }))
                     .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, event: &MouseUpEvent, window, cx| {
-                        if !workbench.row_editor_active(model_id) {
+                        if !workbench.row_line_active(model_id, index) {
                             return;
                         }
                         if workbench.links_mouse_up(index, visible_at(workbench, event.position.x), event.modifiers, true, window, cx) {
@@ -2585,12 +2598,12 @@ impl Workbench {
                         }
                     }))
                     .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<ExternalPaths>, _, cx| {
-                        if event.bounds.contains(&event.event.position) && workbench.row_editor_active(model_id) {
+                        if event.bounds.contains(&event.event.position) && workbench.row_line_active(model_id, index) {
                             workbench.drag_files_over_text(Some((index, visible_at(workbench, event.event.position.x))), event.event.modifiers.shift, cx);
                         }
                     }))
                     .on_drop(cx.listener(move |workbench, paths: &ExternalPaths, window, cx| {
-                        if !workbench.row_editor_active(model_id) {
+                        if !workbench.row_line_active(model_id, index) {
                             return;
                         }
                         let visible = visible_at(workbench, window.mouse_position().x);
@@ -2598,7 +2611,7 @@ impl Workbench {
                     }))
                     .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, _, cx| {
                         workbench.commenting_hover_moved(Some((model_id, index)), cx);
-                        if !workbench.row_editor_active(model_id) {
+                        if !workbench.row_line_active(model_id, index) {
                             return;
                         }
                         workbench.editor_message_mouse_moved(index, cx);
@@ -2660,7 +2673,7 @@ impl Workbench {
             .cursor_text()
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 // A quick diff glyph takes its own click (dirtydiffDecorator.ts), as a `.cldr` decoration.
-                if workbench.quick_diffs.hovered_glyph == Some((model_id, index)) {
+                if workbench.quick_diffs.hovered_glyph == Some((model_id, index)) || !workbench.row_line_active(model_id, index) {
                     return;
                 }
                 window.focus(&workbench.editor_focus, cx);
@@ -2668,7 +2681,7 @@ impl Workbench {
                 workbench.click_text(index, 0., event.modifiers, event.modifiers.shift, event.click_count, cx);
             }))
             .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left) && workbench.selecting_text.is_some() && workbench.drag_scrolling.is_none() {
+                if event.pressed_button == Some(MouseButton::Left) && workbench.selecting_text.is_some() && workbench.drag_scrolling.is_none() && workbench.row_line_active(model_id, index) {
                     workbench.drag_select(index, 0., event.modifiers, cx);
                 }
             }));
@@ -2682,7 +2695,9 @@ impl Workbench {
         let chevron_width = 0.625 * icon_size;
         let press = move |workbench: &mut Workbench, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Workbench>| {
             cx.stop_propagation();
-            workbench.fold_mouse_down = Some((index, true));
+            if workbench.row_line_active(model_id, index) {
+                workbench.fold_mouse_down = Some((index, true));
+            }
         };
         let chevron = div()
             .absolute()
@@ -2792,9 +2807,13 @@ impl Workbench {
     /// longLinesHelper.ts: a press on the text at or past the cut renders every line whole from then on.
     fn show_long_line(&mut self, line: usize, visible: f32, char_width: f32, cx: &mut Context<Self>) {
         let editor = self.editors.active().expect("text is clickable only with an editor open");
-        let text = &editor.document().lines[line];
+        // The row that took this press keeps the line it was drawn with, so a press arriving before the frame after an
+        // edit that shortened the model names a line that is gone. longLinesHelper.ts reads the line off the live view
+        // model, which has no such line, so there is no cut to undo.
+        let document = editor.document();
+        let Some(text) = document.lines.get(line) else { return };
         let Some((limit, _, label)) = line_overflow(text, self.stop_rendering_line_after) else { return };
-        let tab_size = editor.document().indentation.tab_size;
+        let tab_size = document.indentation.tab_size;
         // The "Show more" span is text too; a press right of it is empty content.
         let span_end = column_x(text, limit, tab_size) + show_more_width(&label, char_width) / char_width;
         if column_at_visible(text, visible, tab_size) + 1 >= limit && visible < span_end {
@@ -2835,6 +2854,15 @@ impl Workbench {
     /// editor's rows take a press only, which focuses it first; until then the gesture is the focused editor's.
     fn row_editor_active(&self, model_id: u32) -> bool {
         self.editors.active().is_some_and(|editor| editor.model_id == model_id)
+    }
+
+    /// Whether a row of editor `model_id` still acts on its model line `line`: its editor is the focused one and the
+    /// line is in that model. A row keeps the line number of the frame it was drawn in, so an input message that
+    /// reaches it before the frame after an edit (a cut leaves the model with fewer lines, #482) names a line the
+    /// model no longer has. mouseTarget.ts resolves every target against the live view model, so a row of a line that
+    /// is gone is no target at all.
+    pub(super) fn row_line_active(&self, model_id: u32, line: usize) -> bool {
+        self.editors.active().is_some_and(|editor| editor.model_id == model_id && line < editor.document().lines.len())
     }
 
     /// A move over the lines with the button of a selecting press held.
@@ -3842,7 +3870,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::json;
 
-    use super::{Corner, LineNumbers, SelectionCorners, line_number_label, selection_corners};
+    use super::{Corner, Cursor, LineNumbers, Reveal, SelectionCorners, line_number_label, selection_corners};
     use crate::host_sync::HostSync;
     use crate::languages::Languages;
     use crate::theme::load_theme;
@@ -3883,6 +3911,56 @@ mod tests {
         let settings = Arc::new(Mutex::new(settings));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
         (dir, workbench, cx)
+    }
+
+    /// #482: a row carries the model line of the frame it was drawn in, so once an edit leaves the model with fewer
+    /// lines, an input message that reaches that row before the next frame names a line the model no longer has; the
+    /// row's listeners must drop the gesture instead of laying the line out.
+    #[gpui::test]
+    fn a_row_stops_acting_on_a_line_the_model_lost(cx: &mut TestAppContext) {
+        let (dir, workbench, cx) = workbench_in("row-line-active", "{}", cx);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "one\ntwo\nthree\nfour\nfive\nsix\n").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+        cx.run_until_parked();
+        let model_id = workbench.read_with(cx, |workbench, _| workbench.editors.active().expect("the file is open").model_id);
+        assert!(workbench.read_with(cx, |workbench, _| workbench.row_line_active(model_id, 5)), "the row of line 5 acts on it while the model has that line");
+        workbench.update_in(cx, |workbench, _, cx| {
+            let editor = workbench.editors.active_mut().expect("the file is open");
+            editor.select_all();
+            let change = editor.type_text("x");
+            workbench.model_content_changed(change, Cursor { moved: true, source: "keyboard", reveal: Reveal::All }, cx);
+        });
+        cx.run_until_parked();
+        let lines = workbench.read_with(cx, |workbench, _| workbench.editors.active().expect("the file is open").document().lines.len());
+        assert_eq!(lines, 1, "the typing replaced every line");
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.row_line_active(model_id, 5)), "a row of a line the edit removed acts on nothing");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// longLinesHelper.ts reads the pressed line off the live view model. A row keeps the line it was drawn with, so a
+    /// press that arrives before the frame after an edit that shortened the model names a line that is gone, and
+    /// reading it would abort the app.
+    #[gpui::test]
+    fn a_press_on_a_cut_line_the_model_lost_renders_nothing_whole(cx: &mut TestAppContext) {
+        let (dir, workbench, cx) = workbench_in("long-line-stale", "{}", cx);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "aaaaaaaaaa\nbb\n").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+        cx.run_until_parked();
+        // A press past the cut on a line the model still has renders every line whole from then on.
+        workbench.update_in(cx, |workbench, _, cx| {
+            workbench.stop_rendering_line_after = Some(4);
+            workbench.show_long_line(0, 5., 7.2, cx);
+        });
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.stop_rendering_line_after), None, "the press at the cut of a live line clears the limit");
+        // The same press on a row whose line the model no longer has leaves the limit alone.
+        workbench.update_in(cx, |workbench, _, cx| {
+            workbench.stop_rendering_line_after = Some(4);
+            workbench.show_long_line(9, 5., 7.2, cx);
+        });
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.stop_rendering_line_after), Some(4), "a press on a line the model lost renders nothing whole");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Opens a file wrapped at column 20 with `editor.wrappingIndent` `indent`: its model id and the first view lines

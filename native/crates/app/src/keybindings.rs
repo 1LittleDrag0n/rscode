@@ -86,6 +86,8 @@ impl Chord {
         let key = match key.as_str() {
             "control" => "ctrl".to_string(),
             "platform" => "meta".to_string(),
+            // GPUI on Linux names the numpad operators after their keysym without `KP_`; VS Code's labels are numpad_*.
+            "add" | "subtract" | "multiply" | "divide" | "decimal" | "separator" => format!("numpad_{key}"),
             _ => key,
         };
         Chord { ctrl: modifiers.control, shift, alt: modifiers.alt, meta: modifiers.platform, key: key_from_user_settings(&key), scan_code: None }

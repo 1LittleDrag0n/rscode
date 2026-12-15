@@ -881,7 +881,10 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "window.activeBorder" => (None, None, Key("contrastBorder")),
         "titleBar.activeBackground" => (Hex("#3C3C3C"), Hex("#DDDDDD"), Hex("#000000")),
         "titleBar.activeForeground" => (Hex("#CCCCCC"), Hex("#333333"), Hex("#FFFFFF")),
-        "commandCenter.foreground" => (Key("titleBar.activeForeground"), Key("titleBar.activeForeground"), Key("titleBar.activeForeground")),
+        // src/vs/workbench/common/theme.ts: the Command Center inherits the menu selection colors on hover.
+        "menubar.selectionForeground" | "commandCenter.foreground" => (Key("titleBar.activeForeground"), Key("titleBar.activeForeground"), Key("titleBar.activeForeground")),
+        "menubar.selectionBackground" => (Key("toolbar.hoverBackground"), Key("toolbar.hoverBackground"), None),
+        "commandCenter.activeForeground" => (Key("menubar.selectionForeground"), Key("menubar.selectionForeground"), Key("menubar.selectionForeground")),
         "titleBar.inactiveForeground" => (Transparent(&Key("titleBar.activeForeground"), 0.6), Transparent(&Key("titleBar.activeForeground"), 0.6), None),
         "titleBar.inactiveBackground" => (Transparent(&Key("titleBar.activeBackground"), 0.6), Transparent(&Key("titleBar.activeBackground"), 0.6), None),
         "modernUI.shellBackground" => (Key("titleBar.activeBackground"), Key("titleBar.activeBackground"), Key("titleBar.activeBackground")),
@@ -892,10 +895,16 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
             Transparent(&Key("titleBar.inactiveForeground"), 0.25),
         ),
         "commandCenter.background" => (Hex("#FFFFFF0D"), Hex("#0000000D"), None),
+        "commandCenter.activeBackground" => (Hex("#FFFFFF14"), Hex("#00000014"), Key("menubar.selectionBackground")),
         "commandCenter.border" => (
             Transparent(&Key("titleBar.activeForeground"), 0.2),
             Transparent(&Key("titleBar.activeForeground"), 0.2),
             Key("contrastBorder"),
+        ),
+        "commandCenter.activeBorder" => (
+            Transparent(&Key("titleBar.activeForeground"), 0.3),
+            Transparent(&Key("titleBar.activeForeground"), 0.3),
+            Key("titleBar.activeForeground"),
         ),
         "activityBar.background" => (Hex("#333333"), Hex("#2C2C2C"), Hex("#000000")),
         "activityBar.foreground" => (Hex("#FFFFFF"), Hex("#FFFFFF"), Hex("#FFFFFF")),
@@ -1322,7 +1331,9 @@ fn hc_light_default(key: &str) -> ColorValue {
         "window.activeBorder" => Key("contrastBorder"),
         "titleBar.activeBackground" => Hex("#FFFFFF"),
         "titleBar.activeForeground" => Hex("#292929"),
-        "commandCenter.foreground" => Key("titleBar.activeForeground"),
+        "menubar.selectionForeground" | "commandCenter.foreground" | "commandCenter.activeBorder" => Key("titleBar.activeForeground"),
+        "commandCenter.activeForeground" => Key("menubar.selectionForeground"),
+        "commandCenter.activeBackground" => Key("menubar.selectionBackground"),
         "commandCenter.border" => Key("contrastBorder"),
         "titleBar.inactiveForeground" => Hex("#292929"),
         "modernUI.shellBackground" => Key("titleBar.activeBackground"),
@@ -1962,6 +1973,22 @@ mod tests {
         let theme = load_theme(&extensions, "Dark Modern").unwrap();
         assert_eq!(hex(theme.color("gitDecoration.modifiedResourceForeground").unwrap()), "#e2c08dff");
         assert_eq!(theme.color("git.blame.editorDecorationForeground"), theme.color("editorInlayHint.foreground"));
+    }
+
+    // Solarized Light relies on the defaults in workbench/common/theme.ts (port/fixtures/theme-colors/slight.json).
+    #[test]
+    fn command_center_hover_uses_defaults_unless_the_theme_overrides_them() {
+        let folder = Path::new(env!("VSCODE_SRC")).join("extensions/theme-solarized-light");
+        let solarized = load_theme(&[scan_extension(&folder, true).unwrap()], "Solarized Light").unwrap();
+        let dark = builtin_theme("Dark 2026");
+        for (key, default, overridden) in [
+            ("commandCenter.activeForeground", "#333333ff", "#bfbfbfff"),
+            ("commandCenter.activeBackground", "#00000014", "#ffffff0f"),
+            ("commandCenter.activeBorder", "#3333334d", "#333536ff"),
+        ] {
+            assert_eq!(solarized.color(key).map(hex).as_deref(), Some(default), "Solarized Light {key}");
+            assert_eq!(dark.color(key).map(hex).as_deref(), Some(overridden), "Dark 2026 {key}");
+        }
     }
 
     // Expected values: the reference workbench's --vscode-* variables per theme (port/results/pixels.md method).

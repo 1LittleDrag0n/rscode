@@ -117,7 +117,7 @@ mod proxy_auth;
 mod user_activity;
 mod process_explorer;
 mod views_welcome;
-mod welcome_page;
+pub(crate) mod welcome_page;
 pub mod walkthrough_part;
 mod hover;
 pub(crate) mod host_requests;
@@ -778,12 +778,12 @@ impl Render for Workbench {
             .children(modal_editor)
             .children(profile_icon_picker)
             // The quick input lives in the workbench container, inside the window border as the grid.
-            .children(quick_input.map(|widget| div().absolute().left(px(inset)).top(px(inset)).child(widget)))
-            .children(notifications)
-            .children(accessible_view)
-            .children(context_menu)
-            .children(dialog)
-            .children(action_widget)
+            .children(quick_input.map(|widget| webview_panels::over_webviews(div().absolute().left(px(inset)).top(px(inset)).child(widget))))
+            .children(notifications.map(webview_panels::over_webviews))
+            .children(accessible_view.map(webview_panels::over_webviews))
+            .children(context_menu.map(webview_panels::over_webviews))
+            .children(dialog.map(webview_panels::over_webviews))
+            .children(action_widget.map(webview_panels::over_webviews))
             // Above the editor's deferred content widgets (priority 1), as the debug hover's eye button's "Click to expand".
             .children(hover.map(|hover| gpui::deferred(hover).with_priority(2)))
             .child(self.cross_window_drag(cx))
@@ -1222,6 +1222,10 @@ impl Workbench {
             if auxiliary_windows::window_workbench(window, cx).is_none_or(|owner| owner.entity_id() != entity.entity_id()) {
                 return;
             }
+            // A key a webview's page takes comes back as its `did-keydown` (webview::page_takes_keystroke).
+            if crate::webview::page_takes_keystroke(&event.keystroke, window) {
+                return;
+            }
             let _ = entity.update(cx, |workbench, cx| {
                 workbench.user_activity(cx);
                 workbench.dispatch_key(&event.keystroke, window, cx)
@@ -1369,6 +1373,11 @@ impl Workbench {
         self.schedule_keybinding_marks(cx);
         self.schedule_unsupported_settings_markers(cx);
         self.update_marker_decorations(None);
+        // Send notebook and document/editor deltas before language providers request data for the opened document.
+        self.sync_webview_panels();
+        self.text_files_editors_changed();
+        self.send_notebook_changes();
+        self.send_host_changes();
         self.code_actions_model_changed(cx);
         self.code_lens_model_changed(cx);
         self.sync_comment_widgets();
@@ -1382,16 +1391,12 @@ impl Workbench {
         self.linked_editing_reinitialize(true, cx);
         self.semantic_tokens_model_changed(cx);
         self.refresh_language_status(cx);
-        self.sync_webview_panels();
         self.auto_lock_group();
         self.sync_editor_insets();
-        self.text_files_editors_changed();
         self.leave_compact_mode();
         self.save_editor_part_state();
         self.close_auxiliary_windows_of_closed_parts(cx);
         self.show_editor_if_hidden(cx);
-        self.send_notebook_changes();
-        self.send_host_changes();
         self.problems_quick_fix_model_opened(cx);
         self.track_locked_scroll_panes();
         cx.notify();
@@ -1771,7 +1776,7 @@ impl Workbench {
             let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
             let drag_icon = self.codicon_svg(icon);
             let icon = if active { self.active_view_icon(icon) } else { self.inactive_view_icon(icon, self.activity_item_foreground("activity", command, window, cx)) };
-            let item = self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, title, drag_icon, active, cx)
+            let item = self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, title, view_containers::IconSvg::File(drag_icon), active, cx)
                 .debug_selector(move || command.to_owned())
                 .cursor_pointer()
                 .child(self.composite_hover(title, command, hover))
@@ -1858,7 +1863,7 @@ impl Workbench {
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
         let icon = if active { self.active_view_icon("beaker") } else { self.inactive_view_icon("beaker", self.activity_item_foreground("activity", "workbench.view.testing", window, cx)) };
         let command = "workbench.view.testing";
-        Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, "Testing", self.codicon_svg("beaker"), active, cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.composite_hover("Testing", command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
+        Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, "Testing", view_containers::IconSvg::File(self.codicon_svg("beaker")), active, cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.composite_hover("Testing", command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
     }
 
     /// The checked view: a 32px rounded indicator behind the icon (activityaction.css); High Contrast
@@ -2335,7 +2340,7 @@ impl Workbench {
             .text_color(foreground)
             .text_size(px(12.))
             // statusbarpart.css: font-variant-numeric: tabular-nums.
-            .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+            .font_features(FontFeatures::new([(gpui::FontFeatureTag::expect_valid(*b"tnum"), 1)]))
             // statusbarpart.css: a 1px `statusBar.focusBorder` outline inside the focused part, its bottom corners rounded on macOS.
             .when_some(self.theme.color("statusBar.focusBorder").filter(|_| self.status_bar_focus.is_focused(window) && !self.status_entry_focus.contains_key(&window_id)), |bar, border| {
                 let radius = px(if is_tahoe_or_newer() { 16. } else { 10. });

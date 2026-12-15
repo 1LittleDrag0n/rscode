@@ -20,7 +20,9 @@ mod macos;
 #[cfg(target_os = "linux")]
 use linux::Native;
 #[cfg(target_os = "linux")]
-pub use linux::{ClipView, Retained, View, dispatch_page_keystroke, gpui_x_window, pump_gtk, place, supported};
+pub use linux::{ClipView, Retained, View, dispatch_page_keystroke, gpui_x_window, page_takes_keystroke, pump_gtk, place, supported};
+#[cfg(all(target_os = "linux", test))]
+pub use linux::set_test_keyboard_window;
 #[cfg(target_os = "macos")]
 use macos::Native;
 #[cfg(target_os = "macos")]
@@ -38,10 +40,21 @@ pub fn dispatch_page_keystroke(window: &mut gpui::Window, keystroke: gpui::Keyst
     window.dispatch_keystroke(keystroke, cx);
 }
 
+/// Whether a webview's page takes `keystroke` on its way into GPUI, to hand it back as `did-keydown` (linux.rs). A
+/// native view here gets its keys from the OS: GPUI sees only those the page leaves.
+#[cfg(not(target_os = "linux"))]
+pub fn page_takes_keystroke(_keystroke: &gpui::Keystroke, _window: &gpui::Window) -> bool {
+    false
+}
+
 /// common/webview.ts `webviewRootResourceAuthority`.
 /// contextkeys.ts `IsEditContextSupportedContext`: whether pages have `EditContext`. WebView2 is Chromium, which has it
 /// since 121; WebKit (WKWebView, WebKitGTK) has none and gets `edit_context.js` in its extension frames.
 pub const EDIT_CONTEXT_SUPPORTED: bool = true;
+
+/// Whether GPUI draws the views itself, from a texture deferred at priority 1 (linux.rs `Offscreen::show`), rather than
+/// placing a native view over its window (macOS, Windows). An overlay deferred above them draws over them.
+pub const DRAWN_BY_GPUI: bool = cfg!(target_os = "linux");
 
 const RESOURCE_AUTHORITY: &str = "vscode-resource.vscode-cdn.net";
 /// The host page's site; index.html only checks that the hostname starts with the parent origin hash.

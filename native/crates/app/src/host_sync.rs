@@ -675,8 +675,10 @@ impl HostSync {
 /// `TextEditorSnapshot.id`: the code editor's id and the model's id.
 /// mainThreadDocumentsAndEditors.ts: a comment's reply editor is `isSimpleWidget`, its model a document but no text editor.
 /// An editor placeholder resolved no text model (textFileEditor.ts `handleSetInputError`).
+/// The Welcome page resolves no text model either (welcome_page.rs `is_getting_started_page`); the Editor Playground,
+/// whose resource `WalkThroughInput.resolve` does resolve, stays.
 fn is_entry(editor: &OpenEditor) -> bool {
-    matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME | crate::workbench::modal_editor_group::PREFERENCES_EDITOR_SCHEME) || editor.document().open_error.is_some()
+    matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME | crate::workbench::modal_editor_group::PREFERENCES_EDITOR_SCHEME) || crate::workbench::welcome_page::is_getting_started_page(&editor.document()) || editor.document().open_error.is_some()
 }
 fn is_not_host_editor(editor: &OpenEditor) -> bool {
     editor.document().scheme == crate::workbench::comments::INPUT_SCHEME
@@ -986,6 +988,24 @@ mod tests {
         let delta = &drain(&receiver)[0].args[0];
         assert_eq!(delta["newActiveEditor"], Value::Null);
         assert!(delta.get("addedEditors").is_none());
+    }
+
+    /// rscode#535: an extension resolved `..` of the Welcome page's URI and asked for a recursive watch of the
+    /// filesystem root, because the page reached it as a document.
+    #[test]
+    fn the_welcome_page_is_no_document_and_no_text_editor() {
+        let (sender, receiver) = channel();
+        let mut sync = HostSync::new(sender);
+        let mut group = EditorGroup::default();
+        let mut welcome = document("vscode_getting_started_page", "plaintext");
+        welcome.scheme = crate::workbench::welcome_page::WALKTHROUGH_SCHEME.into();
+        group.open(welcome, false);
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1), &|_| false);
+        let sent = drain(&receiver);
+        let methods: Vec<_> = sent.iter().map(|message| message.method).collect();
+        // Its tab reaches the host (mainThreadEditorTabs.ts), its document and its editor do not, so no language
+        // activation and no delta are sent either.
+        assert_eq!(methods, ["$acceptTabOperation"]);
     }
 
     #[test]

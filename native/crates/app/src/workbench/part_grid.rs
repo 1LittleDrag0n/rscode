@@ -181,9 +181,9 @@ impl Workbench {
     }
 
     /// `setPartHidden`. A shown panel opens maximized per `workbench.panel.opensMaximized` (`panelOpensMaximized`); a
-    /// hidden one gives the editor back first; the editor and the panel never hide together (`setEditorHidden`)
-    /// unless the secondary side bar is maximized. Showing another part, or hiding the secondary side bar, leaves its
-    /// maximized state first; done when that already showed or hid the part.
+    /// hidden one gives the editor back first, and the focus too when it had an active view; the editor and the panel
+    /// never hide together (`setEditorHidden`) unless the secondary side bar is maximized. Showing another part, or
+    /// hiding the secondary side bar, leaves its maximized state first; done when that already showed or hid the part.
     pub(super) fn set_part_hidden(&mut self, part: Part, hidden: bool, cx: &mut Context<Self>) {
         let leaves_maximized = match part {
             Part::AuxiliaryBar => hidden,
@@ -207,7 +207,20 @@ impl Workbench {
         if part == Part::Editor && hidden && !self.is_part_visible(Part::Panel) && !self.is_auxiliary_bar_maximized() {
             self.set_part_hidden(Part::Panel, false, cx);
         }
+        if part == Part::Panel && hidden && !was_hidden && self.active_container_in(Part::Panel).is_some() && !self.is_auxiliary_bar_maximized() {
+            self.focus_editor_after_update(cx);
+        }
         cx.notify();
+    }
+
+    /// `setPanelHidden(true)` passes the focus to the editor group. Deferred to the main window: host messages hide the
+    /// panel without a `Window` at hand.
+    fn focus_editor_after_update(&mut self, cx: &mut Context<Self>) {
+        let Some(handle) = self.auxiliary_windows.main_window else { return };
+        let workbench = cx.entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| workbench.update(cx, |workbench, cx| workbench.focus_group(workbench.editors.id, window, cx)));
+        });
     }
 
     /// layout.ts `showEditorIfHidden` on the main part's `onDidVisibleEditorsChange`: an editor to show brings the

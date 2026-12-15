@@ -115,9 +115,10 @@ fn open_process_explorer(workbench: WeakEntity<Workbench>, storage: Arc<Mutex<St
         // `alwaysOnTop`: an NSPanel at the floating window level.
         kind: WindowKind::Floating,
         app_id: crate::product::linux_desktop_name(),
+        icon: crate::app_icon::window_icon(),
         ..Default::default()
     };
-    let opened = cx.open_window(options, |window, cx| {
+    let opened = cx.open_window_sync(options, |window, cx| {
         let closing_storage = storage.clone();
         window.on_window_should_close(cx, move |window, _| {
             save_window_state(&closing_storage, window);

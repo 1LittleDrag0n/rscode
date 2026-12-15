@@ -246,6 +246,7 @@ impl Workbench {
         let removed = self.removed_view_containers(&containers);
         self.tree_views.views = contributed_views(extensions);
         self.tree_views.containers = containers;
+        self.load_raster_icons(cx);
         self.dispose_removed_view_commands();
         self.register_view_container_commands();
         let mut shown = Vec::new();
@@ -310,15 +311,17 @@ impl Workbench {
                 };
                 // treeView.ts `refresh`: the tree is created when its view is visible; before that nothing is fetched.
                 if self.tree_views.visible.contains(&id) {
+                    self.invalidate_tree_children(&id, parents);
+                    self.fetch_missing_children(cx);
+                } else {
+                    // treeView.ts `refresh` on a hidden view: the parents wait in `elementsToRefresh` and are fetched
+                    // when the tree shows again (`sync_tree_views`).
+                    let tree = self.tree_views.trees.get_mut(&id).expect("the tree was found at the top of this arm");
                     for parent in parents {
-                        if let Some(tree) = self.tree_views.trees.get_mut(&id) {
-                            match &parent {
-                                None => tree.roots = None,
-                                Some(parent) => drop(tree.children.remove(parent)),
-                            }
+                        if !tree.to_refresh.contains(&parent) {
+                            tree.to_refresh.push(parent);
                         }
                     }
-                    self.fetch_missing_children(cx);
                 }
                 cx.notify();
             }
@@ -437,19 +440,22 @@ impl Workbench {
             None => vec![None],
             Some(parents) => parents.iter().cloned().map(Some).collect(),
         };
+        for key in &keys {
+            tree.fetch_failed.remove(key);
+        }
         tree.fetching.extend(keys.iter().cloned());
         let reply = self.host.call("ExtHostTreeViews", "$getChildren", vec![json!(id), json!(parents)]);
         cx.spawn(async move |workbench, cx| {
             let groups = match reply.await {
-                Ok(Ok(Value::Array(groups))) => groups,
+                Ok(Ok(Value::Array(groups))) => Some(groups),
                 Ok(Err(error)) => {
                     let _ = workbench.update(cx, |workbench, cx| {
                         workbench.notify_error(error["message"].as_str().unwrap_or_default());
                         cx.notify();
                     });
-                    Vec::new()
+                    None
                 }
-                _ => Vec::new(),
+                _ => None,
             };
             let _ = workbench.update(cx, |workbench, cx| {
                 if parents.is_none() {
@@ -459,6 +465,13 @@ impl Workbench {
                 for key in &keys {
                     tree.fetching.remove(key);
                 }
+                // treeView.ts `TreeDataSource.getChildren`: a rejected fetch leaves the element unresolved, with no
+                // children of its own, and the next refresh or show of the view asks for them again.
+                let Some(groups) = groups else {
+                    tree.fetch_failed.extend(keys.iter().cloned());
+                    cx.notify();
+                    return;
+                };
                 let mut children: Vec<Vec<Value>> = vec![Vec::new(); keys.len()];
                 for group in groups {
                     let Value::Array(mut group) = group else { continue };
@@ -488,16 +501,32 @@ impl Workbench {
         fetch
     }
 
+    /// treeView.ts `refresh`: drops what the parents hold, so the next `fetch_missing_children` asks for it again.
+    /// `has_roots` stays as it is until the new roots arrive, so a tree that has items does not flash its welcome
+    /// content while it refreshes.
+    fn invalidate_tree_children(&mut self, id: &str, parents: Vec<Option<String>>) {
+        let Some(tree) = self.tree_views.trees.get_mut(id) else { return };
+        for parent in parents {
+            tree.fetch_failed.remove(&parent);
+            match parent {
+                None => tree.roots = None,
+                Some(parent) => drop(tree.children.remove(&parent)),
+            }
+        }
+    }
+
     /// Fetches the roots of each shown tree with a provider and the children of its expanded items.
     fn fetch_missing_children(&mut self, cx: &mut Context<Self>) {
         let visible: Vec<String> = self.tree_views.visible.iter().cloned().collect();
         for id in visible {
             let Some(tree) = self.tree_views.trees.get(&id).filter(|tree| tree.has_provider) else { continue };
             if tree.roots.is_none() {
-                drop(self.fetch_roots(&id, cx));
+                if !tree.fetch_failed.contains(&None) {
+                    drop(self.fetch_roots(&id, cx));
+                }
                 continue;
             }
-            let missing: Vec<String> = tree.missing_children().into_iter().filter(|handle| !tree.fetching.contains(&Some(handle.clone()))).collect();
+            let missing: Vec<String> = tree.missing_children().into_iter().map(Some).filter(|handle| !tree.fetching.contains(handle) && !tree.fetch_failed.contains(handle)).flatten().collect();
             if !missing.is_empty() {
                 self.fetch_tree_children(id, Some(missing), cx).detach();
             }
@@ -518,7 +547,15 @@ impl Workbench {
             }
             if visible {
                 self.tree_views.visible.insert(id.to_owned());
+                // treeView.ts `onDidChangeBodyVisibility`: a tree that shows refreshes, so a failed fetch is asked again.
+                if let Some(tree) = self.tree_views.trees.get_mut(id) {
+                    tree.fetch_failed.clear();
+                }
                 drop(self.host.activate_by_event(&format!("onView:{id}")));
+                // treeView.ts: the shown tree runs the refreshes `elementsToRefresh` held while it was hidden, which
+                // `fetch_missing_children` below fetches.
+                let waiting = self.tree_views.trees.get_mut(id).map(|tree| std::mem::take(&mut tree.to_refresh)).unwrap_or_default();
+                self.invalidate_tree_children(id, waiting);
             } else {
                 self.tree_views.visible.remove(id);
             }

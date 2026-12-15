@@ -287,6 +287,39 @@ fn an_empty_tree_without_a_message_shows_its_welcome_content(cx: &mut TestAppCon
     assert!(cx.debug_bounds("codicon-github").is_none(), "a refresh keeps the tree until the new roots arrive");
 }
 
+/// treeView.ts `TreeDataSource.getChildren`: a failed `$getChildren` leaves the roots unresolved instead of empty,
+/// so the view asks for them again when it shows, rather than staying empty for the rest of the window's life; a
+/// redraw on its own asks nothing.
+#[gpui::test]
+fn a_failed_root_fetch_is_asked_again_when_the_view_shows(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = workbench_with("failed-roots", cx);
+    workbench.update(cx, |workbench, cx| workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, VIEW, cx));
+    request(&workbench, cx, "$registerTreeViewDataProvider", json!([VIEW, {}]));
+    // Three draws with every `$getChildren` rejected, as a provider whose account is signed out answers.
+    let mut asked: Vec<&'static str> = Vec::new();
+    for _ in 0..3 {
+        draw(cx);
+        for message in receiver.try_iter() {
+            if let Some(reply) = message.reply {
+                let _ = reply.send(if message.method == "$getChildren" { Err(json!({ "message": "No account" })) } else { Ok(Value::Null) });
+            }
+            asked.push(message.method);
+        }
+        draw(cx);
+    }
+    assert_eq!(asked.iter().filter(|method| **method == "$getChildren").count(), 1, "the failed fetch is not asked again on every frame: {asked:?}");
+    let notified = workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.message.raw.clone()).collect::<Vec<_>>());
+    assert_eq!(notified, vec!["No account".to_string()]);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.tree_views.trees[VIEW].roots.is_none()), "the failed fetch leaves the roots unresolved");
+
+    workbench.update(cx, |workbench, cx| workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, true, cx));
+    draw(cx);
+    workbench.update(cx, |workbench, cx| workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx));
+    let messages = sent(&receiver, cx, &[(Value::Null, json!([[0, item("a", None, 0)]]))]);
+    assert!(messages.contains(&format!("$getChildren([\"{VIEW}\",null])")), "the view that shows again fetches its roots: {messages:?}");
+    assert_eq!(rows(&workbench, cx), vec![("a".into(), 0)]);
+}
+
 /// viewsExtensionPoint.ts `isValidViewsContainer`, `addViews` and `isValidViewDescriptors` collector messages.
 #[test]
 fn invalid_views_and_view_containers_are_extension_messages() {
@@ -333,4 +366,39 @@ fn invalid_views_and_view_containers_are_extension_messages() {
         (Error, "Cannot register multiple views with same id `test.one`"),
         (Error, "property `when` can be omitted or must be of type `string`"),
     ]));
+}
+
+/// treeView.ts `refresh` and `elementsToRefresh`: a refresh that arrives while the view's tree is hidden is fetched
+/// when the tree shows again. Without it a tree whose roots came back empty stays empty, and the view keeps the
+/// welcome content `TreeViewPane.shouldShowWelcome` draws over it (rscode#533).
+#[gpui::test]
+fn a_refresh_that_arrives_while_the_tree_is_hidden_is_fetched_when_it_shows(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = workbench_with("refresh-hidden", cx);
+    request(&workbench, cx, "$registerTreeViewDataProvider", json!([VIEW, {}]));
+    sent(&receiver, cx, &[]);
+
+    // The first root fetch of the shown view answers with no items: `has_roots` is false, so the view draws its
+    // welcome content instead of the tree.
+    workbench.update(cx, |workbench, cx| workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, VIEW, cx));
+    let messages = sent(&receiver, cx, &[(Value::Null, json!([[0]]))]);
+    assert!(messages.contains(&format!("$getChildren([\"{VIEW}\",null])")), "{messages:?}");
+    assert!(workbench.read_with(cx, |workbench, _| !workbench.tree_views.trees[VIEW].has_roots), "the tree is empty");
+    assert!(rows(&workbench, cx).is_empty());
+
+    // The side bar hides, so the tree hides with it, and the extension's data changes while it is hidden.
+    let toggle = |cx: &mut VisualTestContext| {
+        drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.toggleSidebarVisibility", Vec::new(), window, cx)));
+        draw(cx);
+    };
+    toggle(cx);
+    let messages = sent(&receiver, cx, &[]);
+    assert!(messages.contains(&format!("$setVisible([\"{VIEW}\",false])")), "{messages:?}");
+    request(&workbench, cx, "$refresh", json!([VIEW]));
+    assert_eq!(sent(&receiver, cx, &[]), Vec::<String>::new(), "a hidden tree fetches nothing yet");
+
+    toggle(cx);
+    let messages = sent(&receiver, cx, &[(Value::Null, json!([[0, item("a", None, 0)]]))]);
+    assert!(messages.contains(&format!("$getChildren([\"{VIEW}\",null])")), "the waiting refresh is fetched when the tree shows: {messages:?}");
+    assert_eq!(rows(&workbench, cx), vec![("a".into(), 0)]);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.tree_views.trees[VIEW].has_roots), "the tree has items, so the welcome content gives way");
 }

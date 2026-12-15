@@ -1,7 +1,7 @@
 //! markdownRenderer.ts and editorMarkdownCodeBlockRenderer.ts from the parsed blocks: paragraphs, headings and
 //! lists in the UI font, code blocks tokenized in the editor font, links that open or run their command.
 
-use gpui::{AnyElement, BorderStyle, Context, Div, FontStyle, FontWeight, InteractiveElement, InteractiveText, IntoElement, MouseButton, ParentElement, Rgba, StrikethroughStyle, Styled, StyledText, TextRun, Window, canvas, div, px};
+use gpui::{prelude::FluentBuilder as _, AnyElement, BorderStyle, Context, Div, FontStyle, FontWeight, InteractiveElement, InteractiveText, IntoElement, MouseButton, ParentElement, Rgba, StrikethroughStyle, Styled, StyledText, TextRun, Window, canvas, div, px};
 use serde_json::Value;
 
 use super::Workbench;
@@ -45,6 +45,33 @@ impl Workbench {
             column = column.child(self.markdown_block(&format!("{id}-{index}"), block, style, model_language, cx));
         }
         column
+    }
+
+    /// `markdown_blocks` where paragraphs and rules have their own `margin`, as scm.css gives a history item's hover:
+    /// two blocks are the larger of their margins apart, and a paragraph at either end keeps one.
+    pub(super) fn markdown_blocks_with_margin(&self, id: &str, blocks: &[Block], style: MarkdownStyle, margin: f32, cx: &mut Context<Self>) -> Div {
+        let margin_of = |block: &Block| match block {
+            Block::Paragraph(_) | Block::Rule => margin,
+            _ => 8.,
+        };
+        let mut column = div().flex().flex_col();
+        let mut above: Option<f32> = None;
+        for (index, block) in blocks.iter().enumerate() {
+            let gap = match above {
+                Some(above) => above.max(margin_of(block)),
+                None if matches!(block, Block::Paragraph(_)) => margin,
+                None => 0.,
+            };
+            let mut element = self.markdown_block(&format!("{id}-{index}"), block, style, "", cx).mt(px(gap));
+            // scm.css `hr { margin-bottom: 4px }` replaces hoverWidget.css's -4px: the next block's gap carries the 4px.
+            if matches!(block, Block::Rule) {
+                element = element.mb(px(0.));
+            }
+            column = column.child(element);
+            above = Some(margin_of(block));
+        }
+        // scm.css: `.rendered-markdown:last-child p { margin-bottom: 2px }`.
+        column.when(matches!(blocks.last(), Some(Block::Paragraph(_))), |column| column.pb(px(2.)))
     }
 
     fn markdown_block(&self, id: &str, block: &Block, style: MarkdownStyle, model_language: &str, cx: &mut Context<Self>) -> Div {

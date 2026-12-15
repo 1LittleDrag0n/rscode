@@ -57,8 +57,12 @@ impl ProgressTask {
 impl Workbench {
     /// `$startProgress(handle, options, extensionId)`.
     pub(crate) fn start_progress(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let handle = args[0].as_u64().unwrap_or_default();
-        let options = &args[1];
+        // An extension can send fewer arguments than the method takes, so a missing one reads as null rather than
+        // indexing out of bounds and aborting the window (#629).
+        const NULL: Value = Value::Null;
+        let at = |index: usize| args.get(index).unwrap_or(&NULL);
+        let handle = at(0).as_u64().unwrap_or_default();
+        let options = at(1);
         self.hold_active_during_progress(handle, cx);
         let (priority, delayed) = match options["location"].as_u64() {
             Some(LOCATION_NOTIFICATION) => (Priority::Default, false),
@@ -97,22 +101,24 @@ impl Workbench {
 
     /// `$progressReport(handle, { message, increment })`.
     pub(crate) fn report_progress(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let handle = args[0].as_u64().unwrap_or_default();
-        self.report_activity_progress(handle, &args[1], cx);
+        const NULL: Value = Value::Null;
+        let at = |index: usize| args.get(index).unwrap_or(&NULL);
+        let handle = at(0).as_u64().unwrap_or_default();
+        self.report_activity_progress(handle, at(1), cx);
         let Some(task) = self.notifications.progress.get_mut(&handle) else { return Outcome::done() };
-        let message = args[1]["message"].as_str().filter(|message| !message.is_empty()).map(str::to_owned);
+        let message = at(1)["message"].as_str().filter(|message| !message.is_empty()).map(str::to_owned);
         if message.is_some() {
             task.window_message = message.clone();
         }
         task.step_message = message;
-        self.update_progress_notification(handle, args[1]["increment"].as_f64(), window, cx);
+        self.update_progress_notification(handle, at(1)["increment"].as_f64(), window, cx);
         Outcome::done()
     }
 
     /// `$progressEnd(handle)`: the notification closes, after `MIN_NOTIFICATION_TIME` from the start when it showed
     /// without a delay; a shown window progress entry stays `WINDOW_DELAY` at least.
     pub(crate) fn end_progress(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let handle = args[0].as_u64().unwrap_or_default();
+        let handle = args.first().and_then(Value::as_u64).unwrap_or_default();
         self.release_progress_activity(handle, cx);
         self.end_activity_progress(handle, window, cx);
         let Some(task) = self.notifications.progress.get_mut(&handle) else { return Outcome::done() };

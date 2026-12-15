@@ -1463,7 +1463,10 @@ impl Workbench {
     }
 
     /// The media webview's `onMessage` (the theme picker's `setTheme:` and `command:`) and `onDidClickLink`.
-    fn handle_welcome_webview_event(&mut self, event: WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn handle_welcome_webview_event(&mut self, event: WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.channel == "did-keydown" {
+            return super::webview_panels::page_keydown(&event.data, false, window, cx);
+        }
         let Some(media) = &mut self.welcome.media else { return };
         match event.channel.as_str() {
             "webview-ready" => media.webview.did_become_ready(),
@@ -1496,6 +1499,14 @@ impl Workbench {
             _ => {}
         }
     }
+}
+
+/// Whether `document` is the Welcome page: gettingStartedInput.ts `GettingStartedInput` is a plain `EditorInput`
+/// whose `RESOURCE` resolves no text model, and `GettingStartedPage` is an `EditorPane`, not a code editor, so the
+/// page is neither a document nor a text editor of the extension host. The port gives it a `TextDocument` because
+/// every editor of a group has one.
+pub(crate) fn is_getting_started_page(document: &TextDocument) -> bool {
+    document.is(WALKTHROUGH_SCHEME, Path::new(GETTING_STARTED_PATH))
 }
 
 fn now_millis() -> f64 {

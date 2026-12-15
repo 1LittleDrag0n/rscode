@@ -152,6 +152,11 @@ impl Workbench {
     pub(super) fn show_editor_context_menu(&mut self, line: usize, visible: f32, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.editor_focus, cx);
         let editor = self.editors.active_mut().expect("text is clickable only with an editor open");
+        // mouseTarget.ts resolves a target against the live view model, and `_onContextMenu` shows no menu for a
+        // target without a position: a row drawn before an edit that shortened the model has no model line left.
+        if line >= editor.document().lines.len() {
+            return;
+        }
         let position = Position::new(line, column_at_visible(&editor.document().lines[line], visible, editor.document().indentation.tab_size));
         if !editor.selections.iter().any(|selection| selection.start() <= position && position <= selection.end()) {
             editor.move_to(position, false);
@@ -190,6 +195,10 @@ impl Workbench {
     /// `{ lineNumber, uri }` argument. On the line numbers, a line no selection touches is selected first.
     pub(super) fn show_line_number_context_menu(&mut self, line: usize, pointer: Point<Pixels>, on_line_numbers: bool, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.editors.active_mut().expect("the gutter is clickable only with an editor open");
+        // As in the text area, a gutter row outlives the edit that took its line away for one frame.
+        if line >= editor.document().lines.len() {
+            return;
+        }
         let line_end = Position::new(line, editor.document().lines[line].chars().count());
         let touched = editor.selections.iter().any(|selection| !selection.is_empty() && selection.start() <= line_end && Position::new(line, 0) <= selection.end());
         if on_line_numbers && !touched {

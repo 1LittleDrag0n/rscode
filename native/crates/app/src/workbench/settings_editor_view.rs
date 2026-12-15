@@ -1343,7 +1343,7 @@ impl Workbench {
         contents = if is_bool {
             contents.child(self.bool_control(index, inspection.value == json!(true), description, cx))
         } else {
-            let control = self.setting_control(index, kind, window, cx);
+            let control = self.setting_control(row, index, kind, window, cx);
             contents.child(div().mt(px(-1.)).child(description)).child(div().mt(px(9.)).flex().when(is_list, |control_box| control_box.w_full()).child(control))
         };
         contents = contents.when_some(deprecation, |contents, message| {
@@ -1552,10 +1552,10 @@ impl Workbench {
     }
 
     /// The control of a non-boolean setting: a select, a text input, a list of values, or Edit in settings.json.
-    fn setting_control(&mut self, index: usize, kind: ValueType, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn setting_control(&mut self, row: usize, index: usize, kind: ValueType, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match kind {
             ValueType::Enum => self.enum_control(index, cx),
-            kind if is_text_control(kind) => self.text_control(index, kind, window, cx),
+            kind if is_text_control(kind) => self.text_control(row, index, kind, window, cx),
             kind if is_list_control(kind) => self.list_widget(index, kind, window, cx),
             _ => self.edit_in_settings_json(index, cx),
         }
@@ -1692,7 +1692,7 @@ impl Workbench {
     }
 
     /// `SettingTextRenderer` (420px) and `SettingNumberRenderer` (200px min), with the validation message.
-    fn text_control(&self, index: usize, kind: ValueType, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn text_control(&self, row: usize, index: usize, kind: ValueType, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let editor = &self.settings_editor;
         let number = !matches!(kind, ValueType::String | ValueType::MultilineString);
         let (background, foreground, border) = match number {
@@ -1733,9 +1733,16 @@ impl Workbench {
             .when(disabled, |input| input.cursor_default())
             .when(!disabled, |input| {
                 input.cursor_text().on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
+                    cx.stop_propagation();
                     if workbench.settings_editor.value.as_ref().is_some_and(|(editing, _)| *editing == index) {
                         return;
                     }
+                    workbench.settings_write_now(cx);
+                    let editor = &mut workbench.settings_editor;
+                    editor.dropdown = None;
+                    editor.list.reset();
+                    editor.suggest = None;
+                    editor.focused = Some(row);
                     workbench.focus_setting_control(window, cx);
                 }))
             })

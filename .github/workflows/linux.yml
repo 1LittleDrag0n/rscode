@@ -37,12 +37,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: System packages
         # port/tools/linux/Dockerfile's list, with libkrb5-dev and libxkbfile-dev for VS Code's native modules;
-        # squashfs-tools for the AppImage.
+        # squashfs-tools for the AppImage, dpkg-dev for the .deb's dependencies (dpkg-shlibdeps), rpm for the .rpm.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config clang \
             libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev \
-            libssl-dev libzstd-dev libdbus-1-dev libwebkit2gtk-4.1-dev libsecret-1-dev libkrb5-dev libxkbfile-dev file squashfs-tools
+            libssl-dev libzstd-dev libdbus-1-dev libwebkit2gtk-4.1-dev libsecret-1-dev libkrb5-dev libxkbfile-dev file squashfs-tools dpkg-dev rpm
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -93,5 +93,7 @@ jobs:
           path: |
             native/target/RSCode-*-linux-${{ matrix.arch }}.tar.gz
             native/target/RSCode-*-linux-${{ matrix.arch }}.AppImage
+            native/target/RSCode-*-linux-${{ matrix.arch }}.deb
+            native/target/RSCode-*-linux-${{ matrix.arch }}.rpm
             native/target/linux-${{ matrix.arch }}*.json
           if-no-files-found: error

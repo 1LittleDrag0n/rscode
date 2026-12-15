@@ -15,10 +15,14 @@ const MANAGE_EXTENSION_COMMAND_ID: &str = "_extensions.manage";
 impl Workbench {
     /// `$showMessage(severity, message, options, commands)`: answers the handle of the picked command, or null.
     pub(crate) fn show_extension_message(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let severity = Severity::from_number(&args[0]);
-        let message = args[1].as_str().unwrap_or_default();
-        let options = &args[2];
-        let commands = args[3].as_array().cloned().unwrap_or_default();
+        // An extension can send fewer arguments than the method takes, so a missing one reads as null rather than
+        // indexing out of bounds and aborting the window (#629).
+        const NULL: Value = Value::Null;
+        let at = |index: usize| args.get(index).unwrap_or(&NULL);
+        let severity = Severity::from_number(at(0));
+        let message = at(1).as_str().unwrap_or_default();
+        let options = at(2);
+        let commands = at(3).as_array().cloned().unwrap_or_default();
         if options["modal"] == true {
             return show_modal_message(severity, message, options["detail"].as_str(), &commands, window, cx);
         }

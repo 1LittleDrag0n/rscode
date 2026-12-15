@@ -362,12 +362,23 @@ impl ExtensionsViewlet {
     }
 }
 
-/// The ids main.rs leaves out of the host at startup: what the user disabled, globally or in this workspace, and
-/// what a running extension bisect disables, and in a virtual workspace (`virtual_workspace`, the
-/// `extensions.supportVirtualWorkspaces` value) what does not support it.
-pub fn disabled_at_startup(extensions: &[ScannedExtension], profile: &mut storage::Storage, workspace: Option<&mut storage::Storage>, development: &[String], bisect: Option<&BisectState>, virtual_workspace: Option<&Value>) -> Vec<String> {
+/// The ids main.rs leaves out of the host at startup: what the user disabled, globally or in this workspace, what the
+/// window's command line disabled (`disable_all_in_env` for `--disable-extensions`, which spares the built-in
+/// extensions, and `disabled_in_env` for each `--disable-extension <id>`, which does not), what a running extension
+/// bisect disables, and in a virtual workspace (`virtual_workspace`, the `extensions.supportVirtualWorkspaces` value)
+/// what does not support it.
+pub fn disabled_at_startup(
+    extensions: &[ScannedExtension],
+    profile: &mut storage::Storage,
+    workspace: Option<&mut storage::Storage>,
+    disabled_in_env: &[String],
+    disable_all_in_env: bool,
+    development: &[String],
+    bisect: Option<&BisectState>,
+    virtual_workspace: Option<&Value>,
+) -> Vec<String> {
     let enablement = Enablement { profile, workspace, virtual_workspace: virtual_workspace.is_some() };
-    let inputs = enablement_inputs(extensions, &[], false, development, bisect, virtual_workspace);
+    let inputs = enablement_inputs(extensions, disabled_in_env, disable_all_in_env, development, bisect, virtual_workspace);
     (0..inputs.len()).filter(|&index| !enablement.state(&inputs, index).is_enabled()).map(|index| extensions[index].id.clone()).collect()
 }
 

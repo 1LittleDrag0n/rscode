@@ -39,7 +39,7 @@ The rule of [performance.md](performance.md) ("No I/O on the main thread in a ho
 
 ## The watcher
 
-`files/src/watcher.rs::Watcher` stands in for upstream's parcel watcher. One `Watcher` owns one `notify` watcher and one thread named `file-watcher`. Watches are added by id (`files/src/watcher.rs::Watcher::watch`), and one callback gets every batch.
+`files/src/watcher.rs::Watcher` stands in for upstream's parcel watcher. One `Watcher` owns one `notify` watcher and one thread named `file-watcher`. Watches are added by id (`files/src/watcher.rs::Watcher::watch`), and one callback gets every batch. A recursive watch does not descend into symbolic links, as parcel's inotify backend lstats (`InotifyBackend.cc`); `files/src/watcher.rs::notify_backend` turns notify's follow-symlinks default off. The path the watch was asked for is still followed when that path is itself a link.
 
 An event goes through four steps, all off the main thread:
 

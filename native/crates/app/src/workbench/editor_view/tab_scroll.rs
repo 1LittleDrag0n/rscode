@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui::{Context, Div, MouseButton, MouseDownEvent, ScrollDelta, ScrollHandle, ScrollEvent, Window, canvas, div, point, prelude::*, px};
+use gpui::{Context, Div, ExternalPaths, MouseButton, MouseDownEvent, ScrollDelta, ScrollHandle, ScrollEvent, Window, canvas, div, point, prelude::*, px};
 
 use super::super::Workbench;
 use super::super::add_tab::AddTabPlace;
@@ -112,6 +112,7 @@ impl Workbench {
         let (measured, laid_out) = (scroll.clone(), scroll.clone());
         let place = if upper { AddTabPlace::UpperBar } else { AddTabPlace::AfterLastTab { gap: 0. } };
         let add_tab = self.add_tab_button(group, place, window, cx);
+        let end = tabs.end;
         div()
             .relative()
             .flex_1()
@@ -120,6 +121,8 @@ impl Workbench {
             .flex()
             .child(canvas(move |bounds, _, _| measured.area_width.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().size_full())
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_tabs_bar_context_menu(group, event.position, window, cx)))
+            // multiEditorTabsControl.ts: files dropped on the bar's empty space go after its last tab.
+            .on_drop(cx.listener(move |workbench, paths: &ExternalPaths, window, cx| workbench.drop_external_paths_on_tabs(paths.paths().to_vec(), group, end, window, cx)))
             .child(div().flex_none().h_full().flex().children((tabs.start..fixed).map(|index| self.measured_tab(index, index == active, row(index), None, window, cx))))
             // The tabs' overflow also clips vertically in GPUI, so the scrolled box reaches into the part's top
             // border row, where the active tab's fill starts.
@@ -200,7 +203,7 @@ impl Workbench {
         // The DOM's wheel deltas: positive to the end, about 40px a line.
         let delta = match event.delta {
             ScrollDelta::Pixels(delta) => -f32::from(delta.x + delta.y),
-            ScrollDelta::Lines(delta) => -(delta.x + delta.y) * 40.,
+            ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => -(delta.x + delta.y) * 40.,
         };
         let now = Instant::now();
         let recent = self.editor_groups.last_tab_wheel.get().is_some_and(|last| (now - last).as_secs_f32() * 1000. < MOUSE_WHEEL_EVENT_THRESHOLD - 2. * delta.abs());

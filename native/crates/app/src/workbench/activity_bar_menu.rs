@@ -441,7 +441,7 @@ impl Workbench {
 
     /// An item of the activity bar, or of the compact one in the side bar, with its context menu and its drag as a
     /// `composite`, which the panel and the secondary side bar take.
-    pub(super) fn activity_composite_item(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, title: &'static str, icon: SharedString, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn activity_composite_item(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, title: &'static str, icon: super::view_containers::IconSvg, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = self.color(if active { "modernActivityBarItem.activeForeground" } else { "activityBar.inactiveForeground" });
         let dragged = DraggedComposite { id: composite_container(id), label: title.into(), icon: Some(icon), foreground, background: self.color("modernActivityBar.background") };
         let item = item.when(bar == "activity", |item| item.child(self.activity_item_focus_indicator(id, active, cx)));

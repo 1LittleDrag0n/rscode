@@ -8,7 +8,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use config::json::{self, ParseOptions, Segment};
 use config::json_edit::{FormattingOptions, apply_edits, set_property};
@@ -79,6 +79,90 @@ pub fn localize_key<'a>(key: Option<&str>, english: &'a str) -> Cow<'a, str> {
         (Some(key), Some(contents)) => keyed(contents, key, english),
         (Some(_), None) => Cow::Borrowed(english),
     }
+}
+
+/// `localize(key, message, ...args)` for a title the reference dumped already formatted ("Show References" of
+/// "Show {0}"): the pack's text with the arguments the English title has at the message's `{n}`. A title that does
+/// not fit its message stays English, so no `{n}` reaches the UI.
+pub fn localize_formatted<'a>(key: Option<&str>, english: &'a str) -> Cow<'a, str> {
+    let translated = localize_key(key, english);
+    if !has_argument(&translated) {
+        return translated;
+    }
+    let filled = key.and_then(|key| TEMPLATES.get(key)).and_then(|template| arguments(template, english)).map(|arguments| format(&translated, &arguments));
+    match filled {
+        Some(filled) if !has_argument(&filled) => Cow::Owned(filled),
+        _ => Cow::Borrowed(english),
+    }
+}
+
+/// The English messages of the index that take an argument, by `module#key`.
+static TEMPLATES: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+    let mut templates = HashMap::new();
+    for line in INDEX.lines() {
+        let mut fields = line.splitn(3, '\t');
+        let (Some(module), Some(key), Some(message)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        if has_argument(message) {
+            templates.entry(format!("{module}#{key}")).or_insert_with(|| unescape(message));
+        }
+    }
+    templates
+});
+
+/// The `{n}` of `text` as (start, end, n).
+fn placeholders(text: &str) -> Vec<(usize, usize, usize)> {
+    let mut found = Vec::new();
+    let mut rest = 0;
+    while let Some(open) = text[rest..].find('{').map(|at| rest + at) {
+        let digits = text[open + 1..].bytes().take_while(u8::is_ascii_digit).count();
+        let close = open + 1 + digits;
+        match text[open + 1..close].parse() {
+            Ok(index) if text[close..].starts_with('}') => {
+                found.push((open, close + 1, index));
+                rest = close + 1;
+            }
+            _ => rest = open + 1,
+        }
+    }
+    found
+}
+
+fn has_argument(text: &str) -> bool {
+    !placeholders(text).is_empty()
+}
+
+/// The arguments `formatted` has at `template`'s `{n}`: each is the shortest text up to the literal after it, the
+/// last one the rest. None when the literals do not line up or an `{n}` repeats with another text.
+fn arguments(template: &str, formatted: &str) -> Option<Vec<String>> {
+    let holes = placeholders(template);
+    let mut arguments: Vec<Option<String>> = Vec::new();
+    let mut rest = formatted.strip_prefix(&template[..holes.first()?.0])?;
+    for (position, &(_, end, index)) in holes.iter().enumerate() {
+        let literal = &template[end..holes.get(position + 1).map_or(template.len(), |next| next.0)];
+        let length = if position + 1 == holes.len() { rest.strip_suffix(literal)?.len() } else { rest.find(literal).filter(|_| !literal.is_empty())? };
+        let argument = &rest[..length];
+        if arguments.len() <= index {
+            arguments.resize(index + 1, None);
+        }
+        if arguments[index].as_deref().is_some_and(|earlier| earlier != argument) {
+            return None;
+        }
+        arguments[index] = Some(argument.to_owned());
+        rest = &rest[length + literal.len()..];
+    }
+    arguments.into_iter().collect()
+}
+
+/// strings.ts `format`: each `{n}` of `message` replaced by argument n; one without an argument stays.
+fn format(message: &str, arguments: &[String]) -> String {
+    let mut text = String::with_capacity(message.len());
+    let mut copied = 0;
+    for (start, end, index) in placeholders(message) {
+        text.push_str(&message[copied..start]);
+        text.push_str(arguments.get(index).map_or(&message[start..end], String::as_str));
+        copied = end;
+    }
+    text + &message[copied..]
 }
 
 /// `localize` of a menu bar item or a view title: the reference's key for `english` in `scope` (a menu bar menu, view

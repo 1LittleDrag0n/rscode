@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyView, App, Bounds, BoxShadow, Context, DispatchPhase, ElementId, EntityId, FocusHandle, HitboxBehavior, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Size, Task,
-    Rgba, SharedString, TextRun, Window, canvas, div, point, prelude::*, px, rgba,
+    Rgba, ScrollHandle, SharedString, TextRun, Window, canvas, div, point, prelude::*, px, rgba,
 };
 use serde_json::Value;
 
 use super::Workbench;
 use super::context_menu::{LayoutAnchorPosition, layout2d};
+use super::list_scroll::SCROLLBAR_SIZE;
 use super::markdown_view::MarkdownStyle;
 use crate::markdown::{Block, MarkdownString, Span, parse};
 use crate::notifications::{Node, parse_linked_text};
@@ -40,6 +41,8 @@ const MOUSE_OUT_DELAY: Duration = Duration::from_millis(200);
 /// `.with-pointer` has 3px corners; roundedCorners.css gives other hovers cornerRadius.large.
 const POINTER_RADIUS: f32 = 3.;
 const RADIUS: f32 = 8.;
+/// The `ScrollableElement` of a hover cut to its maximum height.
+pub(super) const HOVER_CONTENTS: &str = "workbench-hover-contents";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HoverPosition {
@@ -83,6 +86,8 @@ pub struct HoverOptions {
     /// `setupDelayedHover`'s `groupId`: moving to a target of the showing hover's group shows at once.
     group: Option<&'static str>,
     max_height_ratio: f32,
+    /// scm.css `.history-item-hover`'s margin of a markdown paragraph, in place of hoverWidget.css's blocks 8px apart.
+    paragraph_margin: Option<f32>,
     /// `persistence.sticky`: the hover stays until a click outside it or a key.
     sticky: bool,
     /// `AnchorAlignment.RIGHT`: above or below, the hover's right edge meets the target's.
@@ -96,13 +101,14 @@ pub struct HoverOptions {
 impl HoverOptions {
     /// getDefaultHoverDelegate('mouse'): tabs and Explorer rows.
     pub fn mouse() -> Self {
-        HoverOptions { position: HoverPosition::Below, follows_mouse: true, instant: false, group: None, max_height_ratio: 0.5, sticky: false, anchor_right: false, hide_on_key_down: true, extra_padding_x: 0. }
+        HoverOptions { position: HoverPosition::Below, follows_mouse: true, instant: false, group: None, max_height_ratio: 0.5, paragraph_margin: None, sticky: false, anchor_right: false, hide_on_key_down: true, extra_padding_x: 0. }
     }
 
     /// scmHistoryViewPane.ts `_getHoverOptions` in the side bar: a delayed hover right of the row, the graph's rows one
     /// group so that moving to the next row shows its hover at once.
     pub fn history_item() -> Self {
-        HoverOptions { position: HoverPosition::Right, group: Some("scm-history-item"), follows_mouse: false, ..Self::mouse() }
+        // scm.css `.history-item-hover`: its paragraphs are 4px apart.
+        HoverOptions { position: HoverPosition::Right, group: Some("scm-history-item"), follows_mouse: false, paragraph_margin: Some(4.), ..Self::mouse() }
     }
 
     /// quickInput.ts `QuickInputHoverDelegate`: WorkbenchHoverDelegate('mouse') whose hover a key down leaves shown.
@@ -118,7 +124,7 @@ impl HoverOptions {
 
     /// createInstantHoverDelegate: the title bar's actions and command center.
     pub fn instant() -> Self {
-        HoverOptions { position: HoverPosition::Above, follows_mouse: false, instant: true, group: None, max_height_ratio: 0.5, sticky: false, anchor_right: false, hide_on_key_down: true, extra_padding_x: 0. }
+        HoverOptions { position: HoverPosition::Above, follows_mouse: false, instant: true, group: None, max_height_ratio: 0.5, paragraph_margin: None, sticky: false, anchor_right: false, hide_on_key_down: true, extra_padding_x: 0. }
     }
 
     /// statusbarPart.ts's WorkbenchHoverDelegate, with `maxHeightRatio: 0.9`.
@@ -154,7 +160,7 @@ impl HoverOptions {
 
     /// compositeBarActions.ts: `HoverStyle.Pointer` on the side away from the side bar.
     pub fn composite_bar(position: HoverPosition) -> Self {
-        HoverOptions { position, follows_mouse: false, instant: false, group: Some("composite-bar-actions"), max_height_ratio: 0.5, sticky: false, anchor_right: false, hide_on_key_down: true, extra_padding_x: 0. }
+        HoverOptions { position, follows_mouse: false, instant: false, group: Some("composite-bar-actions"), max_height_ratio: 0.5, paragraph_margin: None, sticky: false, anchor_right: false, hide_on_key_down: true, extra_padding_x: 0. }
     }
 
     pub fn sticky(self) -> Self {
@@ -189,6 +195,8 @@ struct ShownHover {
     focused_link: Option<usize>,
     /// The markdown contents' size, measured by the first frame, which draws the hover hidden.
     measured: Rc<Cell<Option<Size<f32>>>>,
+    /// The contents' scroll position while the hover is cut to its maximum height.
+    scroll: ScrollHandle,
 }
 
 #[derive(Default)]
@@ -432,7 +440,7 @@ impl Workbench {
         if let HoverContent::TreeItem { view, handle } = &target.content {
             self.resolve_tree_item_hover(view, handle.clone(), target.id.clone(), window, cx);
         }
-        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, measured: Rc::default() });
+        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, measured: Rc::default(), scroll: ScrollHandle::new() });
         cx.notify();
     }
 
@@ -653,11 +661,19 @@ impl Workbench {
         }
         let measuring = is_markdown && hover.measured.get().is_none();
         if let Some(measured) = hover.measured.get() {
-            (content_width, content_height) = (measured.width, measured.height);
+            // shortcut: a spare pixel for a commit hover's last word seen wrapping at its measured width, not reproduced in a
+            // test at scale 2 (the box snaps to device pixels); drop it once a test catches the wrap.
+            (content_width, content_height) = ((measured.width + 1.).min(measured.width.max(TEXT_MAX_WIDTH)), measured.height);
         }
         let padding_x = PADDING_X + hover.target.options.extra_padding_x;
-        let size = Size { width: (content_width + 2. * padding_x).min(MAX_WIDTH - HOVER_BORDER_WIDTH) + HOVER_BORDER_WIDTH, height: content_height + 2. * PADDING_Y + HOVER_BORDER_WIDTH };
         let viewport = window.viewport_size();
+        // adjustHoverMaxHeight: a markdown hover is at most `maxHeightRatio` of the window, its contents scrolling in that
+        // height with the scrollbar's width of padding on their right.
+        let max_height = f32::from(viewport.height) * hover.target.options.max_height_ratio;
+        let height = content_height + 2. * PADDING_Y + HOVER_BORDER_WIDTH;
+        let scrolls = is_markdown && !measuring && height > max_height;
+        let scrollbar = if scrolls { SCROLLBAR_SIZE } else { 0. };
+        let size = Size { width: (content_width + 2. * padding_x + scrollbar).min(MAX_WIDTH - HOVER_BORDER_WIDTH) + HOVER_BORDER_WIDTH, height: if scrolls { max_height } else { height } };
         // A tooltip shown by itself has no hovered target: it points at where the entry was laid out.
         let target = if update { self.update_entry_bounds()? } else { hover.target.bounds };
         let target = Bounds { origin: point(f32::from(target.origin.x), f32::from(target.origin.y)), size: Size { width: f32::from(target.size.width), height: f32::from(target.size.height) } };
@@ -680,6 +696,8 @@ impl Workbench {
             .when(measuring, |panel| panel.invisible())
             .when(!measuring, |panel| panel.w(px(size.width)))
             .when(!update && !measuring, |panel| panel.h(px(size.height)))
+            // The wheel over a scrolling hover moves its contents, not what is under it.
+            .when(scrolls, |panel| panel.occlude())
             .px(px(padding_x))
             .py(px(PADDING_Y))
             .border_1()
@@ -701,7 +719,19 @@ impl Workbench {
                 }])
             })
             .when_some(language_status.map(|(_, rows)| rows), |panel, rows| panel.child(rows))
-            .when_some(markdown, |panel, markdown| panel.child(self.hover_markdown(markdown, hover, cx)))
+            .when_some(markdown, |panel, markdown| {
+                let contents = self.hover_markdown(markdown, hover, cx);
+                match scrolls {
+                    false => panel.child(contents),
+                    // `.monaco-hover-content` in its DomScrollableElement: over the panel's padding, which scrolls with it.
+                    true => panel.child(
+                        self.scrollable(HOVER_CONTENTS, Some(&hover.scroll), div().id(HOVER_CONTENTS).pl(px(padding_x)).pr(px(padding_x + scrollbar)).py(px(PADDING_Y)).child(contents), cx)
+                            .mx(px(-padding_x))
+                            .my(px(-PADDING_Y))
+                            .h(px(size.height - HOVER_BORDER_WIDTH)),
+                    ),
+                }
+            })
             .when(wraps, |panel| panel.child(div().debug_selector(|| "workbench-hover-text".into()).when(overflows, |text| text.whitespace_normal()).child(hover.text.clone())))
             .when(policy, |panel| panel.child(self.policy_status_bar(cx)))
             .when(preview, |panel| panel.child(
@@ -767,7 +797,11 @@ impl Workbench {
         )
         .absolute()
         .inset_0();
-        div().relative().max_w(px(TEXT_MAX_WIDTH)).whitespace_normal().child(self.markdown_blocks("workbench-hover", &blocks, style, "", cx)).child(measure)
+        let column = match hover.target.options.paragraph_margin {
+            None => self.markdown_blocks("workbench-hover", &blocks, style, "", cx),
+            Some(margin) => self.markdown_blocks_with_margin("workbench-hover", &blocks, style, margin, cx),
+        };
+        div().relative().max_w(px(TEXT_MAX_WIDTH)).whitespace_normal().child(column).child(measure)
     }
 
     /// hoverWidget.ts `HoverAction` in `.hover-row.status-bar`, over the panel's padding; hoverService.ts gives the row a top

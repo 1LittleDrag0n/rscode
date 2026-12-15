@@ -815,6 +815,7 @@ impl Workbench {
         let title = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let backup_id = options["backupId"].as_str().map(str::to_owned);
         let custom = CustomEditor { resource: resource.clone(), resolved: false, backup_id, navigation: Navigation::None, diff: None };
+        let source = self.editors.id;
         let handle = if text {
             // The selection goes to the panel (`$revealCustomTextEditorRange`), not to the text model under it.
             let mut options = options.clone();
@@ -825,6 +826,9 @@ impl Workbench {
             self.editors_changed(cx);
             handle
         } else {
+            // editorResolverService.ts `resolveEditor` opens in the group `findGroup` picks for `options.position`, the
+            // column `vscode.openWith` passed (rscode#371), before it looks for the resource's editor.
+            self.activate_column(&options["position"], None);
             let shows = |panel: &WebviewPanel| panel.view_type == view_type && panel.custom.as_ref().is_some_and(|custom| custom.resource == *resource);
             let in_active_group = |panel: &WebviewPanel| self.editors.editors.iter().any(|editor| panel.shows(editor));
             // A custom document with several editors gets one more in the active group.
@@ -849,6 +853,11 @@ impl Workbench {
             self.editors.activate(index);
             if options["pinned"] == true {
                 self.editors.pin(index);
+            }
+            // editorGroupFinder.ts `findGroup`: only a Beside (SIDE_GROUP) open leaves the source group active under
+            // preserveFocus; a concrete column activates its target group and it stays active.
+            if options["preserveFocus"] == true && options["position"] == json!(super::webview_panels::SIDE_GROUP) && source != self.editors.id && self.groups_in_grid_order().contains(&source) {
+                self.activate_group(source);
             }
             self.editors_changed(cx);
         }
@@ -947,7 +956,7 @@ impl Workbench {
     /// A custom document's own editor: a webview panel with the placeholder model `webview-panel/webview-<viewType>-<handle>`.
     pub(super) fn add_custom_document_editor(&mut self, view_type: &str, title: String, extension: &Value, retain: bool, custom: Option<CustomEditor>, preview: bool) -> String {
         let handle = self.next_custom_editor_handle();
-        let placeholder = PathBuf::from(format!("webview-panel/webview-{view_type}-{handle}"));
+        let placeholder = super::webview_panels::webview_panel_path(Some(view_type), &handle);
         let document = TextDocument::from_text(WEBVIEW_PANEL_SCHEME, &placeholder, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
         self.webview_panels.panels.push(WebviewPanel::new(handle.clone(), WEBVIEW_PANEL_SCHEME.into(), placeholder.clone(), view_type, title, extension, Value::Null, retain, custom));
         self.leave_locked_group(WEBVIEW_PANEL_SCHEME, &placeholder);

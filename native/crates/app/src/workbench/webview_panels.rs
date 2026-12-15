@@ -9,7 +9,7 @@ use std::rc::Rc;
 use exthost::session::{URL_PROTOCOL, VSBUFFER_KEY};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui::{Bounds, Context, Div, Keystroke, Modifiers, Pixels, Window, canvas, div, prelude::*};
+use gpui::{App, Bounds, Context, Div, Keystroke, Modifiers, Pixels, Window, canvas, div, prelude::*};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -46,6 +46,12 @@ pub struct WebviewPanels {
     view_states: Value,
     /// The panel whose `webview/context` menu showed last, where its Cut, Copy and Paste run.
     context_menu_panel: Option<String>,
+}
+
+/// webviewEditorInput.ts `WebviewInput.resource`: `webview-panel/webview-<providerId>-<resourceId>`, the provider id
+/// `undefined` when the panel was opened without one.
+pub(super) fn webview_panel_path(provider_id: Option<&str>, resource_id: &str) -> PathBuf {
+    PathBuf::from(format!("webview-panel/webview-{}-{resource_id}", provider_id.unwrap_or("undefined")))
 }
 
 pub(super) struct WebviewPanel {
@@ -174,7 +180,10 @@ impl Workbench {
     /// takes the focus.
     fn create_webview_panel(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) {
         let (extension, handle, view_type, init, show) = (&args[0], args[1].as_str().unwrap_or_default(), args[2].as_str().unwrap_or_default(), &args[3], &args[4]);
-        let path = PathBuf::from(format!("webview-panel/webview-undefined-{handle}"));
+        // mainThreadWebviewPanels.ts opens the panel with `providedViewType: viewType`, the `providerId` of its resource:
+        // an `editor/title` command gets that resource, and Claude Code opens another chat tab only when its path names
+        // the view type (`claudeVSCodePanel`), refocusing the open one otherwise.
+        let path = webview_panel_path(Some(view_type), handle);
         let document = TextDocument::from_text(WEBVIEW_PANEL_SCHEME, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
         let title = init["title"].as_str().unwrap_or_default().to_owned();
         let retain = init["panelOptions"]["retainContextWhenHidden"] == true;
@@ -305,9 +314,12 @@ impl Workbench {
     }
 
     /// Native views draw over GPUI's layer: a quick input, menu or dialog on top of a webview would be hidden.
-    /// shortcut: the webview hides under these overlays, where Electron draws them over its iframe.
+    /// shortcut: the webview hides under these overlays, where Electron draws them over its iframe. Where GPUI draws the
+    /// views (`webview::DRAWN_BY_GPUI`) the overlays draw over them instead (`over_webviews`), so the webview stays: hiding
+    /// it there blanked its area, white in a light theme, for as long as a context menu showed.
     pub(super) fn webview_covered(&self) -> bool {
-        self.quick_inputs.current().is_some() || self.keybindings_editor.open || self.context_menu.is_some() || !self.dialogs.is_empty()
+        let overlay = self.quick_inputs.current().is_some() || self.context_menu.is_some() || !self.dialogs.is_empty();
+        self.keybindings_editor.open || (overlay && !webview::DRAWN_BY_GPUI)
     }
 
     /// Runs each render: the active panel's webview exists, the others hide or are released, and a webview
@@ -407,7 +419,8 @@ impl Workbench {
     pub(super) fn restore_webview_editor(&mut self, value: &Value) -> Option<TextDocument> {
         let view_type = value["viewType"].as_str()?.strip_prefix(VIEW_TYPE_PREFIX)?;
         let handle = crate::debug::generate_uuid();
-        let path = PathBuf::from(format!("webview-panel/webview-undefined-{handle}"));
+        // webviewEditorInputSerializer.ts revives the panel with its stored `providedId`.
+        let path = webview_panel_path(value["providedId"].as_str(), &handle);
         let document = TextDocument::from_text(WEBVIEW_PANEL_SCHEME, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
         let options = &value["options"];
         let title = value["title"].as_str().unwrap_or_default().to_owned();
@@ -482,10 +495,14 @@ impl Workbench {
     }
 
     /// webviewElement.ts `on(...)` handlers, with mainThreadWebviews.ts forwarding to the extension host.
-    fn handle_webview_event(&mut self, event: WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn handle_webview_event(&mut self, event: WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(read) = event.read {
             let bytes = self.host.read_file(read.resource);
             return cx.spawn(async move |_, _| (read.respond)(bytes.await.ok().and_then(Result::ok))).detach();
+        }
+        // A panel's view may be an element (macOS), which GPUI already gave its keys; the other webviews never are.
+        if event.channel == "did-keydown" && self.webview_panel_mut(&event.id).is_none() {
+            return page_keydown(&event.data, false, window, cx);
         }
         if event.id.starts_with("extension-editor-") {
             return self.handle_extension_editor_event(&event.id, &event.channel, &event.data, window, cx);
@@ -555,17 +572,7 @@ impl Workbench {
                 }
                 window.blur(cx);
             }
-            "did-keydown" => {
-                // An element's view leaves GPUI each key its page did not prevent, and GPUI dispatches that from the
-                // element: dispatching it here too would run its binding twice (Cmd+W would close two editors).
-                let element = panel.has_element();
-                // Deferred: the keystroke interceptors update the workbench, which this handler is updating.
-                if let Some(keystroke) = keystroke(&data).filter(|_| !element || prevented_by_host_page(&data)) {
-                    window.defer(cx, move |window, cx| {
-                        webview::dispatch_page_keystroke(window, keystroke, cx);
-                    });
-                }
-            }
+            "did-keydown" => page_keydown(&data, panel.has_element(), window, cx),
             "find-focus" => {
                 panel.find_focused = data["focused"] == true;
                 // show_find's take_keyboard reaches an element's view only while its focus handle is focused.
@@ -963,6 +970,18 @@ fn prevented_by_host_page(data: &Value) -> bool {
     (meta && [90, 89, 80, 70, 83, 67, 86, 88].contains(&key_code)) || (data["shiftKey"] == true && key_code == 45)
 }
 
+/// webview.ts `handleKeyEvent`: every webview hands a key its host page sent back (`did-keydown`) to the keybindings.
+/// The extension editor's README, the welcome page's media, an editor inset and a notebook's outputs included: on Linux
+/// their view takes its keys from GPUI (`webview::page_takes_keystroke`), so this is the only way a key typed into them
+/// reaches a keybinding. An `element`'s view leaves GPUI each key its page did not prevent, and GPUI dispatches that
+/// from the element: dispatching it here too would run its binding twice (Cmd+W would close two editors).
+pub(super) fn page_keydown(data: &Value, element: bool, window: &mut Window, cx: &mut App) {
+    // Deferred: the keystroke interceptors update the workbench, which the webview's event handler is updating.
+    if let Some(keystroke) = keystroke(data).filter(|_| !element || prevented_by_host_page(data)) {
+        window.defer(cx, move |window, cx| webview::dispatch_page_keystroke(window, keystroke, cx));
+    }
+}
+
 /// A `did-keydown` from the host page as the keystroke GPUI would have seen: index.html forwards the keys its
 /// frame does not handle, which upstream go to the workbench's keybinding service.
 pub(super) fn keystroke(data: &Value) -> Option<Keystroke> {
@@ -988,6 +1007,17 @@ pub(super) fn keystroke(data: &Value) -> Option<Keystroke> {
     };
     let modifiers = Modifiers { control: data["ctrlKey"] == true, alt: data["altKey"] == true, shift: data["shiftKey"] == true, platform: data["metaKey"] == true, function: false };
     Some(Keystroke { modifiers, key, key_char: None })
+}
+
+/// An overlay (quick input, notifications, accessible view, menu, dialog, action widget, an auxiliary window's hover)
+/// over the webviews: where GPUI draws them, deferred above their
+/// priority-1 draws (`webview::DRAWN_BY_GPUI`), as the hover is; elsewhere as it is, the native views hiding under it
+/// (`Workbench::webview_covered`).
+pub(super) fn over_webviews(overlay: impl IntoElement) -> gpui::AnyElement {
+    match webview::DRAWN_BY_GPUI {
+        true => gpui::deferred(overlay).with_priority(2).into_any_element(),
+        false => overlay.into_any_element(),
+    }
 }
 
 #[cfg(test)]
@@ -1063,7 +1093,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A custom dialog covers the webviews: their native views would draw over its modal block (rscode#135).
+    /// A custom dialog covers the webviews: their native views would draw over its modal block (rscode#135). Where GPUI
+    /// draws the views, the dialog draws over them instead and they stay (`over_webviews`).
     #[gpui::test]
     fn a_custom_dialog_covers_the_webviews(cx: &mut gpui::TestAppContext) {
         use super::super::dialog_view::{CustomDialog, DialogButton};
@@ -1083,10 +1114,34 @@ mod tests {
 
         let dialog = CustomDialog { icon: "warning", message: "Trust?".into(), detail: None, details: Vec::new(), inputs: Vec::new(), checkbox: None, checkbox_checked: false, buttons: vec![DialogButton { label: "OK".into(), detail: None }], cancel: Some(0) };
         let _answer = workbench.update(cx, |workbench, cx| workbench.show_custom_dialog(dialog, cx));
-        assert!(covered(cx));
+        assert_eq!(covered(cx), !webview::DRAWN_BY_GPUI);
 
         workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
         assert!(!covered(cx));
+    }
+
+    /// webviewEditorInput.ts `resource` is `webview-panel/webview-<providerId>-<resourceId>`, the provider id the view
+    /// type `$createWebviewPanel` was given (mainThreadWebviewPanels.ts `providedViewType`) and the one a revived panel
+    /// stored: Claude Code's `editor/title` Open action opens a second chat tab only when that resource names its view type.
+    #[gpui::test]
+    fn a_webview_panel_resource_names_its_view_type(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let init = json!({ "title": "Claude Code", "panelOptions": {}, "webviewOptions": {} });
+        for handle in ["h1", "h2"] {
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_webview_request("$createWebviewPanel", &[json!({ "id": "ext" }), json!(handle), json!("claudeVSCodePanel"), init.clone(), json!({ "viewColumn": 0 })], window, cx)));
+        }
+        let paths = workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|editor| (editor.document().scheme.clone(), editor.document().path.to_string_lossy().into_owned())).collect::<Vec<_>>());
+        let expected = ["h1", "h2"].map(|handle| (WEBVIEW_PANEL_SCHEME.to_owned(), format!("webview-panel/webview-claudeVSCodePanel-{handle}")));
+        assert_eq!(paths, expected);
+
+        let restored = workbench.update(cx, |workbench, _| {
+            let stored = json!({ "viewType": format!("{VIEW_TYPE_PREFIX}claudeVSCodePanel"), "providedId": "claudeVSCodePanel", "title": "Claude Code", "options": {}, "extensionId": "ext" });
+            workbench.restore_webview_editor(&stored).unwrap().path.to_string_lossy().into_owned()
+        });
+        assert!(restored.starts_with("webview-panel/webview-claudeVSCodePanel-"), "{restored}");
     }
 
     /// customEditors.ts claims Undo and Redo for a custom editor only: a plain webview panel leaves them to its webview

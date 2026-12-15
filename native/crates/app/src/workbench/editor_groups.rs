@@ -1062,6 +1062,11 @@ impl Workbench {
                 workbench.editor_groups.drop_target = None;
                 workbench.move_dragged_tab(dragged, group, Some(index), window, cx);
             }))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_l_2().border_color(border))
+            .on_drop(cx.listener(move |workbench, paths: &ExternalPaths, window, cx| {
+                workbench.editor_groups.drop_target = None;
+                workbench.drop_external_paths_on_tabs(paths.paths().to_vec(), group, index, window, cx);
+            }))
     }
 
     /// multiEditorTabsControl.ts: a tab dropped on the add tab button goes after the last tab.
@@ -1254,6 +1259,18 @@ impl Workbench {
             }
             return;
         }
+        self.open_dropped_files(paths, target, None, window, cx);
+    }
+
+    /// multiEditorTabsControl.ts `onDrop` for files from outside the window: its `ResourcesDropHandler` has
+    /// `allowWorkspaceOpen: false`, so a workspace file opens as a file, and the files open pinned at `index` in `group`.
+    pub(super) fn drop_external_paths_on_tabs(&mut self, paths: Vec<PathBuf>, group: u32, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dropped_files(paths, group, Some(index), window, cx);
+    }
+
+    /// dnd.ts `ResourcesDropHandler.handleDrop` past the workspace check: the files join the recently opened list and
+    /// open pinned in `target`, from `index` on when given (editorGroupView.ts `openEditors`).
+    fn open_dropped_files(&mut self, paths: Vec<PathBuf>, target: u32, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let files: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
         if files.is_empty() {
             return;
@@ -1263,8 +1280,15 @@ impl Workbench {
         self.recently_opened_changed(window, cx);
         self.activate_group(target);
         // The drop picked the group: a locked one takes the files too.
-        for path in files {
-            self.open_file_in_active_group("file", path, true, window, cx);
+        for (offset, path) in files.into_iter().enumerate() {
+            self.open_file_in_active_group("file", path.clone(), true, window, cx);
+            // A custom editor opens later (`open_with_resolver`): it is not in the group yet and stays where it opens.
+            if let (Some(index), Some(from)) = (index, self.editors.find("file", &path)) {
+                self.editors.move_editor(from, index + offset);
+            }
+        }
+        if index.is_some() {
+            self.editors_changed(cx);
         }
         window.focus(&self.editor_focus.clone(), cx);
         cx.notify();

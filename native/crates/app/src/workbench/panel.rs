@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, TextRun, Window, div,
-    prelude::FluentBuilder, px, svg,
+    prelude::FluentBuilder, px,
 };
 use serde_json::json;
 
@@ -117,8 +117,8 @@ type TabLayoutKey = (Pixels, Vec<&'static str>, Option<&'static str>, bool);
 pub(super) struct DraggedComposite {
     pub id: &'static str,
     pub label: SharedString,
-    /// The SVG of an activity item's icon.
-    pub icon: Option<SharedString>,
+    /// The icon of an activity item, drawn as its mask (`IconSvg::mask`).
+    pub icon: Option<super::view_containers::IconSvg>,
     pub foreground: Rgba,
     pub background: Rgba,
 }
@@ -126,7 +126,7 @@ pub(super) struct DraggedComposite {
 impl Render for DraggedComposite {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         if let Some(icon) = &self.icon {
-            return div().debug_selector(|| "dragged-composite-icon".into()).size(px(36.)).flex().items_center().justify_center().opacity(0.8).child(svg().external_path(icon.clone()).size(px(24.)).text_color(self.foreground));
+            return div().debug_selector(|| "dragged-composite-icon".into()).size(px(36.)).flex().items_center().justify_center().opacity(0.8).child(icon.mask().size(px(24.)).text_color(self.foreground));
         }
         div().h(px(TITLE_HEIGHT)).px(px(16.)).flex().items_center().text_size(px(13.)).text_color(self.foreground).bg(self.background).opacity(0.8).child(self.label.clone())
     }
@@ -144,10 +144,10 @@ impl Workbench {
 
     /// panelActions.ts and auxiliaryBarActions.ts.
     pub(super) fn register_panel_actions(&mut self) {
-        self.commands.register("workbench.action.togglePanel", |workbench, _, _, cx| {
+        self.commands.register("workbench.action.togglePanel", |workbench, _, window, cx| {
             match workbench.is_part_visible(Part::Panel) {
                 true => workbench.hide_panel(cx),
-                false => workbench.show_panel(cx),
+                false => workbench.show_panel_focused(window, cx),
             }
             Outcome::done()
         });
@@ -299,10 +299,18 @@ impl Workbench {
         }
     }
 
-    /// `setPanelHidden(true)`: a maximized panel gives the editor back first.
+    /// `setPanelHidden(true)`: a maximized panel gives the editor back first, and the focus with it.
     pub(super) fn hide_panel(&mut self, cx: &mut Context<Self>) {
         self.set_part_hidden(Part::Panel, true, cx);
         self.editors_changed(cx);
+    }
+
+    /// `setPanelHidden(false)` opens the panel's view focused; with no view to open nothing takes the focus.
+    fn show_panel_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_panel(cx);
+        if self.active_container_in(Part::Panel).is_some() {
+            self.focus_pane_composite(Part::Panel, window, cx);
+        }
     }
 
     /// panelActions.ts `MoveViewsBetweenPanelsAction`: every container of `source` moves to `destination`, which shows,

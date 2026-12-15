@@ -122,6 +122,8 @@ impl Workbench {
             if veto.await == Ok(false) {
                 let _ = workbench.update_in(cx, |workbench, window, cx| {
                     workbench.will_save_state();
+                    let window_count = cx.windows().into_iter().filter(|handle| handle.downcast::<Workbench>().is_some()).count();
+                    workbench.persist_terminal_state_on_shutdown(reason, window_count);
                     then(workbench, window, cx)
                 });
             }

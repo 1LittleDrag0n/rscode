@@ -220,6 +220,7 @@ impl Workbench {
             })
             .collect();
         let group = self.editors.id;
+        let end = self.editors.editors.len();
         let strip = div()
             .debug_selector(|| "editor-tab-strip".into())
             .relative()
@@ -231,6 +232,8 @@ impl Workbench {
             .bg(if connected { self.tab_strip_background() } else { self.pill_tab_strip_background() })
             .when(connected, |strip| strip.pt(px(CONNECTED_PADDING)).pl(px(CONNECTED_PADDING)))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |workbench, event: &gpui::MouseDownEvent, window, cx| workbench.show_tabs_bar_context_menu(group, event.position, window, cx)))
+            // multiEditorTabsControl.ts: files dropped on the bar's empty space go after its last tab.
+            .on_drop(cx.listener(move |workbench, paths: &gpui::ExternalPaths, window, cx| workbench.drop_external_paths_on_tabs(paths.paths().to_vec(), group, end, window, cx)))
             .children(bottom_line)
             .children(rows);
         // connectedEditorTabs.css `.wrapping > .editor-toolbars`: one wrapped row high, 1px above the strip's bottom.

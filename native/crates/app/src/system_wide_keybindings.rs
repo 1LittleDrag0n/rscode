@@ -77,7 +77,7 @@ pub trait ShortcutRegistry {
     fn unregister(&mut self, accelerator: &str);
 }
 
-/// `GlobalKeybindingsMainService` for the port's one window.
+/// `GlobalKeybindingsMainService`: one per app, shared by its workbench windows.
 pub struct GlobalShortcuts<R> {
     pub registry: R,
     bindings: Vec<Candidate>,

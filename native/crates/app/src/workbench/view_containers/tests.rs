@@ -13,6 +13,7 @@ use crate::workbench::Workbench;
 use crate::workbench::layout::Part;
 use crate::workbench::search_view::SideBarView;
 use crate::workbench::terminal_view::TERMINAL_VIEW_ID;
+use crate::workbench::view_containers::ContainerIcon;
 use crate::workbench::view_panes::{OUTLINE_VIEW, PaneContainer, TIMELINE_VIEW};
 
 #[gpui::test]
@@ -609,5 +610,71 @@ fn side_bar_panes_use_the_full_content_height(cx: &mut TestAppContext) {
             assert_eq!(workbench.panes(PaneContainer::Explorer).view.as_ref().expect("laid out").height(), 666., "{density}");
         });
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// rscode#448: paneCompositeBar.ts draws a container's icon file as the CSS mask of its action label, whatever the
+/// image format. GPUI's svg element cannot parse a PNG, so the slot stayed blank; a raster icon is drawn as the
+/// `<image>` of an SVG, the label's color where the PNG is opaque, the image inlined so that drawing reads no file.
+#[test]
+fn a_raster_container_icon_is_drawn_as_the_mask_of_its_alpha() {
+    let dir = std::env::temp_dir().join(format!("rscode-raster-icon-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The left half opaque, in the color of the issue's Gradle icon, the right half transparent.
+    let png = dir.join("icon & co.png");
+    image::RgbaImage::from_fn(16, 16, |x, _| image::Rgba(if x < 8 { [0x02, 0x30, 0x3a, 0xff] } else { [0; 4] })).save(&png).unwrap();
+    let renderer = gpui::SvgRenderer::new(Arc::new(()));
+    assert!(renderer.render_single_frame(&std::fs::read(&png).unwrap(), 1.).is_err(), "the svg element cannot draw a PNG's own bytes");
+
+    let mask = super::raster_icon_svg(&png).expect("a PNG is a raster icon");
+    let text = std::str::from_utf8(&mask).unwrap();
+    assert!(text.contains(r#"href="data:image/png;base64,"#) && !text.contains("icon & co"), "the image is inlined, not read from its file: {text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    let image = renderer.render_single_frame(&mask, 1.).unwrap();
+    let size = image.size(0);
+    let (width, height) = (size.width.0 as usize, size.height.0 as usize);
+    let alpha = |x: usize, y: usize| image.as_bytes(0).unwrap()[(y * width + x) * 4 + 3];
+    assert!(alpha(width / 4, height / 2) > 250, "opaque where the PNG is: {}", alpha(width / 4, height / 2));
+    assert_eq!(alpha(width * 3 / 4, height / 2), 0, "clear where the PNG is");
+    for svg in ["icon.svg", "icon.SVG", "icon"] {
+        assert_eq!(super::raster_mime(Path::new(svg)), None, "{svg} is drawn from its file");
+    }
+    assert_eq!(super::raster_mime(Path::new("icon.PNG")), Some("image/png"));
+}
+
+/// rscode#448: a raster icon is read and inlined on the background executor when its container registers, so the
+/// activity bar draws it without reading the file (docs/performance.md, rule 1).
+#[gpui::test]
+fn a_raster_container_icon_is_read_off_the_main_thread_when_it_registers(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-raster-icon-registers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let extension = dir.join("gradle");
+    std::fs::create_dir_all(&extension).unwrap();
+    let package = serde_json::json!({
+        "name": "gradle", "publisher": "test", "version": "1.0.0", "engines": { "vscode": "^1.105.0" },
+        "contributes": {
+            "viewsContainers": { "activitybar": [{ "id": "gradleContainerView", "title": "Gradle", "icon": "icon.png" }] },
+            "views": { "gradleContainerView": [{ "id": "gradleTasksView", "name": "Gradle Projects" }] }
+        }
+    });
+    std::fs::write(extension.join("package.json"), package.to_string()).unwrap();
+    image::RgbaImage::from_fn(16, 16, |_, _| image::Rgba([0, 0, 0, 0xff])).save(extension.join("icon.png")).unwrap();
+    let scanned = scan_extension(&extension, false).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update(cx, |workbench, cx| {
+        workbench.set_tree_views(std::slice::from_ref(&scanned), cx);
+        let icon = &workbench.tree_views.containers[0].icon;
+        assert!(matches!(icon, ContainerIcon::Raster(path, None) if *path == extension.join("icon.png")), "not read while registering");
+    });
+    cx.run_until_parked();
+    let expected = super::raster_icon_svg(&extension.join("icon.png")).unwrap();
+    workbench.read_with(cx, |workbench, _| match &workbench.tree_views.containers[0].icon {
+        ContainerIcon::Raster(_, Some(svg)) => assert_eq!(svg, &expected),
+        _ => panic!("the icon's SVG is kept once read"),
+    });
     std::fs::remove_dir_all(&dir).unwrap();
 }

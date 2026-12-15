@@ -292,3 +292,52 @@ fn a_single_modifier_chord_is_not_dispatched_while_an_ime_composition_is_in_prog
     assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
     assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
 }
+
+/// A key a Linux webview's page takes (webview::page_takes_keystroke) reaches the keybindings once, as the page's
+/// `did-keydown`; run on its way in too, Ctrl+V pasted twice into the Claude Code chat and Ctrl+Z undid twice. A lone
+/// modifier, which the page does not take, still reaches them directly.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_key_a_webview_takes_runs_its_keybinding_once_through_the_page(cx: &mut TestAppContext) {
+    let items = vec![kb_item("ctrl+z", "undoCommand", None), kb_item("ctrl+v", "pasteCommand", None), kb_item("shift shift", "shiftCommand", None)];
+    let (_workbench, cx, calls) = workbench_with(items, cx);
+    let window = cx.update(|window, _| window.window_handle());
+    crate::webview::set_test_keyboard_window(Some(window));
+    cx.simulate_keystrokes("ctrl-z ctrl-v");
+    cx.run_until_parked();
+    let on_the_way_in: Vec<String> = calls.borrow_mut().drain(..).map(|(id, _)| id).collect();
+    cx.update(|window, cx| crate::webview::dispatch_page_keystroke(window, crate::parse_keystroke("ctrl-z").unwrap(), cx));
+    cx.run_until_parked();
+    let from_the_page: Vec<String> = calls.borrow_mut().drain(..).map(|(id, _)| id).collect();
+    let shift_shift = [tap(gpui::Modifiers::shift(), cx, &calls), tap(gpui::Modifiers::shift(), cx, &calls)];
+    crate::webview::set_test_keyboard_window(None);
+    assert_eq!(on_the_way_in, Vec::<String>::new(), "the page takes Ctrl+Z and Ctrl+V");
+    assert_eq!(from_the_page, ["undoCommand"]);
+    assert_eq!(shift_shift, [vec![], vec!["shiftCommand".to_string()]]);
+}
+
+/// webview.ts `handleKeyEvent`: the key every webview's host page hands back (`did-keydown`) runs its keybinding, the
+/// extension editor's README, an editor inset, a notebook's outputs and the welcome page's media as well as a panel. On
+/// Linux their view takes its keys from GPUI, so a host that dropped `did-keydown` lost Ctrl+P typed into it.
+#[gpui::test]
+fn a_key_any_webview_hands_back_runs_its_keybinding(cx: &mut TestAppContext) {
+    let (workbench, cx, calls) = workbench_with(vec![kb_item("ctrl+p", "quickOpen", None)], cx);
+    let event = |id: &str| crate::webview::WebviewEvent {
+        id: id.to_string(),
+        channel: "did-keydown".into(),
+        data: serde_json::json!({ "key": "p", "code": "KeyP", "keyCode": 80, "ctrlKey": true }),
+        read: None,
+    };
+    let ids = ["extension-editor-vscode.markdown-language-features".to_string(), format!("{}1", super::super::editor_insets::INSET_ID_PREFIX), format!("{}1", super::super::notebook_editor::WEBVIEW_ID_PREFIX)];
+    let mut ran = Vec::new();
+    for id in &ids {
+        workbench.update_in(cx, |workbench, window, cx| workbench.handle_webview_event(event(id), window, cx));
+        cx.run_until_parked();
+        ran.push((id.clone(), calls.borrow_mut().drain(..).map(|(command, _)| command).collect::<Vec<_>>()));
+    }
+    workbench.update_in(cx, |workbench, window, cx| workbench.handle_welcome_webview_event(event("welcome"), window, cx));
+    cx.run_until_parked();
+    ran.push(("welcome".into(), calls.borrow_mut().drain(..).map(|(command, _)| command).collect()));
+    let once = |id: &str| (id.to_string(), vec!["quickOpen".to_string()]);
+    assert_eq!(ran, [once(&ids[0]), once(&ids[1]), once(&ids[2]), once("welcome")]);
+}

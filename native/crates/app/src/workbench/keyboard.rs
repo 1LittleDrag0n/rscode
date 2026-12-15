@@ -2,14 +2,16 @@
 //! down of the window resolves against the keybindings in the context of the focused part, before the
 //! focused element sees it. Multi-chord mode, its status messages and the context keys live here too.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use files::watcher::{Change, Watcher};
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui::{Context, KeyDownEvent, Keystroke, Subscription, Task, Window};
+use gpui::{App, Context, Global, KeyDownEvent, Keystroke, Subscription, Task, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -36,7 +38,8 @@ pub struct Keybindings {
     /// Chords pressed so far in multi-chord mode, with their labels.
     chords: Vec<(Chord, String)>,
     chord_checker: Option<Task<()>>,
-    system_wide: SystemWide,
+    /// The app's system-wide keybindings once this window started them (`AppSystemWide`), its own until then.
+    system_wide: Rc<RefCell<SystemWide>>,
     /// `_logging`, toggled by Toggle Keyboard Shortcuts Troubleshooting.
     pub(super) logging: bool,
     /// `_currentlyDispatchingCommandId`: the command a keybinding runs, while it runs.
@@ -55,7 +58,7 @@ struct HoldMode {
 
 impl Default for Keybindings {
     fn default() -> Self {
-        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, system_wide: SystemWide::default(), logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
+        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, system_wide: Rc::default(), logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
     }
 }
 
@@ -149,7 +152,8 @@ impl Workbench {
 
     /// Rebuilds the resolver over the defaults and the user's keybindings, and syncs the system-wide ones.
     pub(super) fn set_user_keybindings(&mut self, overrides: Vec<Item>) {
-        for warning in self.keybindings.system_wide.set_keybindings(&overrides) {
+        let warnings = self.keybindings.system_wide.borrow_mut().set_keybindings(&overrides);
+        for warning in warnings {
             self.notify_warning(warning);
         }
         self.keybindings.overrides = overrides;
@@ -173,23 +177,31 @@ impl Workbench {
     }
 
     /// Registers the system-wide keybindings with the OS and runs the command of each press, as the
-    /// `vscode:runAction` request of globalKeybindingsMainService.ts.
-    pub fn start_system_wide_keybindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (sender, mut presses) = futures::channel::mpsc::unbounded();
-        if let Some(warning) = self.keybindings.system_wide.start(HotKeys::new(sender)) {
+    /// `vscode:runAction` request of globalKeybindingsMainService.ts. The OS gives a hot key to one owner
+    /// system-wide, so the first window registers them for the app and every later window shares those
+    /// registrations, as the main process holds them for all of VS Code's windows.
+    pub fn start_system_wide_keybindings(&mut self, cx: &mut Context<Self>) {
+        if let Some(shared) = cx.try_global::<AppSystemWide>().map(|app| app.0.clone()) {
+            // One shared set: the last window to sync wins, where upstream registers the union of every window's
+            // (port/ledger/units/platform.md platform/globalKeybindings).
+            let warnings = shared.borrow_mut().set_keybindings(&self.keybindings.overrides);
+            self.keybindings.system_wide = shared;
+            for warning in warnings {
+                self.notify_warning(warning);
+            }
+            return;
+        }
+        let (sender, mut presses) = mpsc::unbounded();
+        let warning = self.keybindings.system_wide.borrow_mut().start(HotKeys::new(sender));
+        if let Some(warning) = warning {
             self.notify_warning(warning);
         }
-        cx.spawn_in(window, async move |workbench, cx| {
+        let shared = self.keybindings.system_wide.clone();
+        cx.set_global(AppSystemWide(shared.clone()));
+        // The app's task, not this window's: the registrations outlive the window that made them.
+        cx.spawn(async move |_, cx| {
             while let Some(id) = presses.next().await {
-                let ran = workbench.update_in(cx, |workbench, window, cx| {
-                    let Some(binding) = workbench.keybindings.system_wide.pressed(id) else { return };
-                    let (command, args) = (binding.command.clone(), binding.args.clone().into_iter().collect());
-                    let outcome = workbench.execute_command(&command, args, window, cx);
-                    report_failure(outcome, cx);
-                });
-                if ran.is_err() {
-                    return;
-                }
+                cx.update(|cx| run_system_wide_press(&shared, id, cx));
             }
         })
         .detach();
@@ -231,6 +243,12 @@ impl Workbench {
         }
         self.find_input_key_down(keystroke, window, cx);
         if self.find_input_keeps_arrow(keystroke, window) {
+            return;
+        }
+        // GPUI on Linux names a dead key composition after its composed keysym ("aacute"), which has no VS Code key
+        // code. It is not a modifier: the terminal still types its character, as xterm.js does from the keypress.
+        if chord.is_modifier_key() && !is_modifier_name(keystroke) && self.keybindings.chords.is_empty() && self.terminal_key(keystroke, &Resolution::NoMatchingKb, window, cx) {
+            cx.stop_propagation();
             return;
         }
         if chord.is_modifier_key() {
@@ -844,6 +862,22 @@ fn stringify_uris(value: Value) -> Value {
     }
 }
 
+/// The system-wide keybindings every workbench window shares (`start_system_wide_keybindings`).
+struct AppSystemWide(Rc<RefCell<SystemWide>>);
+
+impl Global for AppSystemWide {}
+
+/// globalKeybindingsMainService.ts `onTrigger`: the press runs its current binding in the top workbench of the window stack;
+/// GPUI has no stack on macOS, Windows and Wayland, so there it runs in the first open workbench.
+fn run_system_wide_press(system_wide: &RefCell<SystemWide>, id: u32, cx: &mut App) {
+    let Some(binding) = system_wide.borrow().pressed(id).cloned() else { return };
+    let Some(window) = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|handle| handle.downcast::<Workbench>()) else { return };
+    let _ = window.update(cx, |workbench, window, cx| {
+        let outcome = workbench.execute_command(&binding.command, binding.args.into_iter().collect(), window, cx);
+        report_failure(outcome, cx);
+    });
+}
+
 /// `notificationService.warn(err)` of a failed keybinding command; the caller holds the workbench, so the warning waits a tick.
 pub(super) fn report_failure(outcome: Outcome, cx: &mut Context<Workbench>) {
     cx.spawn(async move |workbench, cx| {
@@ -863,3 +897,8 @@ pub(super) fn report_failure(outcome: Outcome, cx: &mut Context<Workbench>) {
 
 #[cfg(test)]
 mod tests;
+
+/// A keystroke GPUI names after a modifier key, pressed or released.
+fn is_modifier_name(keystroke: &Keystroke) -> bool {
+    matches!(keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "function")
+}

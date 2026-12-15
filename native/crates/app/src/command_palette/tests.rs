@@ -297,6 +297,21 @@ fn linux_lists_paste_selection() {
     assert_eq!(reference_label("workbench.action.terminal.pasteSelection"), Some("Terminal: Paste Selection into Active Terminal"));
 }
 
+/// A reference title is a formatted message ("Show References" of viewsService's "Show {0}"): under a language
+/// pack it keeps its argument, and no row shows a bare `{0}`.
+#[test]
+fn a_language_pack_fills_the_arguments_of_formatted_titles() {
+    let pack: Value = serde_json::from_str(include_str!("../../../../../port/extensions/language-pack-nb/translations/main.i18n.json")).unwrap();
+    let _pack = crate::nls::test_pack::set(pack["contents"].clone());
+    let menu = menu(&[]);
+    let label = |id: &str| menu.iter().find(|item| item.id == id).unwrap_or_else(|| panic!("{id}")).label();
+    assert_eq!(label("workbench.view.extension.references-view"), "Vis: Vis References");
+    assert_eq!(label("npm.focus"), "Utforsker: Fokuser på visningen NPM Scripts");
+    assert_eq!(label("workbench.action.debug.configure"), "Åpne 'launch.json'");
+    let bare: Vec<String> = menu.iter().map(MenuItem::label).filter(|label| label.contains("{0}")).collect();
+    assert_eq!(bare, Vec::<String>::new());
+}
+
 // Typing "toggle word wrap" over the whole palette menu: each keystroke filters, scores and sorts every command.
 // cargo gc test --release -p app -- --ignored command_palette_keystroke_time --nocapture
 #[test]

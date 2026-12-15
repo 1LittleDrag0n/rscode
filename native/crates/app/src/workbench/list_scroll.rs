@@ -26,7 +26,7 @@ mod tests;
 
 /// listView.ts and the DomScrollableElements leave `verticalScrollbarSize` and `horizontalScrollbarSize` at
 /// scrollableElement.ts's global default, which modernUI.contribution.ts sets to `MODERN_UI_SCROLLBAR_SIZE`.
-const SCROLLBAR_SIZE: f32 = 8.;
+pub(super) const SCROLLBAR_SIZE: f32 = 8.;
 /// roundedCorners.css: cornerRadius.small on every `.scrollbar > .slider` under Modern UI.
 pub(super) const SLIDER_RADIUS: f32 = 4.;
 /// scrollableElement.ts `HIDE_TIMEOUT`.
@@ -305,7 +305,10 @@ impl Workbench {
 
     fn list_scrolled(&mut self, list: ListId, cx: &mut Context<Self>) {
         // Chromium's mouse move after a scroll leaves the row the content took from under the pointer; GPUI sends none.
-        self.leave_hover_target(cx);
+        // A hover's own contents take no target from under it.
+        if list != ListId::Scrollable(super::hover::HOVER_CONTENTS) {
+            self.leave_hover_target(cx);
+        }
         self.reveal_list_scrollbars(list, cx);
     }
 
@@ -343,7 +346,7 @@ impl Workbench {
     pub(super) fn list_wheel(&mut self, list: ListId, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (x, y) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
-            ScrollDelta::Lines(delta) => (delta.x, delta.y),
+            ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
         };
         if let ListId::EditorTabs { group, .. } = list
             && self.switch_tab_by_wheel(group, event, window, cx)
@@ -399,7 +402,7 @@ impl Workbench {
     pub(super) fn list_takes_wheel(&self, list: ListId, event: &ScrollEvent) -> bool {
         let (x, y) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
-            ScrollDelta::Lines(delta) => (delta.x, delta.y),
+            ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
         };
         let (_, delta_top) = wheel_scroll_delta(x, y, event.modifiers.alt, 1., 5.);
         let scroller = self.list_scroller(list);

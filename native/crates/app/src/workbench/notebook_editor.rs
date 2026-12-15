@@ -436,14 +436,6 @@ impl Workbench {
                 }
                 window.blur(cx);
             }
-            "did-keydown" => {
-                // Deferred: the keystroke interceptors update the workbench, which this handler is updating.
-                if let Some(keystroke) = super::webview_panels::keystroke(data) {
-                    window.defer(cx, move |window, cx| {
-                        crate::webview::dispatch_page_keystroke(window, keystroke, cx);
-                    });
-                }
-            }
             "fatal-error" => eprintln!("[notebook webview] {}", data["message"].as_str().unwrap_or_default()),
             "onmessage" => {
                 let message: Value = data["message"].as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();

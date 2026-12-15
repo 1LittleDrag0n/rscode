@@ -170,7 +170,7 @@ impl Watcher {
         let recursive_roots: Arc<RecursiveRoots> = Arc::default();
         let restart_target: Arc<OnceLock<Polled>> = Arc::default();
         let handler = Handler { sender, errors: errors.clone(), recursive_roots: recursive_roots.clone(), restarts: Arc::default(), backend: 0, restart_target: restart_target.clone() };
-        let fs_events = Arc::new(Mutex::new(Box::new(notify::recommended_watcher(handler)?) as Backend));
+        let fs_events = Arc::new(Mutex::new(notify_backend(handler)?));
         let batch_watches = watches.clone();
         let on_changes: OnChanges = Arc::new(Mutex::new(Some(Box::new(on_changes))));
         let batch_on_changes = on_changes.clone();
@@ -499,6 +499,16 @@ fn mode(recursive: bool) -> RecursiveMode {
     if recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive }
 }
 
+/// Parcel's inotify walk uses `lstat` and does not descend into symbolic links (`InotifyBackend.cc`,
+/// parcel-bundler/watcher#76). notify follows them unless this is off, so a Wine `dosdevices/z:` link to `/`
+/// is watched as the whole disk, including `/proc` symlink loops. The path the watch was asked for is still
+/// followed when that path is itself a link. FSEvents ignores the flag.
+fn notify_backend(handler: Handler) -> notify::Result<Backend> {
+    let config = notify::Config::default().with_follow_symlinks(false);
+    let watcher = <notify::RecommendedWatcher as notify::Watcher>::new(handler, config)?;
+    Ok(Box::new(watcher))
+}
+
 fn covered_by_recursive(watches: &HashMap<u64, Watch>, real_path: &Path) -> bool {
     watches.values().any(|watch| watch.registered && watch.recursive && real_path.starts_with(&watch.real_root))
 }
@@ -568,8 +578,8 @@ impl Handler {
         // is held meanwhile: a watch made against the `NullWatcher` is started again below with the rest.
         let deadline = Instant::now() + Duration::from_secs(1);
         let next: Backend = loop {
-            match notify::recommended_watcher(self.clone()) {
-                Ok(backend) => break Box::new(backend),
+            match notify_backend(self.clone()) {
+                Ok(backend) => break backend,
                 Err(error) if is_out_of_handles(&error) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
                 Err(error) => return eprintln!("[File Watcher] {error}"),
             }
@@ -961,6 +971,44 @@ mod tests {
         drop(watcher);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(seen.try_iter().collect::<Vec<_>>(), [true, true]);
+    }
+
+    /// Parcel's inotify backend does not descend into symbolic links (`InotifyBackend.cc`). A link to another
+    /// directory, and a link back to the watched directory, stay unfollowed: no events from the target, no
+    /// "symbolic link loop".
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_recursive_watch_does_not_follow_a_symbolic_link() {
+        let root = std::env::temp_dir().join(format!("files-watch-nofollow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("project");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
+        let (errors, seen_errors) = channel();
+        let (sender, receiver) = channel();
+        let mut watcher = Watcher::new(move |changes| drop(sender.send(changes))).unwrap();
+        watcher.on_error(Arc::new(move |error: &notify::Error| drop(errors.send(error.to_string()))));
+        watcher.watch(1, &dir, true, &[]).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::write(outside.join("secret.txt"), "").unwrap();
+        std::fs::write(dir.join("real/seen.txt"), "").unwrap();
+        let mut seen = Vec::new();
+        while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
+            seen.extend(changes);
+            if seen.iter().any(|change| change.path == dir.join("real/seen.txt")) {
+                break;
+            }
+        }
+        let errors: Vec<String> = seen_errors.try_iter().collect();
+        drop(watcher);
+        let _ = std::fs::remove_file(dir.join("loop"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(seen.iter().any(|change| change.path == dir.join("real/seen.txt")), "{seen:?}");
+        assert!(!seen.iter().any(|change| change.path.ends_with("secret.txt")), "{seen:?}");
+        assert!(!errors.iter().any(|error| error.contains("symbolic link loop")), "{errors:?}");
     }
 
     /// parcelWatcher.ts `startWatching`: a recursive subscription that fails is `onUnexpectedError`, a flat one is

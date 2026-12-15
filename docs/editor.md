@@ -51,6 +51,8 @@ Undo is one service for the window (`app/src/undo_redo.rs`). A model pushes its 
 - Text input from the OS (IME, dead keys) arrives through GPUI's input handler in `app/src/workbench/text_input.rs`, after keybindings.
 - A scroll of the editor notifies only the editor part view ([workbench.md](workbench.md), "Layout").
 
+**Invariant:** a row's listeners carry the model line of the frame the row was drawn in, so they check it against the model before they use it (`app/src/workbench/editor_view.rs::row_line_active`). An input message that arrives after an edit and before the next frame reaches the old row, whose line the model may no longer have; laying that line out panics, and on Windows the listener runs inside the window procedure, where a panic cannot unwind and aborts the app.
+
 ## Language features
 
 Hover, completion, code actions, rename and the others are requests to the extension host. The workbench asks through `app/src/host_sync.rs::call` and draws the answer: `app/src/workbench/content_hover.rs`, `app/src/workbench/suggest_controller.rs`, `app/src/workbench/code_actions.rs`, `app/src/workbench/rename.rs`. Request timing follows upstream's debounce (`app/src/language_feature_debounce.rs`).

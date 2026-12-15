@@ -3,7 +3,7 @@
 //! Watch, Call Stack, Breakpoints and Loaded Scripts views (variablesView.ts, watchExpressionsView.ts,
 //! callStackView.ts, breakpointsView.ts, loadedScriptsView.ts).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{ClickEvent, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, Rgba, Window, div, prelude::*, px};
 use serde_json::{Value, json};
@@ -190,7 +190,7 @@ impl Workbench {
     fn debug_welcome(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut content = div().px(px(20.)).py(px(13.)).flex().flex_col().gap(px(13.)).text_size(px(13.));
         let link_color = self.color("textLink.foreground");
-        let context = self.key_context(window);
+        let mut context = self.key_context(window);
         let key = self.keybindings.resolver.lookup_primary_keybinding("workbench.action.debug.start", &context).map(|item| crate::keybindings::label(&item.keybinding));
         let label = match key {
             Some(key) => format!("Run and Debug ({key})"),
@@ -202,27 +202,31 @@ impl Workbench {
                 content = content.child(div().child(self.welcome_paragraph(&[("To customize Run and Debug ", None), ("create a launch.json file", Some("workbench.action.debug.configure")), (".", None)], link_color, cx)));
             }
         }
+        // welcomeView.ts `WelcomeView` evaluates its `when` against the context key service, so the workbench's own keys
+        // count. `debugStartLanguage` is what debug.contribution.ts adds on top; `isWeb` is a constant the expression
+        // parser folds (contextkey.ts `CONSTANT_VALUES`), so the map never carries it.
+        if let Some(editor) = self.editors.active() {
+            context.insert("debugStartLanguage".into(), json!(editor.document().language_id));
+        }
         for extension in &self.extensions {
             for welcome in extension.description["contributes"]["viewsWelcome"].as_array().into_iter().flatten().filter(|welcome| welcome["view"] == "debug") {
-                if !self.welcome_when_holds(welcome["when"].as_str()) {
+                if !Self::welcome_when_holds(welcome["when"].as_str(), &context) {
                     continue;
                 }
                 for line in welcome["contents"].as_str().unwrap_or_default().split('\n').filter(|line| !line.trim().is_empty()) {
-                    content = content.child(self.welcome_line(line, link_color, cx));
+                    let selector = line.to_owned();
+                    content = content.child(self.welcome_line(line, link_color, cx).debug_selector(move || format!("debug-welcome-{selector}")));
                 }
             }
         }
         content
     }
 
-    fn welcome_when_holds(&self, when: Option<&str>) -> bool {
+    /// viewPane.ts `ViewWelcomeController`: a `viewsWelcome` entry shows while its `when` holds, and an entry with
+    /// no `when` always does.
+    fn welcome_when_holds(when: Option<&str>, context: &HashMap<String, Value>) -> bool {
         let Some(when) = when.and_then(crate::contextkey::Expr::deserialize) else { return true };
-        let mut context = self.context_keys.clone();
-        if let Some(editor) = self.editors.active() {
-            context.insert("debugStartLanguage".into(), json!(editor.document().language_id));
-        }
-        context.insert("isWeb".into(), json!(false));
-        when.evaluate(&context)
+        when.evaluate(context)
     }
 
     /// viewPane.ts `WelcomeView` rendering of one line: a lone link is a button, else a paragraph with links.
@@ -1308,6 +1312,48 @@ mod tests {
         }
         let shown: Vec<_> = shown.iter().map(|(session, depth)| (session.id.as_str(), *depth)).collect();
         assert_eq!(shown, [("app.js", 0), ("worker", 1), ("other", 0)]);
+    }
+
+    /// viewPane.ts `ViewWelcomeController` reads the context key service, so a `when` over a workbench key holds in the
+    /// rendered view: with the keys an extension writes through `setContext` alone, `workbenchState` is absent and the
+    /// entry never shows.
+    #[gpui::test]
+    fn an_extensions_debug_welcome_holds_on_a_workbench_key(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let contributes = |id: &str, welcome: Value| exthost::scan::ScannedExtension {
+            id: id.into(),
+            location: "/ext".into(),
+            description: json!({ "name": id, "contributes": { "viewsWelcome": [welcome] } }).into(),
+        };
+        let with_when = |id: &str, when: &str, contents: &str| contributes(id, json!({ "view": "debug", "when": when, "contents": contents }));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update(cx, |workbench, cx| {
+            workbench.extensions = vec![
+                with_when("test.workbench-key", "workbenchState == 'empty'", "On a workbench key"),
+                with_when("test.unset-key", "someKeyNobodySets == 'yes'", "On an unset key"),
+                contributes("test.no-when", json!({ "view": "debug", "contents": "With no when" })),
+            ];
+            workbench.show_debug_view(cx);
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(cx.debug_bounds("debug-welcome-On a workbench key").is_some(), "a when over a workbench key holds in an empty window");
+        assert!(cx.debug_bounds("debug-welcome-With no when").is_some(), "an entry without a when always shows");
+        assert!(cx.debug_bounds("debug-welcome-On an unset key").is_none(), "a when over a key nobody set does not hold");
+    }
+
+    /// viewPane.ts `ViewWelcomeController` evaluates a `when` against the context key service, so the workbench's
+    /// own keys hold, not only the keys an extension writes through `setContext`.
+    #[test]
+    fn a_views_welcome_when_reads_the_workbench_keys() {
+        let context = HashMap::from([("workbenchState".to_owned(), json!("folder")), ("debugStartLanguage".to_owned(), json!("rust"))]);
+        assert!(Workbench::welcome_when_holds(None, &context), "an entry without a when always shows");
+        assert!(Workbench::welcome_when_holds(Some("workbenchState != 'empty'"), &context), "a workbench key holds");
+        assert!(Workbench::welcome_when_holds(Some("debugStartLanguage == 'rust'"), &context), "the debug keys still hold");
+        assert!(Workbench::welcome_when_holds(Some("workbenchState != 'empty' && debugStartLanguage == 'rust'"), &context));
+        assert!(!Workbench::welcome_when_holds(Some("workbenchState == 'empty'"), &context));
+        assert!(!Workbench::welcome_when_holds(Some("workspaceFolderCount == 0"), &HashMap::new()), "an absent key is not a holding key");
     }
 
     #[test]

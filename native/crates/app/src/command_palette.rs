@@ -249,7 +249,7 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         .iter()
         .map(|item| MenuItem {
             id: text(&item["id"]).expect("an id"),
-            title: text(&item["title"]).map(|title| crate::nls::localize_key(item["titleKey"].as_str(), &title).into_owned()).unwrap_or_default(),
+            title: text(&item["title"]).map(|title| crate::nls::localize_formatted(item["titleKey"].as_str(), &title).into_owned()).unwrap_or_default(),
             category: text(&item["category"]).map(|category| crate::nls::localize_key(item["categoryKey"].as_str(), &category).into_owned()),
             description: text(&item["description"]).map(|original| match crate::nls::localize_key(item["descriptionKey"].as_str(), &original) {
                 value if value == original => original,

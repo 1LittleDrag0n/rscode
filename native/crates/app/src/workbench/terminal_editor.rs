@@ -6,6 +6,7 @@ use gpui::{Context, Div, Rgba, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::lifecycle::ShutdownReason;
 use super::terminal_view::TerminalLocation;
 use super::webview_panels::SIDE_GROUP;
 use crate::commands::Outcome;
@@ -28,6 +29,8 @@ pub(super) enum EditorTarget {
     Side,
     /// `AUX_WINDOW_GROUP`: the group of a new editor window.
     NewWindow,
+    /// `AUX_WINDOW_GROUP` with `auxiliary: { compact: true }`: `newInNewWindow`'s window, which shows no tabs.
+    NewCompactWindow,
 }
 
 pub(super) fn terminal_editor_id(editor: &OpenEditor) -> Option<u32> {
@@ -69,6 +72,12 @@ impl Workbench {
         });
         self.commands.register("workbench.action.createTerminalEditorSide", |workbench, _, window, cx| {
             workbench.create_terminal_editor(None, EditorTarget::Side, window, cx);
+            Outcome::done()
+        });
+        // terminalActions.ts `TerminalCommandId.NewInNewWindow`: `createTerminal` with `AUX_WINDOW_GROUP` and
+        // `auxiliary: { compact: true }`.
+        self.commands.register("workbench.action.terminal.newInNewWindow", |workbench, _, window, cx| {
+            workbench.create_terminal_editor(None, EditorTarget::NewCompactWindow, window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.moveToEditor", |workbench, _, window, cx| {
@@ -140,6 +149,7 @@ impl Workbench {
                 }
             }
             EditorTarget::NewWindow => self.open_empty_editor_window(window, cx),
+            EditorTarget::NewCompactWindow => self.open_compact_editor_window(window, cx),
         }
         self.terminal_view.editor_instances.push(id);
         let document = TextDocument::from_text(TERMINAL_EDITOR_SCHEME, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
@@ -255,9 +265,19 @@ impl Workbench {
         Some(json!({ "id": TERMINAL_EDITOR_INPUT, "value": value.to_string() }))
     }
 
-    /// terminalService.ts `_onWillShutdown` on quit, with localTerminalBackend.ts `persistTerminalState` and
-    /// ptyService.ts `serializeTerminalState`: each persistent terminal with its buffer replay, and the panel's groups
-    /// (`_saveState`, which upstream stores on each change; nothing changes them between the last change and quit).
+    /// terminalService.ts `_onBeforeShutdownAsync`: a window shutdown for `reason`, with `window_count` windows open
+    /// before it, stores the terminals when `_shouldReviveProcesses` says so. Quit stores them in the app's quit.
+    pub(super) fn persist_terminal_state_on_shutdown(&self, reason: ShutdownReason, window_count: usize) {
+        let enabled = self.setting("terminal.integrated.enablePersistentSessions") != false;
+        if should_revive_processes(enabled, &self.setting("terminal.integrated.persistentSessionReviveProcess"), reason, window_count, cfg!(target_os = "macos")) {
+            self.persist_terminal_state();
+        }
+    }
+
+    /// terminalService.ts `_onWillShutdown` on quit and on the window shutdowns `persist_terminal_state_on_shutdown`
+    /// lets through, with localTerminalBackend.ts `persistTerminalState` and ptyService.ts `serializeTerminalState`:
+    /// each persistent terminal with its buffer replay, and the panel's groups (`_saveState`, which upstream stores on
+    /// each change; nothing changes them between the last change and the shutdown).
     pub(super) fn persist_terminal_state(&self) {
         if self.setting("terminal.integrated.enablePersistentSessions") == false || self.setting("terminal.integrated.persistentSessionReviveProcess") == "never" {
             let mut storage = self.workspace_storage.lock().unwrap();
@@ -422,6 +442,20 @@ pub(super) struct TerminalRevive {
 
 fn title_source(instance: &TerminalInstance) -> u8 {
     if instance.user_title.is_some() || instance.launch.name.is_some() { TITLE_SOURCE_API } else { TITLE_SOURCE_PROCESS }
+}
+
+/// terminalService.ts `_shouldReviveProcesses`: `onExit` revives on quit, on a workspace load and, on Windows and
+/// Linux, on the close of the last window, which quits the app there; `onExitAndWindowClose` on every shutdown but a
+/// reload.
+pub(super) fn should_revive_processes(enabled: bool, revive_process: &Value, reason: ShutdownReason, window_count: usize, is_mac: bool) -> bool {
+    if !enabled {
+        return false;
+    }
+    match revive_process.as_str() {
+        Some("onExit") => (reason == ShutdownReason::Close && window_count == 1 && !is_mac) || matches!(reason, ShutdownReason::Load | ShutdownReason::Quit),
+        Some("onExitAndWindowClose") => reason != ShutdownReason::Reload,
+        _ => false,
+    }
 }
 
 #[cfg(test)]

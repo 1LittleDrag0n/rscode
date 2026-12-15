@@ -104,6 +104,11 @@ const plist = {
 	// libghostty-vt builds for macOS 13.0 at the least: Ghostty's Config.zig forces it on a macOS host.
 	LSMinimumSystemVersion: '13.0',
 	NSHighResolutionCapable: true,
+	// Electron's Info.plist carries these two, which is why the reference build asks for access and shows up in
+	// System Settings. Without them macOS denies the microphone and the camera without a prompt, so an extension
+	// that records from the extension host (speech to text) gets silence.
+	NSMicrophoneUsageDescription: `${product.nameLong} needs access to the microphone.`,
+	NSCameraUsageDescription: `${product.nameLong} needs access to the camera.`,
 	NSSupportsAutomaticGraphicsSwitching: true,
 	NSPrincipalClass: 'NSApplication',
 	NSHumanReadableCopyright: 'Copyright (C) RSCode contributors and Microsoft Corporation. Apache License 2.0, portions MIT License.',
@@ -123,7 +128,9 @@ for (const icon of new Set<string>(reference.CFBundleDocumentTypes.map((type: { 
 }
 
 // Every Mach-O inside is signed first (native modules, ripgrep, bun), then the app; bun needs JIT and the
-// executable memory of JavaScriptCore, and loads native modules signed by others.
+// executable memory of JavaScriptCore, and loads native modules signed by others. The hardened runtime denies the
+// microphone and the camera without the device entitlements of build/azure-pipelines/darwin/app-entitlements.plist;
+// its `com.apple.security.automation.apple-events` stays out, the port drives no other app through Apple events.
 const entitlements = join(contents, '..', '..', 'rscode.entitlements');
 writeFileSync(entitlements, `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -131,6 +138,8 @@ writeFileSync(entitlements, `<?xml version="1.0" encoding="UTF-8"?>
 <key>com.apple.security.cs.allow-jit</key><true/>
 <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
 <key>com.apple.security.cs.disable-library-validation</key><true/>
+<key>com.apple.security.device.audio-input</key><true/>
+<key>com.apple.security.device.camera</key><true/>
 </dict></plist>
 `);
 const binaries = machO.filter(file => file.startsWith(app));

@@ -394,3 +394,23 @@ fn the_terminal_scrollbar_drags_and_takes_track_presses(cx: &mut gpui::TestAppCo
     cx.run_until_parked();
     assert_eq!(viewport_y(&workbench, id, cx), workbench.read_with(cx, |workbench, _| workbench.terminal_view.instance(id).unwrap().term.history_size()), "the release ended the drag");
 }
+
+/// GPUI on Linux names a dead key composition after the composed keysym ("aacute"), a name with no key code, which the
+/// dispatch took for a lone modifier and dropped. xterm.js types its character from the keypress, as it does any
+/// printable key.
+#[gpui::test]
+fn a_key_without_a_key_code_types_its_character(cx: &mut gpui::TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.update(|window, _| window.activate_window());
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx));
+    cx.run_until_parked();
+    let typed = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.terminal_view.initial_hint_dismissed.contains(&workbench.terminal_view.instances[0].id));
+    assert!(!typed(cx));
+    let keystroke = gpui::Keystroke { modifiers: gpui::Modifiers::default(), key: "aacute".into(), key_char: Some("á".into()) };
+    cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
+    cx.run_until_parked();
+    assert!(typed(cx), "aacute reached the terminal");
+}

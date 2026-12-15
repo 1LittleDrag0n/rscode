@@ -262,3 +262,30 @@ fn dragging_the_toc_sash_resizes_the_toc_and_stores_its_width(cx: &mut TestAppCo
     cx.run_until_parked();
     assert_eq!(toc_width(&workbench, cx), 150., "reopening starts at the stored width");
 }
+
+/// Clicking a text setting's input box focuses the box directly without the parent row's mouse-down stealing focus
+/// back to the settings tree (rscode#495).
+#[gpui::test]
+fn clicking_a_text_setting_input_focuses_it_and_writes_typed_text(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    cx.simulate_input("editor.fontFamily");
+    cx.executor().advance_clock(SEARCH_DELAY);
+    cx.run_until_parked();
+
+    let input = cx.debug_bounds("setting-text-editor.fontFamily").expect("the fontFamily text input");
+    cx.simulate_click(input.center(), gpui::Modifiers::none());
+    let editing_and_focused = workbench.update_in(cx, |workbench, window, _| {
+        (workbench.settings_editor.value.is_some(), workbench.settings_editor.value_focus.is_focused(window))
+    });
+    assert_eq!(editing_and_focused, (true, true), "clicking the text box enters edit mode and keeps focus");
+
+    cx.simulate_input("JetBrains Mono");
+    cx.executor().advance_clock(SLOW_UPDATE_DELAY);
+    cx.run_until_parked();
+    let written = workbench.read_with(cx, |workbench, _| workbench.settings.lock().unwrap().get_value(Some("editor.fontFamily"), &Default::default()));
+    assert_eq!(written, Some(json!("JetBrains Mono")));
+
+    // Clicking inside the already-active text box keeps it focused instead of bouncing focus back to the tree.
+    cx.simulate_click(input.center(), gpui::Modifiers::none());
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.settings_editor.value_focus.is_focused(window)));
+}

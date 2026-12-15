@@ -7,7 +7,7 @@ Extensions run in VS Code's own extension host, unchanged. The port is the other
 - The code is upstream's `src/vs/workbench/api/node` tree. `port/tools/build-exthost` copies upstream's `src`, applies `port/patches`, and bundles it into `out-exthost/`. The entry is `bootstrap-exthost.js`, added by `port/patches/src-bootstrap-exthost.patch`.
 - The patches are small and each has one reason. Most make the host run on Bun (`port/patches/src-extHostExtensionService.patch`, `port/patches/src-extensionHostProcess.patch`). `port/patches/src-extHostInertModules.patch` gives extensions inert telemetry modules. `port/patches/src-uncFsGuard.patch` adds the UNC allowlist check that Electron's Node has. `port/notes.md` ("Bun (1.4.5) as the extension host runtime") explains each Bun change.
 - The runtime is Bun. `--node` starts the same bundle on Node, which is the control when a problem can come from Bun. `exthost/src/lib.rs::Runtime` selects the executable.
-- One host per window. `exthost/src/lib.rs::ExtensionHost` owns the child process. Dropping it sends Terminate and kills the process.
+- One host per window. `exthost/src/lib.rs::ExtensionHost` owns the child process. Dropping it sends Terminate and kills the process. On Linux `exthost/src/lib.rs::host_command` also has the kernel kill the host when the app is killed and no drop runs (`port/notes.md`, "Bun (1.4.5) as the extension host runtime").
 
 **Do not** edit files in `upstream/`. To change host code, edit the file there, write the diff to `port/patches`, and restore the file (`port/notes.md`, "Layout").
 
