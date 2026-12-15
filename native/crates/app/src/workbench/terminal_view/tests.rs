@@ -414,3 +414,87 @@ fn a_key_without_a_key_code_types_its_character(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(typed(cx), "aacute reached the terminal");
 }
+
+/// rscode#99: a workbench at the right edge with one terminal scrolled to the top of 200 lines of output and
+/// `terminal.integrated.smoothScrolling` on, written to a temporary `User/settings.json` before the workbench
+/// loads it (the default test settings point at `/nonexistent/User`, where a write fails).
+fn terminal_with_smooth_scrolling(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, u32, &mut gpui::VisualTestContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-smooth-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "terminal.integrated.smoothScrolling": true }"#).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.simulate_resize(size(px(1024.), px(768.)));
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
+        workbench.execute_command("workbench.action.positionPanelRight", Vec::new(), window, cx);
+        let id = workbench.terminal_view.group_instances()[0][0];
+        let output: String = (0..200).map(|line| format!("Line {line}\r\n")).collect();
+        workbench.terminal_data(id, output.as_bytes(), window, cx);
+        workbench.terminal_view.instance_mut(id).unwrap().scroll(ghostty_vt::Scroll::Top);
+        cx.notify();
+        id
+    });
+    cx.run_until_parked();
+    (workbench, id, cx)
+}
+
+/// rscode#99 `terminal.integrated.smoothScrolling` (xtermTerminal.ts `smoothScrollDuration`): a physical mouse
+/// wheel notch (`ScrollDelta::Lines`) animates the scrollback scroll over the 125 ms smooth duration instead of
+/// jumping; at 40 ms the viewport is strictly between where it started and where it lands, and by 200 ms it has
+/// arrived and stays there.
+#[gpui::test]
+fn a_physical_mouse_wheel_scrolls_the_terminal_smoothly_with_smooth_scrolling(cx: &mut gpui::TestAppContext) {
+    let (workbench, id, cx) = terminal_with_smooth_scrolling(cx);
+    let start = viewport_y(&workbench, id, cx);
+    assert_eq!(start, 0, "the helper scrolled to the top");
+    let position = workbench.read_with(cx, |workbench, _| workbench.terminal_view.pane_bounds[&id].center());
+    // A physical wheel notch: several lines down out of the scrollback.
+    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Lines(gpui::point(0., -3.)), ..Default::default() });
+    cx.executor().advance_clock(std::time::Duration::from_millis(40));
+    cx.run_until_parked();
+    let middle = viewport_y(&workbench, id, cx);
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    let end = viewport_y(&workbench, id, cx);
+    assert!(start < middle && middle < end, "viewport_y {middle} strictly between {start} and {end} at 40 ms");
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(viewport_y(&workbench, id, cx), end, "the animation is done and the viewport stays");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.terminal_view.smooth_scrolling.is_empty()), "the animation is gone");
+}
+
+/// rscode#99: with `terminal.integrated.smoothScrolling` off (the default), the same physical wheel notch
+/// scrolls at once and no later clock advance moves the viewport any further.
+#[gpui::test]
+fn a_physical_mouse_wheel_scrolls_the_terminal_at_once_without_smooth_scrolling(cx: &mut gpui::TestAppContext) {
+    let (workbench, id, cx) = terminal_with_output_at_the_right_edge(cx);
+    let position = workbench.read_with(cx, |workbench, _| workbench.terminal_view.pane_bounds[&id].center());
+    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Lines(gpui::point(0., -3.)), ..Default::default() });
+    cx.run_until_parked();
+    let landed = viewport_y(&workbench, id, cx);
+    assert!(landed > 0, "the wheel scrolled out of the top at once, viewport_y {landed}");
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(viewport_y(&workbench, id, cx), landed, "no animation follows when the setting is off");
+}
+
+/// rscode#99: a trackpad scroll (`ScrollDelta::Pixels`) is not a physical wheel notch, so it stays immediate
+/// even with `terminal.integrated.smoothScrolling` on (xtermTerminal.ts `_isPhysicalMouseWheel`), and
+/// nothing later moves.
+#[gpui::test]
+fn a_trackpad_scroll_scrolls_the_terminal_at_once_with_smooth_scrolling(cx: &mut gpui::TestAppContext) {
+    let (workbench, id, cx) = terminal_with_smooth_scrolling(cx);
+    let position = workbench.read_with(cx, |workbench, _| workbench.terminal_view.pane_bounds[&id].center());
+    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-800.))), ..Default::default() });
+    cx.run_until_parked();
+    let landed = viewport_y(&workbench, id, cx);
+    assert!(landed > 0, "the trackpad scroll landed at once, viewport_y {landed}");
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(viewport_y(&workbench, id, cx), landed, "no animation follows a trackpad scroll");
+}
