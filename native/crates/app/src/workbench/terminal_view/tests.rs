@@ -422,7 +422,7 @@ fn terminal_with_smooth_scrolling(cx: &mut gpui::TestAppContext) -> (gpui::Entit
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-smooth-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-smooth-{}-{}", std::process::id(), crate::test_name()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     std::fs::write(dir.join("User/settings.json"), r#"{ "terminal.integrated.smoothScrolling": true }"#).unwrap();
@@ -497,4 +497,27 @@ fn a_trackpad_scroll_scrolls_the_terminal_at_once_with_smooth_scrolling(cx: &mut
     cx.executor().advance_clock(std::time::Duration::from_millis(300));
     cx.run_until_parked();
     assert_eq!(viewport_y(&workbench, id, cx), landed, "no animation follows a trackpad scroll");
+}
+
+/// rscode#99: a second physical notch during an animation restarts from the current position
+/// (scrollable.ts `combine`), so reversing mid-animation returns toward the top instead of stopping
+/// halfway, and a further notch in the same direction continues without jumping at the old deadline.
+#[gpui::test]
+fn a_second_physical_notch_mid_animation_restarts_from_the_current_position(cx: &mut gpui::TestAppContext) {
+    let (workbench, id, cx) = terminal_with_smooth_scrolling(cx);
+    assert_eq!(viewport_y(&workbench, id, cx), 0, "the helper scrolled to the top");
+    let position = workbench.read_with(cx, |workbench, _| workbench.terminal_view.pane_bounds[&id].center());
+    // Notch down: starts animating toward the bottom.
+    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Lines(gpui::point(0., -3.)), ..Default::default() });
+    cx.executor().advance_clock(std::time::Duration::from_millis(40));
+    cx.run_until_parked();
+    let middle = viewport_y(&workbench, id, cx);
+    assert!(middle > 0, "the first notch is animating, viewport_y {middle}");
+    // Reverse notch: must head back up toward 0, not stop where it stands.
+    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Lines(gpui::point(0., 3.)), ..Default::default() });
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    let reversed = viewport_y(&workbench, id, cx);
+    assert!(reversed < middle, "the reverse notch returned toward the top: {reversed} below {middle}");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.terminal_view.smooth_scrolling.is_empty()), "the restarted animation is done");
 }

@@ -7,7 +7,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
@@ -34,6 +34,7 @@ use crate::terminal::keys::{self, KeyResult};
 use crate::terminal::mouse::{self, MouseAction};
 use crate::terminal::profiles::{self, Profile};
 use crate::terminal::pty::PtyEvent;
+use crate::editor::smooth_scroll::SmoothScroll;
 use crate::terminal::skip_shell::DEFAULT_COMMANDS_TO_SKIP_SHELL;
 use crate::terminal::{ShellLaunchConfig, TerminalInstance, create_environment};
 
@@ -64,15 +65,9 @@ const TERMINAL_SMOOTH_FRAME: Duration = Duration::from_millis(8);
 /// `pane_bounds` (the shared `scroll_remainder` is a deliberate single fraction, but each pane animates its own
 /// viewport, so the animations must not share state).
 pub(super) struct TerminalSmoothScroll {
-    /// The viewport row (history lines from the top) the animation started at; `applied` leaves it only by the
-    /// animation's own integer steps.
-    from: i64,
-    /// Where it lands: the running animation's target plus the notch's lines, clamped to the scrollback.
-    to: i64,
-    /// Rows on screen, the easing's viewport (`SmoothScrollingOperation` skips the middle past 2.5 views).
-    viewport_rows: f32,
-    /// When it started, on the background executor's clock so `advance_clock` tests drive it.
-    start: Instant,
+    /// The verified editor easing (`SmoothScrollingOperation.start`/`tick`, 10 ms head start over 135 ms): the
+    /// viewport row is its `top`, fixed with its viewport when the animation starts.
+    animation: SmoothScroll,
     /// The viewport row the last frame applied; a different one (a scrollbar drag, a trackpad notch, new output
     /// pushing the history) means something else took over and the animation ends.
     applied: i64,
@@ -2104,15 +2099,8 @@ impl Workbench {
             self.terminal_view.smooth_scrolling.remove(&id);
         }
         let bounds = self.terminal_view.pane_bounds.get(&id).copied();
-        // Snapshot the setting, any running animation and the viewport before borrowing the instance mutably
-        // (the animation map is disjoint from the instance, but the borrow checker cannot see through
-        // `instance_mut`).
+        // The setting is read before the mutable instance borrow below (`setting` locks the whole workbench).
         let smooth_setting = self.setting("terminal.integrated.smoothScrolling") == true;
-        let running_snapshot = self.terminal_view.smooth_scrolling.get(&id).map(|running| (running.from, running.to, running.applied, running.start));
-        let viewport_snapshot = self.terminal_view.instance(id).map(|instance| {
-            let history = instance.term.history_size() as i64;
-            (history, history - instance.term.display_offset() as i64, instance.term.screen_lines() as f32)
-        });
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
         let mode = instance.term.mode();
         let up = whole > 0.;
@@ -2136,39 +2124,38 @@ impl Workbench {
             if smooth {
                 // `viewportY` counts from the first scrollback line; `display_offset` is the distance from
                 // the bottom, so the current row is `history - offset`. Scroll::Delta(n) moves it by -n
-                // (the ghostty viewport delta is negated), hence the target below.
-                let (history, current, viewport_rows) = viewport_snapshot.unwrap_or((0, 0, 0.));
-                let running = match running_snapshot {
-                    Some((r_from, r_to, r_applied, r_start)) if r_applied == current => Some((r_from, r_to, r_start)),
-                    _ => None,
-                };
-                let (from0, base) = match running {
-                    Some((r_from, r_to, _)) => (r_from, r_to),
-                    _ => (current, current),
-                };
+                // (the ghostty viewport delta is negated), hence the target below. Read the term first: the
+                // map below is disjoint from the instance, but `instance_mut` hides that from the checker.
+                let history = instance.term.history_size() as i64;
+                let current = history - instance.term.display_offset() as i64;
+                let viewport_rows = instance.term.screen_lines() as f32;
+                // scrollable.ts `combine`: a notch during an animation continues from its target, then
+                // restarts from the current position with a new start -- so a reverse notch returns all the
+                // way instead of stopping halfway, and a further notch down does not jump at the deadline.
+                let running = self
+                    .terminal_view
+                    .smooth_scrolling
+                    .get(&id)
+                    .filter(|running| running.applied == current)
+                    .map(|running| running.animation.to.0 as i64);
+                let base = running.unwrap_or(current);
                 let target = (base - signed).clamp(0, history);
-                if target == current && running.is_none() {
-                    // Already there and nothing running: nothing to animate.
-                } else if target == from0 {
-                    // The notch undid the animation: end it where it stands (the frame driver exits with it).
+                if target == current {
                     self.terminal_view.smooth_scrolling.remove(&id);
                 } else {
-                    // Reuse the verified scrollable easing verbatim (125 ms, composed past 2.5 views;
-                    // `list_tree::smooth_scroll_position`): frame directly from `now` with
-                    // `SMOOTH_SCROLLING_TIME`, as the editor's driver does. A retargeted animation keeps its
-                    // `from` and start, so it continues from where it began at the current clock.
-                    let now = cx.background_executor().now();
-                    let (from, start) = match running {
-                        Some((r_from, _, r_start)) => (r_from, r_start),
-                        _ => (current, now),
-                    };
+                    let animation = SmoothScroll::start(
+                        (current as f32, 0.),
+                        (target as f32, 0.),
+                        (viewport_rows, 0.),
+                        cx.background_executor().now(),
+                    );
                     let frames = cx.spawn(async move |workbench, cx| {
                         loop {
                             cx.background_executor().timer(TERMINAL_SMOOTH_FRAME).await;
                             let Ok(true) = workbench.update(cx, |workbench, cx| workbench.terminal_smooth_scroll_frame(id, cx)) else { break };
                         }
                     });
-                    self.terminal_view.smooth_scrolling.insert(id, TerminalSmoothScroll { from, to: target, viewport_rows, start, applied: current, _frames: frames });
+                    self.terminal_view.smooth_scrolling.insert(id, TerminalSmoothScroll { animation, applied: current, _frames: frames });
                 }
             } else {
                 instance.scroll(Scroll::Delta(signed as i32));
@@ -2182,13 +2169,9 @@ impl Workbench {
     /// setting was turned off (snapping to the target first), or the instance is gone. Returns whether it runs on.
     fn terminal_smooth_scroll_frame(&mut self, id: u32, cx: &mut Context<Self>) -> bool {
         let Some(running) = self.terminal_view.smooth_scrolling.get(&id) else { return false };
-        if self.terminal_view.instance(id).is_none() {
-            self.terminal_view.smooth_scrolling.remove(&id);
-            return false;
-        }
         if self.setting("terminal.integrated.smoothScrolling") != true {
             // The setting was turned off mid-animation: land on the target rather than stopping halfway.
-            let target = running.to;
+            let target = running.animation.to.0 as i64;
             if let Some(instance) = self.terminal_view.instance_mut(id) {
                 let history = instance.term.history_size() as i64;
                 let current = history - instance.term.display_offset() as i64;
@@ -2201,7 +2184,7 @@ impl Workbench {
             cx.notify();
             return false;
         }
-        let (from, to, viewport_rows, start, applied) = (running.from, running.to, running.viewport_rows, running.start, running.applied);
+        let (animation, applied) = (running.animation, running.applied);
         let Some(instance) = self.terminal_view.instance_mut(id) else {
             self.terminal_view.smooth_scrolling.remove(&id);
             return false;
@@ -2213,26 +2196,18 @@ impl Workbench {
             self.terminal_view.smooth_scrolling.remove(&id);
             return false;
         }
-        let to = to.clamp(0, history);
-        let elapsed = cx.background_executor().now().saturating_duration_since(start);
-        let completion = elapsed.as_secs_f32() / crate::editor::smooth_scroll::SMOOTH_SCROLLING_TIME.as_secs_f32();
-        let done = completion >= 1.;
-        // Reuse the verified easing: `list_tree::smooth_scroll_position` is the same `SmoothScrollingOperation`
-        // curve the editor runs. Quantize to integer lines (ghostty scrolls by whole lines).
-        let eased = if done { to as f32 } else { crate::list_tree::smooth_scroll_position(from as f32, to as f32, viewport_rows, completion) };
-        let next = eased.round() as i64;
+        // The verified easing, ticked verbatim: quantize to integer lines (ghostty scrolls by whole lines).
+        let (row, _, done) = animation.tick(cx.background_executor().now());
+        let next = (row.round() as i64).clamp(0, history);
         if next != current {
             instance.scroll(Scroll::Delta((current - next) as i32));
+            cx.notify();
         }
-        let screen_rows = instance.term.screen_lines() as f32;
         if done {
             self.terminal_view.smooth_scrolling.remove(&id);
         } else if let Some(running) = self.terminal_view.smooth_scrolling.get_mut(&id) {
-            running.applied = next.clamp(0, history);
-            running.to = to;
-            running.viewport_rows = screen_rows.max(viewport_rows);
+            running.applied = next;
         }
-        cx.notify();
         !done
     }
 
