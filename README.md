@@ -61,7 +61,7 @@ Release builds with default settings, the same built-in extensions in RSCode and
 ## Coverage
 
 <!-- coverage:start -->
-**636 of 638 items done (99%).** 440 of the 442 parts of VS Code 1.150.0 the port covers match upstream 1:1. The other 2 work, with open gaps listed below. 156 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+**637 of 639 items done (99%).** 440 of the 442 parts of VS Code 1.150.0 the port covers match upstream 1:1. The other 2 work, with open gaps listed below. 156 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
@@ -96,7 +96,7 @@ pie showData
 
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
-| M23 Linux | 34 | 0 | `████████████████████` 100% |
+| M23 Linux | 35 | 0 | `████████████████████` 100% |
 | M24 Windows | 36 | 0 | `████████████████████` 100% |
 | M21 uplift | 54 | 0 | `████████████████████` 100% |
 | M29 uplift | 72 | 0 | `████████████████████` 100% |
