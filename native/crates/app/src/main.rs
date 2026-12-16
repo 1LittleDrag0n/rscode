@@ -233,6 +233,7 @@ fn main() -> anyhow::Result<()> {
     if cli_start {
         std::process::exit(cli::main(args, &user_data, &working_dir, &app_root));
     }
+    log_panics_to(exthost::session::window_logs_path(&user_data).parent().expect("a session folder").join("main.log"));
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
         println!("{}", cli::version_message());
         return Ok(());
@@ -776,6 +777,31 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
 
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.
 static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| version_for_quality(product::quality()));
+
+/// A panic in an AppKit or Win32 callback cannot unwind and aborts the app, and the crash report has no message
+/// (rscode#539): the message and its backtrace go to the session's main.log too, as Electron's main process logs there.
+fn log_panics_to(main_log: PathBuf) {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default(info);
+        let thread = std::thread::current();
+        let message = format!("thread '{}' {info}\n{}", thread.name().unwrap_or("<unnamed>"), std::backtrace::Backtrace::force_capture());
+        output::logger::LogFile { path: main_log.clone(), rotating: true, formatted: true }.append(5, &message);
+    }));
+}
+
+#[test]
+fn a_panic_is_written_to_the_main_log() {
+    let main_log = std::env::temp_dir().join(format!("rscode-panic-log-{}/main.log", std::process::id()));
+    let previous = std::panic::take_hook();
+    log_panics_to(main_log.clone());
+    let _ = std::thread::Builder::new().name("panicking".into()).spawn(|| panic!("index out of bounds")).unwrap().join();
+    std::panic::set_hook(previous);
+    let text = std::fs::read_to_string(&main_log).unwrap();
+    std::fs::remove_dir_all(main_log.parent().unwrap()).unwrap();
+    assert!(text.contains("[error] thread 'panicking' panicked at crates/app/src/main.rs:"), "{text}");
+    assert!(text.contains("index out of bounds"), "{text}");
+}
 
 fn version_for_quality(quality: Option<&str>) -> String {
     match quality {
