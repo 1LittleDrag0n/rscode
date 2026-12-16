@@ -132,6 +132,35 @@ fn editor_scroll_frame_time() {
     fixture.measure("Editor, 20000 lines", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
 }
 
+#[test]
+#[ignore]
+fn editor_among_notebook_tabs_scroll_frame_time() {
+    let mut fixture = fixture("editor-notebook-tabs", "{}");
+    let folder = fixture.dir.join("folder");
+    let cells: Vec<Value> = (0..60)
+        .map(|index| match index % 3 {
+            0 => json!({ "cellKind": 1, "language": "markdown", "source": format!("## Section {index}\n\nText of section {index}."), "outputs": [], "metadata": {} }),
+            _ => json!({ "cellKind": 2, "language": "python", "source": (0..12).map(|line| format!("value_{index}_{line} = compute({line})")).collect::<Vec<_>>().join("\n"), "outputs": [], "metadata": {} }),
+        })
+        .collect();
+    fixture
+        .window
+        .update(&mut fixture.cx, |workbench, window, cx| {
+            for notebook in 0..8 {
+                let uri = json!({ "scheme": "untitled", "authority": "", "path": format!("Untitled-{notebook}.ipynb"), "query": "", "fragment": "" });
+                let key = crate::notebook::uri_string(&uri);
+                workbench.host.notebooks.held.push(key.clone());
+                workbench.add_notebook(uri.clone(), "jupyter-notebook", &json!({ "cells": cells, "metadata": {} }), false, cx);
+                workbench.show_notebook(&key, &json!({}), window, cx).unwrap();
+                workbench.host.notebooks.held.clear();
+            }
+            workbench.open_file(folder.join("large.ts"), true, window, cx);
+        })
+        .unwrap();
+    fixture.cx.run_until_parked();
+    fixture.measure("Editor among 8 notebook tabs", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
+}
+
 /// The editor of `editor_scroll_frame_time` tokenized by VS Code's tree-sitter grammar, its parse done.
 #[test]
 #[ignore]
