@@ -658,12 +658,21 @@ impl Native {
         content.add_script(&UserScript::new(BRIDGE_SCRIPT, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
 
         let web = webkit2gtk::WebView::builder().web_context(&context).user_content_manager(&content).build();
-        let page = web.downgrade();
+        // The host of the committed page: `uri()` names a requested page from the start of its load, while the old document
+        // still runs, so only `Committed` says which document is the one posting.
+        let committed = Rc::new(RefCell::new(None::<String>));
+        web.connect_load_changed({
+            let committed = committed.clone();
+            move |web, event| {
+                if event == webkit2gtk::LoadEvent::Committed {
+                    *committed.borrow_mut() = web.uri().and_then(|uri| Some(url::Url::parse(&uri).ok()?.host_str()?.to_ascii_lowercase()));
+                }
+            }
+        });
         content.connect_script_message_received(Some(MESSAGE_HANDLER), move |_, result| {
             // Only the host page talks to the workbench, not a site the top frame navigated to, as windows.rs checks the source.
             // shortcut: WebKitGTK 2.x gives no sender frame, so a cross-origin subframe of the host page is not told apart; check the frame once the API has it.
-            let host = page.upgrade().and_then(|web| web.uri()).and_then(|uri| Some(url::Url::parse(&uri).ok()?.host_str()?.to_ascii_lowercase()));
-            if !host.is_some_and(|host| is_subdomain(&host, HOST_SITE)) {
+            if !committed.borrow().as_deref().is_some_and(|host| is_subdomain(host, HOST_SITE)) {
                 return;
             }
             let Some(text) = result.js_value().map(|value| value.to_string()) else { return };
