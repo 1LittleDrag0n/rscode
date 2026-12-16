@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -119,16 +120,64 @@ def download(directory, arch, kind):
     return package
 
 
+def wait_for_install(process):
+    if not sys.stdout.isatty() or os.getenv("TERM") == "dumb":
+        return process.wait()
+    frames = glyph("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "|/-\\")
+    start = time.monotonic()
+    frame = 0
+    line = ""
+    try:
+        while True:
+            try:
+                return process.wait(timeout=0.12)
+            except subprocess.TimeoutExpired:
+                minutes, seconds = divmod(int(time.monotonic() - start), 60)
+                indent = " " * (12 if width() >= 42 else 4)
+                line = f"{indent}{frames[frame % len(frames)]}  {minutes:02}:{seconds:02}"
+                print("\r" + paint(line, ORANGE), end="", flush=True)
+                frame += 1
+    finally:
+        if line:
+            print("\r" + " " * len(line) + "\r", end="", flush=True)
+
+
+def execute(args, name):
+    # A file keeps memory bounded even for verbose installers. Keep it only on failure.
+    with (
+        tempfile.TemporaryFile() as output,
+        subprocess.Popen(
+            args, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT
+        ) as process,
+    ):
+        try:
+            code = wait_for_install(process)
+        except BaseException:
+            process.kill()
+            raise
+        if code:
+            output.seek(0)
+            with tempfile.NamedTemporaryFile(prefix="rscode-", suffix=".log", delete=False) as log:
+                shutil.copyfileobj(output, log)
+            raise ValueError(f"{name} failed (exit {code}). See {log.name} for details.")
+
+
 def run(*args):
     command = list(args[1:] if args[0] == "sudo" else args)
     tool = Path(command[0]).stem
+    name = {"brew": "Homebrew", "winget": "WinGet", "scoop": "Scoop"}.get(tool, tool)
     if tool == "mv":
         status("Install", "Moving RSCode to Applications")
     elif tool == "scoop" and command[1] == "bucket":
         status("Scoop", "Adding the Extras bucket")
     else:
-        status("Install", f"Installing RSCode with {tool}")
-    subprocess.run(args, check=True)
+        status("Install", f"Installing RSCode with {name}")
+
+    # Keep native transaction summaries and confirmation prompts visible.
+    if tool in ("apt-get", "dnf", "flatpak", "snap", "mv"):
+        subprocess.run(args, check=True)
+    else:
+        execute(args, name)
 
 
 def macos(arch):
@@ -142,8 +191,13 @@ def macos(arch):
     with tempfile.TemporaryDirectory() as tmp:
         package = download(Path(tmp), arch, "zip")
         app = Path(tmp) / "RSCode.app"
-        subprocess.run(["ditto", "-x", "-k", package, tmp], check=True)
-        subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+        status("Extract", "Unpacking RSCode")
+        execute(["ditto", "-x", "-k", package, tmp], "Extraction")
+        status("Verify", "Checking the app signature")
+        execute(
+            ["codesign", "--verify", "--deep", "--strict", app],
+            "Signature verification",
+        )
         prefix = [] if os.access(destination.parent, os.W_OK) else ["sudo"]
         run(*prefix, "mv", "-n", app, destination)
         if app.exists():
@@ -169,16 +223,25 @@ def windows(arch):
         options = ["--id", WINGET_ID, "--exact", "--source", "winget"]
         if (
             subprocess.run(
-                ["winget", "show", *options], check=False, stdout=subprocess.DEVNULL
+                ["winget", "show", *options, "--disable-interactivity"],
+                check=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             ).returncode
             == 0
         ):
-            run("winget", "install", *options)
+            run("winget", "install", *options, "--disable-interactivity")
             return "Open RSCode from Start."
         status("WinGet", "Package unavailable. Checking Scoop.")
     scoop = shutil.which("scoop")
     if scoop:
-        buckets = subprocess.check_output([scoop, "bucket", "list"], text=True, errors="replace")
+        buckets = subprocess.check_output(
+            [scoop, "bucket", "list"],
+            text=True,
+            errors="replace",
+            stderr=subprocess.DEVNULL,
+        )
         if not re.search(r"(?im)^\s*extras\s", buckets):
             run(scoop, "bucket", "add", "extras")
         run(scoop, "install", "extras/rscode")

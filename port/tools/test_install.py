@@ -3,6 +3,8 @@ import io
 import json
 import os
 import runpy
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -45,8 +47,9 @@ class InstallerTest(unittest.TestCase):
 
     @patch("os.path.lexists", return_value=False)
     @patch("os.access", return_value=True)
-    @patch("subprocess.run")
-    def test_mac_zip(self, execute, access, exists):
+    def test_mac_zip(self, access, exists):
+        execute = Mock()
+        patch.dict(installer, execute=execute).start()
         self.which.side_effect = lambda command: None
         installer["macos"]("arm64")
         tmp, arch, kind = self.download.call_args.args
@@ -102,6 +105,42 @@ class InstallerTest(unittest.TestCase):
     def test_linux_native(self, uid, distro):
         installer["linux"]("arm64")
         self.run.assert_called_once_with("sudo", "dnf", "install", self.download.return_value)
+
+
+class WrapperTest(unittest.TestCase):
+    def test_command_output_only_saved_on_failure(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("tempfile.tempdir", folder),
+            patch("sys.stdout", new_callable=io.StringIO) as output,
+        ):
+            command = [
+                sys.executable,
+                "-c",
+                "import sys; print('out'); print('err', file=sys.stderr)",
+            ]
+            installer["execute"](command, "Homebrew")
+            self.assertEqual(list(Path(folder).iterdir()), [])
+            command[-1] += "; sys.exit(7)"
+            with self.assertRaisesRegex(ValueError, "Homebrew failed") as failure:
+                installer["execute"](command, "Homebrew")
+            (log,) = Path(folder).iterdir()
+            self.assertIn(str(log), str(failure.exception))
+            self.assertCountEqual(log.read_text().splitlines(), ["out", "err"])
+            self.assertEqual(output.getvalue(), "")
+
+    @patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"})
+    @patch("sys.stdout", new_callable=io.StringIO)
+    def test_brew_spinner(self, output):
+        output.isatty = lambda: True
+        with patch("subprocess.Popen") as popen:
+            process = popen.return_value.__enter__.return_value
+            process.wait.side_effect = [subprocess.TimeoutExpired("brew", 1), 0]
+            installer["run"]("brew", "install", "--cask", "rscode")
+            self.assertEqual(popen.call_args.kwargs["stderr"], subprocess.STDOUT)
+        self.assertIn("Installing RSCode with Homebrew", output.getvalue())
+        self.assertIn("00:00", output.getvalue())
+        self.assertTrue(output.getvalue().endswith("\r"))
 
 
 class TerminalTest(unittest.TestCase):
