@@ -1,11 +1,9 @@
 import { expect, test } from 'bun:test';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { bundleBuiltin, copyHoisted, packageNotice } from './app-files.ts';
-import { inertPackages } from './shipped-files.ts';
-import { vscodeSrc } from './vscode-src.ts';
+import { copyHoisted, writeDistEntry } from './app-files.ts';
 
 // A pnpm store: each package in .pnpm/<name>@<version>/node_modules/<name>, its dependencies linked beside it.
 function pnpmPackage(store: string, name: string, version: string, dependencies: Record<string, string>) {
@@ -62,80 +60,16 @@ test('copyHoisted keeps the root version when a different version is visited fir
 	}
 });
 
-// An upstream extensions folder whose esbuild-extension-common.mts `run` is `runSource`, with one built-in, `fake`.
-function fakeExtensions(runSource: string) {
-	const tmp = mkdtempSync(join(tmpdir(), 'bundle-'));
-	const extension = join(tmp, 'extensions/fake');
-	mkdirSync(join(extension, 'src'), { recursive: true });
-	writeFileSync(join(extension, 'package.json'), JSON.stringify({ name: 'fake', main: './out/extension' }));
-	writeFileSync(join(tmp, 'extensions/esbuild-extension-common.mts'), runSource);
-	return { tmp, extension, target: join(tmp, 'app/extensions/fake') };
-}
-
-test('bundleBuiltin fails when the build writes no bundle, as runBuild logs its errors without throwing', async () => {
-	const { tmp, extension, target } = fakeExtensions('export async function run() {}');
-	await expect(bundleBuiltin(extension, target)).rejects.toThrow('esbuild wrote no dist/extension.js for fake');
-	rmSync(tmp, { recursive: true, force: true });
+test('writeDistEntry gives typescript-language-features the dist/extension.js vue.volar resolves, loading out (rscode#422)', () => {
+	const extension = mkdtempSync(join(tmpdir(), 'dist-entry-'));
+	try {
+		mkdirSync(join(extension, 'out'));
+		writeFileSync(join(extension, 'out/extension.js'), 'exports.from = "out";');
+		writeDistEntry(extension);
+		// vue.volar 3.4.1 extensions/vscode/src/extension.ts `patchTypeScriptExtension` resolves this path.
+		const entry = require.resolve('./dist/extension.js', { paths: [extension] });
+		expect(require(entry).from).toBe('out');
+	} finally {
+		rmSync(extension, { recursive: true, force: true });
+	}
 });
-
-test('bundleBuiltin keeps the inert packages external, points main at dist and returns the inlined packages', async () => {
-	const { tmp, extension, target } = fakeExtensions(`
-		import { mkdirSync, writeFileSync } from 'node:fs';
-		import { join } from 'node:path';
-		export async function run(config, args) {
-			globalThis.bundleOptions = config.additionalOptions;
-			const dist = join(args[args.indexOf('--outputRoot') + 1], 'dist');
-			mkdirSync(dist, { recursive: true });
-			writeFileSync(join(dist, 'extension.js'), '');
-			const inputs = { 'src/extension.ts': {}, '../node_modules/.pnpm/semver@7.5.2/node_modules/semver/index.js': {}, '../node_modules/@vscode/sync-api-client/lib/main.js': {} };
-			for (const plugin of config.additionalOptions.plugins) plugin.setup({ onEnd: callback => callback({ metafile: { inputs } }) });
-		}`);
-	const semver = join(tmp, 'extensions/node_modules/.pnpm/semver@7.5.2/node_modules/semver');
-	const syncApiClient = join(tmp, 'extensions/node_modules/@vscode/sync-api-client');
-	mkdirSync(semver, { recursive: true });
-	mkdirSync(syncApiClient, { recursive: true });
-	const inlined = await bundleBuiltin(extension, target);
-	const options = (globalThis as { bundleOptions?: { external: string[]; sourcemap: boolean } }).bundleOptions!;
-	expect(options.external).toEqual(['vscode', '@vscode/internal-github', ...inertPackages]);
-	expect(options.sourcemap).toBe(false);
-	expect(JSON.parse(readFileSync(join(target, 'package.json'), 'utf8')).main).toBe('./dist/extension');
-	expect([...inlined]).toEqual([['semver', realpathSync(semver)], ['@vscode/sync-api-client', realpathSync(syncApiClient)]]);
-	rmSync(tmp, { recursive: true, force: true });
-});
-
-// Upstream's extensions folder after its pnpm install, as package-app and package-linux take it.
-const typescriptFeatures = join(vscodeSrc, 'extensions/typescript-language-features');
-test.skipIf(!existsSync(join(vscodeSrc, 'extensions/node_modules/esbuild')))('typescript-language-features ships bundled as upstream ships it, with the dist/extension.js and the text vue.volar looks for (rscode#422)', async () => {
-	// require.resolve gives the real path: tmpdir() is a link on macOS.
-	const target = realpathSync(mkdtempSync(join(tmpdir(), 'bundle-')));
-	const inlined = await bundleBuiltin(typescriptFeatures, target);
-	// vue.volar 3.4.1 extensions/vscode/src/extension.ts `patchTypeScriptExtension`: the path it resolves, then the
-	// patterns its module transform rewrites, which only the minified bundle has.
-	expect(require.resolve('./dist/extension.js', { paths: [target] })).toBe(join(target, 'dist/extension.js'));
-	const code = readFileSync(join(target, 'dist/extension.js'), 'utf8');
-	const id = String.raw`[\w$]+(?:\.[\w$]+)?`;
-	for (const pattern of [
-		String.raw`"javascriptreact",${id}=\[${id},${id},${id},${id}\]`,
-		String.raw`\.languages\.match\(\[${id},${id},${id},${id}\]`,
-		String.raw`\.languages\.match\(\[${id},${id}\]`,
-		String.raw`registerExtensionLanguageProvider\(${id},${id}\)\{`,
-		String.raw`.RelativePattern\(${id},"\*\*\/\*\.\{ts,tsx,js,jsx`,
-		String.raw`"--globalPlugins",[\w$]+\.plugins`,
-	]) {
-		expect(code).toMatch(new RegExp(pattern));
-	}
-	// The telemetry packages are required, so the host serves its inert copies, and their endpoints are not inlined.
-	for (const name of inertPackages) {
-		expect(code).toContain(`require("${name}")`);
-	}
-	expect(code).not.toContain('browser.events.data.microsoft.com');
-	expect(code).not.toContain('exp-tas.com');
-	expect(existsSync(join(target, 'dist/extension.js.map'))).toBe(false);
-	expect([...inlined.keys()]).toContain('semver');
-	expect([...inlined.keys()].filter(name => inertPackages.includes(name))).toEqual([]);
-	// Their notices go to ThirdPartyNotices.txt: each has a license file.
-	for (const [name, path] of inlined) {
-		expect(packageNotice(name, path)).toContain(name);
-	}
-	rmSync(target, { recursive: true, force: true });
-}, 120_000);

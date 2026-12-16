@@ -5,7 +5,7 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { inertPackages, packageDirs, portBuiltins, shippedBuiltins, treeSitterLanguages } from './shipped-files.ts';
 import { copyTsrs } from './tsrs/package.ts';
 import { vscodeSrc } from './vscode-src.ts';
@@ -104,10 +104,10 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		}
 		return copied;
 	};
-	// Upstream bundles every built-in and ships no node_modules; the port runs the unbundled `out` (all but
-	// `bundledBuiltins`), so it ships the dependencies that code loads (mermaid-markdown-features' are inputs of its
-	// prebuilt webviews, 300 MB), dev ones included: the bundle inlines them (markdown-language-features'
-	// `@vscode/hubrpc`). A package named as a Node module (emmet's `util`) never loads.
+	// Upstream bundles every built-in and ships no node_modules; the port runs the unbundled `out`, so it ships the
+	// dependencies that code loads (mermaid-markdown-features' are inputs of its prebuilt webviews, 300 MB), dev ones
+	// included: the bundle inlines them (markdown-language-features' `@vscode/hubrpc`). A package named as a Node module
+	// (emmet's `util`) never loads.
 	const linkLoadedDependencies = (source: string, target: string) => {
 		const manifest = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'));
 		const code = [...new Bun.Glob('**/*.{js,cjs,mjs}').scanSync(target)].map(file => readFileSync(join(target, file), 'utf8')).join('\n');
@@ -116,17 +116,9 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	};
 
 	const skipped = /(^|[/\\])(src|test|tests|node_modules|\.vscode)([/\\]|$)|\.(ts|map)$/;
-	const builtOutput = /^(out|dist)([/\\]|$)/;
-	const inlinedPackages = new Map<string, string>();
 	for (const extension of shippedBuiltins(extensionsDir)) {
 		const target = join(app, 'extensions', basename(extension));
-		const bundled = bundledBuiltins.includes(basename(extension));
-		cpSync(extension, target, { recursive: true, filter: source => !skipped.test(relative(extension, source)) && !(bundled && builtOutput.test(relative(extension, source))) });
-		if (bundled) {
-			for (const [name, path] of await bundleBuiltin(extension, target)) {
-				inlinedPackages.set(name, path);
-			}
-		}
+		cpSync(extension, target, { recursive: true, filter: source => !skipped.test(relative(extension, source)) });
 		for (const dir of packageDirs(target)) {
 			linkLoadedDependencies(join(extension, dir), join(target, dir));
 		}
@@ -142,6 +134,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	const tsExtension = join(app, 'extensions/typescript-language-features');
 	install(join(extensionsDir, 'json-language-features'), ['vscode-languageclient'], tsExtension);
 	const tsrs = await copyTsrs(tsExtension, platform, arch);
+	writeDistEntry(tsExtension);
 	install(extensionsDir, ['typescript'], join(app, 'extensions'));
 	// The extension host bundle keeps its packages external; codicons and ripgrep are read by the workbench and search,
 	// vscode-languagedetection by the language detection worker.
@@ -153,10 +146,6 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	let notices = readFileSync(join(vscodeSrc, 'ThirdPartyNotices.txt'), 'utf8');
 	notices += packageNotice('tsrs', tsrs);
 	for (const [name, path] of install(vscodeSrc, guessPackages, app)) {
-		notices += packageNotice(name, path);
-	}
-	// A bundled built-in's packages ship inside its bundle, without their license files.
-	for (const [name, path] of inlinedPackages) {
 		notices += packageNotice(name, path);
 	}
 	// VS Code's tree-sitter grammars (app/src/languages/grammars.rs) and their highlights queries where upstream ships
@@ -186,64 +175,22 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	return copiedEntries;
 }
 
-// The built-ins that ship bundled, as upstream's release build ships every built-in: other extensions resolve
-// typescript-language-features' dist/extension.js (vue.volar, rscode#422).
-export const bundledBuiltins = ['typescript-language-features'];
-
-// Bundles the built-in at `extension` into `target`/dist with upstream's esbuild script
-// (extensions/esbuild-extension-common.mts `run`, with the entry point of the extension's esbuild.mts) and points `main`
-// there, as build/lib/extensions.ts `fromLocalEsbuild` and `fromLocal` do. The packages the extension host serves inert
-// stay external, so `require` still gets the inert copies (port/notes.md "Milestone 19"), and no source map is written,
-// as no .map file ships. Returns the packages the bundle inlines, name -> folder.
-export async function bundleBuiltin(source: string, target: string) {
-	// The import below and esbuild's absWorkingDir take absolute paths only.
-	const extension = resolve(source);
-	const { run } = await import(join(extension, '../esbuild-extension-common.mts'));
-	let inputs: string[] = [];
-	await run({
-		platform: 'node',
-		entryPoints: { extension: join(extension, 'src/extension.ts') },
-		srcDir: join(extension, 'src'),
-		outdir: join(extension, 'dist'),
-		additionalOptions: {
-			absWorkingDir: extension,
-			external: ['vscode', '@vscode/internal-github', ...inertPackages],
-			sourcemap: false,
-			metafile: true,
-			plugins: [{ name: 'inputs', setup: (build: { onEnd(callback: (result: { metafile?: { inputs: object } }) => void): void }) => build.onEnd(result => { inputs = Object.keys(result.metafile?.inputs ?? {}); }) }],
-		},
-	}, ['--outputRoot', target]);
-	// esbuild-common.mts `runBuild` logs a failed build and sets the exit code without throwing. An upstream tree installed
-	// on another OS has no esbuild binary for this one (the Studio's Linux container): ESBUILD_BINARY_PATH names one.
-	if (!existsSync(join(target, 'dist/extension.js'))) {
-		throw new Error(`esbuild wrote no dist/extension.js for ${basename(extension)}: see its error above`);
-	}
-	const manifest = JSON.parse(readFileSync(join(extension, 'package.json'), 'utf8'));
-	manifest.main = manifest.main.replace('/out/', '/dist/');
-	writeFileSync(join(target, 'package.json'), JSON.stringify(manifest, null, '\t'));
-	const packages = new Map<string, string>();
-	for (const input of inputs) {
-		// The package folder is the path up to the last node_modules/<name> or node_modules/@scope/<name>.
-		const folder = /^(.*node_modules[/\\]((?:@[^/\\]+[/\\])?[^/\\]+))[/\\]/.exec(input);
-		if (folder) {
-			packages.set(folder[2].replace(/\\/g, '/'), realpathSync(join(extension, folder[1])));
-		}
-	}
-	return packages;
+// Upstream's release build ships typescript-language-features as dist/extension.js; the port ships its `out`, where
+// port/patches/extensions-typescript-language-features.patch adds tsrs. vue.volar finds the extension by resolving
+// dist/extension.js (rscode#422), so that path loads out/extension.js.
+export function writeDistEntry(extension: string) {
+	mkdirSync(join(extension, 'dist'), { recursive: true });
+	writeFileSync(join(extension, 'dist/extension.js'), "module.exports = require('../out/extension.js');\n");
 }
 
 function notice(title: string, url: string, license: string) {
 	return `\n\n---------------------------------------------------------\n\n${title}\n${url}\n\n${license.trim()}\n\n---------------------------------------------------------\n`;
 }
 
-// An npm package's notice from its package.json and license file (LICENSE, LICENSE.md, LICENSE.txt).
-export function packageNotice(name: string, path: string) {
+// An npm package's notice from its package.json and LICENSE.
+function packageNotice(name: string, path: string) {
 	const manifest = JSON.parse(readFileSync(join(path, 'package.json'), 'utf8'));
-	const license = readdirSync(path).find(file => /^licen[cs]e(\.(md|txt))?$/i.test(file));
-	if (!license) {
-		throw new Error(`no license file in ${path}`);
-	}
-	return notice(`${name} ${manifest.version}`, manifest.homepage ?? manifest.repository?.url ?? '', readFileSync(join(path, license), 'utf8'));
+	return notice(`${name} ${manifest.version}`, manifest.homepage ?? manifest.repository?.url ?? '', readFileSync(join(path, 'LICENSE'), 'utf8'));
 }
 
 // The license files at the root of each registry crate `crate` links (its normal dependencies, transitively).

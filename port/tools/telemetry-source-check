@@ -1,14 +1,12 @@
 #!/usr/bin/env bun
 // Telemetry source search (milestone 19): no telemetry or experimentation endpoint string in what a RSCode
 // build loads: the release binary, the extension host bundle, and the built-in extensions with the packages they
-// resolve (port/tools/shipped-files.ts), a bundled built-in's dist/ built as packaging builds it (app-files.ts `bundleBuiltin`). Run on the Studio after a release build and port/tools/build-exthost:
+// resolve (port/tools/shipped-files.ts). Run on the Studio after a release build and port/tools/build-exthost:
 //   port/tools/studio 'port/tools/telemetry-source-check'   (env VSCODE_GPUI_EXTENSIONS, default the reference's extensions)
 // SELF_TEST=1 also scans the inert packages, which hold the endpoints, to show the search finds them.
 // Exits 1 and lists each file and endpoint when one is found.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
-import { bundleBuiltin, bundledBuiltins } from './app-files.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { inertPackages, portBuiltins, runtimeFiles, shippedBuiltins, shippedPackages } from './shipped-files.ts';
 
 // 1DS/OneCollector, Application Insights, Azure Monitor, the experimentation service (TAS), GitHub Copilot telemetry,
@@ -20,12 +18,6 @@ const extensionsDir = process.env.VSCODE_GPUI_EXTENSIONS ?? join(process.env.HOM
 const builtins = [...shippedBuiltins(extensionsDir), ...portBuiltins(`${process.platform}-${process.arch === 'arm64' ? 'arm64' : 'x64'}`)];
 const packages = shippedPackages(builtins);
 const files = ['native/target/release/rscode', 'out-exthost/bootstrap-exthost.js', ...[...builtins, ...packages].flatMap(runtimeFiles)];
-// A bundled built-in ships the dist/ that copyAppFiles builds, not its out/: build it the same way and search it too.
-const bundles = mkdtempSync(join(tmpdir(), 'telemetry-'));
-for (const extension of builtins.filter(dir => bundledBuiltins.includes(basename(dir)))) {
-	await bundleBuiltin(extension, join(bundles, basename(extension)));
-	files.push(...runtimeFiles(join(bundles, basename(extension), 'dist')));
-}
 if (process.env.SELF_TEST) {
 	const { realpathSync, existsSync } = await import('node:fs');
 	for (const dir of builtins) {
@@ -45,7 +37,6 @@ for (const file of files) {
 		found.set(file, (found.get(file) ?? new Set()).add(match[0]));
 	}
 }
-rmSync(bundles, { recursive: true, force: true });
 console.log(`scanned ${files.length} files: the binary, the extension host bundle, ${builtins.length} built-in extensions, ${packages.size} packages (inert, not loaded: ${inertPackages.join(', ')})`);
 for (const [file, names] of found) {
 	console.log(`${file}: ${[...names].join(', ')}`);
