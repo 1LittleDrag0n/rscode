@@ -807,6 +807,23 @@ mod tests {
         assert!(heard_write, "no change reported for {written:?}");
     }
 
+    /// rscode#881: FSEvents takes paths decomposed (NFD), so a folder under 1024 bytes whose decomposed path is longer makes
+    /// `FSEventStreamCreate` return NULL after it already released the stream context. The watch fails, the app does not crash.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_path_too_long_for_fsevents_fails_the_watch() {
+        let component = "한".repeat(80);
+        let root = std::env::temp_dir().join(format!("rscode-watch-nfd-{}", std::process::id()));
+        let dir = root.join(&component).join(&component).join(&component);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (sender, _receiver) = channel::<notify::Result<notify::Event>>();
+        let mut backend = notify_backend(sender).unwrap();
+        let watched = backend.watch(&dir, RecursiveMode::Recursive);
+        drop(backend);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(matches!(watched, Err(notify::Error { kind: notify::ErrorKind::WatchStartFailed, .. })), "{watched:?}");
+    }
+
     #[test]
     fn the_watch_limit_is_enospc() {
         assert!(is_watch_limit(&notify::Error::new(notify::ErrorKind::MaxFilesWatch)));
@@ -1140,11 +1157,12 @@ mod tests {
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.on_error(Arc::new(move |error: &notify::Error| errors.send(is_unexpected(error)).unwrap()));
         watcher.watch(1, &dir, true, &[]).unwrap();
-        // The folder appears without read permission at once, before the poller can see it readable.
+        // The folder appears without read permission at once, before the poller can see it readable. It keeps write
+        // permission: macOS renames a folder only with write permission on the folder itself.
         let staged = dir.with_extension("staged");
         let _ = std::fs::remove_dir(&staged);
         std::fs::create_dir(&staged).unwrap();
-        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o300)).unwrap();
         std::fs::rename(&staged, &dir).unwrap();
         let unexpected = seen.recv_timeout(Duration::from_secs(3));
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();

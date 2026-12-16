@@ -440,15 +440,17 @@ impl Workbench {
             .child(self.search_toggle("case-sensitive", view.match_case, true, cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.toggle_search_option(SearchOption::MatchCase, window, cx))))
             .child(self.search_toggle("whole-word", view.whole_word, true, cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.toggle_search_option(SearchOption::WholeWord, window, cx))))
             .child(self.search_toggle("regex", view.regex, true, cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.toggle_search_option(SearchOption::Regex, window, cx))));
-        let query = self.search_input_box(InputId::Search(SearchField::Query), &crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchWidget#search.placeHolder"), "Search"), 26., query_toggles, window, cx);
+        let query = self.search_input_box(InputId::Search(SearchField::Query), &crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchWidget#search.placeHolder"), "Search"), 26., query_toggles, window, cx).debug_selector(|| "search-query-box".into());
         let replace = view.replace_active.then(|| {
             let preserve_case = self.search_toggle("preserve-case", view.preserve_case, true, cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.toggle_search_option(SearchOption::PreserveCase, window, cx)));
             let replace_all = self.search_action("replace-all", "search.action.replaceAll", !view.result.is_empty(), cx);
+            // searchWidget.ts `setWidth`: the replace input is 28px narrower than the query's at every width, which
+            // holds the action bar: 4px before its 22px action and 2px after.
             div()
                 .mt(px(6.))
                 .flex()
-                .child(div().w(px(198.)).child(self.search_input_box(InputId::Search(SearchField::Replace), &crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchWidget#search.replace.placeHolder"), "Replace"), 26., div().child(preserve_case), window, cx)))
-                .child(div().ml(px(4.)).pt(px(1.5)).child(replace_all))
+                .child(div().debug_selector(|| "search-replace-box".into()).flex_1().min_w_0().child(self.search_input_box(InputId::Search(SearchField::Replace), &crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/searchWidget#search.replace.placeHolder"), "Replace"), 26., div().child(preserve_case), window, cx)))
+                .child(div().flex_none().ml(px(4.)).mr(px(2.)).pt(px(1.5)).child(replace_all))
         });
         let widget = div().relative().pl(px(18.)).child(toggle_replace).child(query).children(replace);
         let more = div()

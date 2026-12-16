@@ -137,19 +137,23 @@ impl Workbench {
                     }),
             });
         }
-        self.commands.register("type", |workbench, args, window, cx| {
-            let Some(text) = args.first().and_then(|args| args["text"].as_str()).map(str::to_owned) else { return Outcome::done() };
-            if !workbench.editor_focus.is_focused(window) || workbench.edit_blocked(true, cx) {
-                return Outcome::done();
-            }
-            workbench.suggest_will_type(&text, window, cx);
-            let overtype = workbench.overtype;
-            let outcome = workbench.run_indenting(|editor, auto| editor.type_keyboard(&text, auto, overtype), cx);
-            workbench.suggest_typed(cx);
-            workbench.parameter_hints_typed(&text, cx);
-            workbench.format_on_type(&text, cx);
-            outcome
-        });
+        // coreCommands.ts `registerOverwritableCommand`: an extension that registers `type`, as VSCodeVim does, types
+        // through `default:type`.
+        for id in ["type", "default:type"] {
+            self.commands.register(id, |workbench, args, window, cx| {
+                let Some(text) = args.first().and_then(|args| args["text"].as_str()).map(str::to_owned) else { return Outcome::done() };
+                if !workbench.editor_focus.is_focused(window) || workbench.edit_blocked(true, cx) {
+                    return Outcome::done();
+                }
+                workbench.suggest_will_type(&text, window, cx);
+                let overtype = workbench.overtype;
+                let outcome = workbench.run_indenting(|editor, auto| editor.type_keyboard(&text, auto, overtype), cx);
+                workbench.suggest_typed(cx);
+                workbench.parameter_hints_typed(&text, cx);
+                workbench.format_on_type(&text, cx);
+                outcome
+            });
+        }
         for &id in commands::IDS {
             // multicursor.ts FocusNextCursor/FocusPreviousCursor do nothing in a read-only editor.
             let writes = matches!(id, "editor.action.focusNextCursor" | "editor.action.focusPreviousCursor");

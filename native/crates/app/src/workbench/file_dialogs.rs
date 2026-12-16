@@ -92,12 +92,15 @@ impl Workbench {
     /// `pickFileFolderAndOpen`, `pickFileAndOpen`, `pickFolderAndOpen` and `pickWorkspaceAndOpen`: the native dialog
     /// of `doPick`, at the default path the kind of pick takes.
     pub(super) fn pick_to_open(&mut self, pick: Pick, cx: &mut Context<Self>) -> oneshot::Receiver<Vec<PathBuf>> {
+        self.pick_to_open_with_style(pick, self.uses_simple_file_dialog(), cx)
+    }
+
+    fn pick_to_open_with_style(&mut self, pick: Pick, simple: bool, cx: &mut Context<Self>) -> oneshot::Receiver<Vec<PathBuf>> {
         let default_path = match pick {
             Pick::FileFolder | Pick::File => self.default_file_path(),
             Pick::Folder => self.default_folder_path(),
             Pick::Workspace => self.default_workspace_path(),
         };
-        let simple = self.uses_simple_file_dialog();
         let title = if simple {
             // The `*Simplified` picks: one resource, their own titles and workspace filter name.
             match pick {
@@ -133,7 +136,7 @@ impl Workbench {
             dialog.filters = vec![(filter.into(), vec![WORKSPACE_FILTER.1.into()])];
         }
         if !simple {
-            return file_dialog::show_open_dialog(dialog, cx);
+            return self.native_open_dialog(dialog, Some(pick), cx);
         }
         self.simple_file_dialog(dialog, false, cx)
     }
@@ -163,8 +166,38 @@ impl Workbench {
         }
         match self.uses_simple_file_dialog() {
             true => self.simple_file_dialog(dialog, false, cx),
-            false => file_dialog::show_open_dialog(dialog, cx),
+            false => self.native_open_dialog(dialog, None, cx),
         }
+    }
+
+    /// The native open dialog. On Linux a portal that cannot show a chooser (no xdg-desktop-portal backend runs) falls
+    /// back to the simple dialog: its error alone would read as a cancel and Open Folder would do nothing.
+    fn native_open_dialog(&mut self, dialog: FileDialog, pick: Option<Pick>, cx: &mut Context<Self>) -> oneshot::Receiver<Vec<PathBuf>> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = pick;
+        #[cfg(target_os = "linux")]
+        if !cfg!(test) {
+            let portal = file_dialog::try_show_open_dialog(dialog.clone(), cx);
+            let (sender, receiver) = oneshot::channel();
+            cx.spawn(async move |workbench, cx| {
+                let paths = match portal.await {
+                    Ok(Ok(paths)) => paths,
+                    Ok(Err(error)) => {
+                        eprintln!("[DialogMainService]: the file dialog failed, showing the simple dialog: {error:#}");
+                        let Ok(picked) = workbench.update(cx, |workbench, cx| match pick {
+                            Some(pick) => workbench.pick_to_open_with_style(pick, true, cx),
+                            None => workbench.simple_file_dialog(dialog, false, cx),
+                        }) else { return };
+                        picked.await.unwrap_or_default()
+                    }
+                    Err(_) => Vec::new(),
+                };
+                let _ = sender.send(paths);
+            })
+            .detach();
+            return receiver;
+        }
+        file_dialog::show_open_dialog(dialog, cx)
     }
 
     /// fileDialogService.ts `showSaveDialog`, at the default file path unless `dialog` names one.

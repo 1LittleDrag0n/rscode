@@ -178,6 +178,28 @@ fn each_group_keeps_its_own_find_widget_and_shares_the_history(cx: &mut TestAppC
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// rscode#909: an editor in another group shortens the line under the active editor's cursor, as a host edit applied
+/// through another editor of the model does. The next frame draws the selection highlights from the cursor the active
+/// editor follows to the edit, not from a column past the end of the line.
+#[gpui::test]
+fn an_edit_through_another_editor_of_the_model_moves_the_cursor_before_the_highlights(cx: &mut TestAppContext) {
+    use crate::editor::{EditReason, Position, Selection};
+    let (workbench, cx, dir) = open_find(cx, "find-stale-cursor", "the cat\nand the dog");
+    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().set_selections(vec![Selection::caret(Position::new(1, 11))]));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditor", vec![], window, cx)));
+    cx.run_until_parked();
+
+    workbench.update(cx, |workbench, _| {
+        let left = workbench.editors.other_groups[0].editors.first_mut().unwrap();
+        left.execute_edits(vec![(Position::new(1, 3), Position::new(1, 11), String::new(), false)], None, EditReason::ApplyEdits);
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let head = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head);
+    assert_eq!((head.line, head.column), (1, 3), "the cursor follows the edit to the end of \"and\"");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 fn open_find<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();

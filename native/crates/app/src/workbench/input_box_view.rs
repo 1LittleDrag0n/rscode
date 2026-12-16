@@ -510,27 +510,33 @@ impl Workbench {
     /// screenshot as ref-screenshot's `editor.cursorBlinking: solid` does.
     pub(super) fn input_caret_on(&self, id: InputId, since_moved: Duration) -> bool {
         let code_editor = matches!(id, InputId::SettingsSearch | InputId::ExtensionsSearch | InputId::ScmInput | InputId::DebugConsole | InputId::BreakpointWidget);
-        if code_editor {
-            if self.input_carets_hidden || self.global_editor_option(&CURSOR_BLINKING) == "solid" {
-                return true;
-            }
-        } else if self.input_carets_hidden {
-            return false;
+        if code_editor && (self.input_carets_hidden || self.global_editor_option(&CURSOR_BLINKING) == "solid") {
+            return true;
         }
-        (since_moved.as_millis() / 500) % 2 == 0
+        self.native_caret_on(since_moved)
+    }
+
+    /// Whether a native input's caret shows `since_moved` after an edit or move: a 1s blink, hidden in a screenshot.
+    pub(super) fn native_caret_on(&self, since_moved: Duration) -> bool {
+        !self.input_carets_hidden && (since_moved.as_millis() / 500) % 2 == 0
     }
 
     /// The caret blinks while the input has focus; a key restarts the blink.
     pub(super) fn blink_caret(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>) {
         self.input_view_mut(id).caret_moved = cx.background_executor().now();
-        self.input_view_mut(id).blink = Some(cx.spawn_in(window, async move |workbench, cx| {
+        self.input_view_mut(id).blink = Some(Self::caret_blink_task(window, cx));
+    }
+
+    /// Redraws every half of a caret's blink until the task is dropped.
+    pub(super) fn caret_blink_task(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |workbench, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 if workbench.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
                 }
             }
-        }));
+        })
     }
 
     /// The text commands of the focused input element by their editor ids (`MultiCommand`s fall back to the native input).
@@ -549,8 +555,9 @@ impl Workbench {
             "redo" => input.undo(true),
             "editor.action.selectAll" => input.select_all(),
             "editor.action.clipboardCutAction" => input.insert(None, ""),
-            // The find widget's textareas keep the line breaks of what is pasted, a single-line input drops them.
-            "editor.action.clipboardPasteAction" if matches!(id, InputId::Find | InputId::Replace) => input.insert(None, &super::find_widget::textarea_value(&pasted)),
+            // The find widget's textareas and the SCM input editor keep the line breaks of what is pasted, a
+            // single-line input drops them.
+            "editor.action.clipboardPasteAction" if matches!(id, InputId::Find | InputId::Replace | InputId::ScmInput) => input.insert(None, &super::find_widget::textarea_value(&pasted)),
             "editor.action.clipboardPasteAction" => input.insert(None, &pasted.replace(['\r', '\n'], "")),
             _ => {}
         }))
@@ -562,6 +569,13 @@ impl Workbench {
         let modifiers = keystroke.modifiers;
         // findWidget.ts `_onFindInputKeyDown`: Ctrl+Enter no keybinding took inserts a line break.
         if matches!(id, InputId::Find | InputId::Replace) && keystroke.key == "enter" && modifiers == (Modifiers { control: true, ..Modifiers::default() }) {
+            cx.stop_propagation();
+            self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
+            return;
+        }
+        // scmInput.ts: the input is a code editor, where Enter and Shift+Enter type a line break; Ctrl/Cmd+Enter
+        // is `scm.acceptInput`.
+        if id == InputId::ScmInput && keystroke.key == "enter" && !modifiers.control && !modifiers.platform && !modifiers.alt && self.input_view(id).marked.is_none() {
             cx.stop_propagation();
             self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
             return;
@@ -737,6 +751,12 @@ impl Workbench {
         let caret_on = look.focused && self.input_caret_on(id, cx.background_executor().now().saturating_duration_since(view.caret_moved));
         // A Monaco cursor is `lineHeight` tall; these inputs' elements are one editor line.
         let full_height_caret = matches!(id, InputId::SettingsSearch | InputId::DebugConsole);
+        // The distance between the lines of a value that holds several: the SCM input editor's `lineHeight`, else the
+        // find widget's textarea's 19px.
+        let multiline_height = px(if id == InputId::ScmInput { self.scm_input_line_height() } else { 19. });
+        // scmInput.ts: the SCM input is a code editor, so its first line, caret and placeholder sit at the 2px top
+        // padding whatever the field's height, and stay there when a line is added.
+        let top_aligned = id == InputId::ScmInput;
         let layout = view.text.clone();
         let focus = self.input_focus(id).clone();
         let workbench = cx.entity();
@@ -810,12 +830,13 @@ impl Workbench {
                                 kept.pop();
                                 line = shape(format!("{}\u{2026}", kept.iter().collect::<String>()), window);
                             }
-                            let _ = line.paint(point(bounds.origin.x, origin_y), line_height, gpui::TextAlign::Left, None, window, cx);
+                            let (top, height) = if top_aligned { (bounds.origin.y + px(2.), multiline_height) } else { (origin_y, line_height) };
+                            let _ = line.paint(point(bounds.origin.x, top), height, gpui::TextAlign::Left, None, window, cx);
                         }
                         let plain = |len: usize| TextRun { len, font: font.clone(), color: text_color.into(), background_color: None, underline: None, strikethrough: None };
-                        // The find widget's textarea: lines 19px apart below its 2px padding, scrolled to the caret.
-                        let multiline = display.contains('\n');
-                        let (line_height, content_top) = if multiline { (px(19.), bounds.origin.y + px(2.)) } else { (line_height, origin_y) };
+                        // A multi-line value: lines `multiline_height` apart below the 2px padding, scrolled to the caret.
+                        let multiline = top_aligned || display.contains('\n');
+                        let (line_height, content_top) = if multiline { (multiline_height, bounds.origin.y + px(2.)) } else { (line_height, origin_y) };
                         let mut lines = Vec::new();
                         let (mut byte_start, mut char_start) = (0, 0);
                         for line_text in display.split('\n') {
@@ -884,6 +905,15 @@ impl Workbench {
                 )
                 .size_full(),
             )
+    }
+}
+
+#[cfg(test)]
+impl Workbench {
+    /// The window y of an input's first line and its glyphs' font size, as last drawn.
+    pub(super) fn input_first_line(&self, id: InputId) -> (f32, f32) {
+        let text = self.input_view(id).text.borrow();
+        (text.top, text.lines.first().map_or(0., |(_, line)| f32::from(line.font_size)))
     }
 }
 

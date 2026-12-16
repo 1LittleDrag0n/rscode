@@ -486,7 +486,7 @@ impl Workbench {
                 children => stack.extend(children.iter().rev()),
             }
         }
-        leaves.sort_by(|a, b| crate::testing::compare_tests(&collection.items[a], &collection.items[b]));
+        crate::testing::sort_tests(&mut leaves, &collection.items);
         leaves
     }
 

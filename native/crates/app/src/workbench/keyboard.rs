@@ -299,7 +299,8 @@ impl Workbench {
             self.cancel_keybinding_repeat();
             return;
         }
-        if chord.is_modifier_key() {
+        // `_doDispatch`: a key with no US key code (Ctrl+§ on an ISO Mac) still dispatches by its scan code.
+        if chord.is_modifier_key() && chord.dispatch().is_none() {
             if !is_modifier_name(keystroke) {
                 self.cancel_keybinding_repeat();
             }
@@ -909,7 +910,7 @@ impl Workbench {
             }
             Outcome::done()
         });
-        // contextKeyService.ts `getContextKeyInfo`: the reference's RawContextKey.all() (port/tools/ref-commands).
+        // contextKeyService.ts `getContextKeyInfo`: the reference's RawContextKey.all() (port/tools/reference/ref-commands).
         self.commands.register("getContextKeyInfo", |_, _, _, _| Outcome::Ready(Ok(serde_json::from_str(include_str!("../contextkey/reference-context-keys.json")).expect("valid JSON"))));
         // mainThreadLogService.ts: `loggerService.setLogLevel(parseLogLevel(level))` and `logService.getLevel()`.
         self.commands.register("_extensionTests.setLogLevel", |workbench, args, _, _| {
