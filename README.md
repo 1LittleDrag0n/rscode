@@ -1,12 +1,6 @@
-<p align="center">
-  <img src="port/assets/icon.png" alt="" width="128" height="128">
-</p>
-
-<h1 align="center">RSCode</h1>
-
-<p align="center">
-  Visual Studio Code, rebuilt in Rust
-</p>
+<h1 align="center">
+  <img src="port/assets/readme-banner.png" alt="RSCode — Visual Studio Code, rebuilt in Rust" width="100%">
+</h1>
 
 <p align="center">
   <a href="https://github.com/rokartur/rscode/releases/latest"><b>Download</b></a>
@@ -20,20 +14,15 @@
   <a href="#build">Build</a>
 </p>
 
-![RSCode with the VS Code source open, dark theme](port/assets/screenshot.png)
-
-VS Code 1.151.0 rebuilt as a native app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. Same look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. Not a fork: this repository holds the port only, and VS Code is a plain checkout of its release tag that the build reads and never edits.
-
-Extensions come from Open VSX, and more VS Code galleries can be added as stores.
-
-Builds for macOS, Linux and Windows.
-
-> [!WARNING]
-> Download RSCode only from the [official releases](https://github.com/rokartur/rscode/releases) or [rscode.app](https://rscode.app). `rscode.dev` and `rscode.org` are not affiliated with this project in any way: do not download or run any files from those domains.
+<p align="center">
+  Use your VS Code settings, shortcuts and extensions on macOS, Linux and Windows.
+</p>
 
 ## Benchmark
 
 [Compare RSCode with VS Code and Zed in the latest release notes](https://github.com/rokartur/rscode/releases/latest).
+
+![RSCode editing its own Rust source in the Dark Modern theme](port/assets/readme-editor.png)
 
 ## Coverage
 
@@ -144,6 +133,9 @@ Available logs for Claude Code, Codex and Antigravity cover 149,399 model calls 
 
 ## Download
 
+> [!WARNING]
+> Download RSCode only from the [official releases](https://github.com/rokartur/rscode/releases) or [rscode.app](https://rscode.app). `rscode.dev` and `rscode.org` are not affiliated with this project in any way: do not download or run any files from those domains.
+
 [Releases](https://github.com/rokartur/rscode/releases):
 
 - macOS: `darwin-arm64` for Apple silicon, `darwin-x64` for Intel. Signed, notarized, updates itself. Or install with [Homebrew](https://brew.sh): `brew install --cask rscode`.
@@ -153,6 +145,10 @@ Available logs for Claude Code, Codex and Antigravity cover 149,399 model calls 
 - Nix: [flake.nix](flake.nix) packages the Linux archives and moves to each release once that release builds ([update-flake.yml](.github/workflows/update-flake.yml)). Run it with `nix run github:rokartur/rscode`, or install `packages.<system>.default` from a NixOS or Home Manager configuration.
 
 ## Build
+
+RSCode implements the VS Code 1.151.0 workbench, editor and services in Rust with [GPUI](https://www.gpui.rs). Extensions run unchanged in VS Code’s extension host on Bun. The default gallery is Open VSX, and you can add other galleries as stores.
+
+This repository contains the port. The build reads the original VS Code source from a separate checkout.
 
 Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0, [Bun](https://bun.sh) 1.4.5, Node.js 24 and [Zig](https://ziglang.org) 0.17 (it builds the terminal's libghostty-vt):
 

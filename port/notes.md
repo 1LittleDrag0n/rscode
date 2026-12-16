@@ -1595,3 +1595,12 @@ These local runs compared `ba9a8b5` with the final code on an M4 Pro running mac
 Ten paired runs isolated the bracket change with the other fixes in both builds. Decorated editor p99 fell from 8.38 (7.86 to 8.77) to 6.73 (6.18 to 7.92) ms. The median frame time rose from 4.57 to 5.26 ms in that comparison. Against the base in the five runs above it fell from 5.38 to 5.05 ms. The slowest individual frame on the final build took 16.84 ms. The 8 ms threshold applies to p99.
 
 A separate GPUI trace compared the base and the Explorer and Settings fixes before the editor changes. It measured input through the end of draw in a 1024×768 macOS window. Five runs of 300 scrolls each, 11,400 px per run, gave median p99s of 5.53 to 4.41 ms for Explorer with 12,081 rows and 5.96 to 4.81 ms for Settings. The Settings ranges overlapped, as did the headless search ranges above. This measures the app's work through draw, excluding display presentation.
+
+## Installer artwork
+
+- For the Finder window, create-dmg's `support/template.applescript` moves icons through Finder. dmgbuild's `src/dmgbuild/core.py` writes the layout without opening Finder and combines the two background sizes into a Retina TIFF. We use dmgbuild with `port/tools/dmg.py` so packaging works over SSH. Leave the app's Finder metadata untouched because it can invalidate strict signature verification.
+- The Windows wizard uses the two image slots in upstream `build/win32/code.iss` with RSCode artwork at 300% and enables the welcome page for interactive installs. The mark follows `port/AppIcon.icon/Assets/body.svg` and `port/AppIcon.icon/Assets/eyes.svg`.
+
+## Website branding downloads
+
+- Bootstrap’s `site/content/docs/5.3/about/brand.md` pairs previews with downloads. Simple Icons builds its distribution from source assets in `scripts/build/package.js`. RSCode uses one list in `site/src/branding.ts` (`collections`) for the previews and the files that `site/branding-files.ts` (`brandingFiles`) copies and archives at build time. The page needs no archive code in the browser.

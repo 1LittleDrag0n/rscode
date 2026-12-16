@@ -131,3 +131,10 @@ A release is made by hand; `port/notes.md` has the steps ("Update feed", "Publis
 - `bun test port/tools/linux/rpm.test.ts` after a change to `port/tools/linux/rpm`, `port/tools/linux/system-files.ts` or `port/tools/linux/code.spec.template` (it skips where `rpmbuild` is missing, macOS); then install the package with `dnf install` on a clean Fedora (`port/notes.md` milestone 23, "RPM package").
 - `bun test port/tools/linux/deb.test.ts` after a change to `port/tools/linux/deb` or its templates (it skips where `dpkg-deb` is missing, macOS); then install the package on a clean Ubuntu 24.04 and Debian 13 and run `port/tools/linux/smoke` with `APP=/usr/share/rscode/rscode` (`port/notes.md` milestone 23, "Debian package").
 - `port/tools/check-licenses` after a new crate, `port/tools/telemetry-source-check` after a change to what ships.
+
+## Installer artwork and repository preview
+
+- On the Studio with uv installed, run `port/tools/studio 'DMG=1 port/tools/package-app'` with the usual signing options to add a disk image next to the update zip. The app inside retains its signature and any stapled ticket. The disk image itself is unsigned. The feed continues to point to the zip.
+- For a layout check with an existing bundle, run `port/tools/studio 'uvx --from dmgbuild==1.6.7 dmgbuild -s port/tools/dmg.py -D app=native/target/RSCode.app RSCode native/target/RSCode.dmg'`. Keep the 640 × 400 background and its double-size counterpart aligned with `port/tools/dmg.py` `icon_locations`.
+- Windows setup reads `port/assets/wizard.bmp` and `port/assets/wizard-small.bmp` through `port/tools/windows/code.iss` `WizardImageFile` and `WizardSmallImageFile`. Check the welcome, license and finish pages in an interactive install.
+- Upload `port/assets/social-preview.png` in the repository's Settings → General → Social preview. GitHub stores this separately from the README.

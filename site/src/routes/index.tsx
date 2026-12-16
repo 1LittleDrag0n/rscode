@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import mark from "../../../port/assets/icon.png";
 import { Desktop } from "../desktop";
+import { Footer } from "../footer";
 import { Icon, RustMark } from "../icon";
 
 export const Route = createFileRoute("/")({ component: Page });
@@ -33,14 +34,6 @@ const platforms = [
     hover: "group-hover/download:motion-safe:animate-pop",
   },
 ] as const;
-const links = [
-  ["Benchmark", `${repo}#benchmark`],
-  ["Coverage", `${repo}#coverage`],
-  ["Releases", `${repo}/releases`],
-  ["Feedback", `${repo}/issues`],
-  ["GitHub", repo],
-] as const;
-
 const rise = "motion-safe:animate-rise motion-reduce:animate-fade";
 
 function Page() {
@@ -105,19 +98,7 @@ function Page() {
         </section>
       </main>
 
-      <footer className="mt-[52px] ml-(--indent) text-[13px]/[1.35] tracking-[-0.01em] text-link">
-        <nav className="flex flex-wrap gap-5">
-          <span>RSCode</span>
-          {links.map(([name, href]) => (
-            <a key={name} href={href} className="transition-colors duration-150 hover:text-fg">
-              {name}
-            </a>
-          ))}
-        </nav>
-        <p className="mt-3.5 text-xs">
-          Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft.
-        </p>
-      </footer>
+      <Footer />
     </div>
   );
 }

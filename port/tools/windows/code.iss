@@ -36,6 +36,10 @@ VersionInfoVersion={#RawVersion}
 ArchitecturesAllowed={#Arch == "arm64" ? "arm64" : "x64compatible and not arm64"}
 ArchitecturesInstallIn64BitMode={#Arch == "arm64" ? "arm64" : "x64compatible"}
 WizardStyle=modern
+WizardImageFile={#RepoDir}\port\assets\wizard.bmp
+WizardSmallImageFile={#RepoDir}\port\assets\wizard-small.bmp
+WizardImageStretch=yes
+DisableWelcomePage=no
 CloseApplications=force
 DefaultDirName={userpf}\{#NameLong}
 PrivilegesRequired=lowest

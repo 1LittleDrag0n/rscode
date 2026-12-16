@@ -8,6 +8,7 @@
 //   VERSION (default the VS Code tree's), PRERELEASE=1 (a pre-release: quality insider, version <VERSION>-insider; else quality stable), TAG (the GitHub release tag, default v<display version>, app-files.ts displayVersion),
 //   PRODUCT (a JSON object merged into product.json, for tests: '{"updateUrl": "http://127.0.0.1:8080"}'),
 //   ARCH (arm64 or x64, default the host's; for another arch first `cargo gc build --release -p app --target <triple>`)
+// DMG=1 also builds a Finder disk image for manual installs (requires uvx).
 // Next to the app it writes the update zip and the feed entries of port/notes.md "Update feed", per platform and arch:
 //   RSCode-<display version>-darwin-<arch>.zip and darwin-<arch>-prerelease.json, and darwin-<arch>.json unless PRERELEASE=1.
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -215,6 +216,10 @@ if (verify.exitCode === 0) {
 	await Bun.$`ditto -c -k --norsrc --noextattr --keepParent ${out} ${zip}`;
 	if ((await Bun.$`zipinfo -1 ${zip}`.text()).split('\n').some((entry) => entry.split('/').at(-1)!.startsWith('._'))) {
 		throw new Error(`${zip} holds AppleDouble ._ files`);
+	}
+	if (process.env.DMG === '1') {
+		const dmg = zip.replace(/\.zip$/, '.dmg');
+		await Bun.$`uvx --from dmgbuild==1.6.7 dmgbuild -s port/tools/dmg.py -D app=${out} RSCode ${dmg}`;
 	}
 	await writeFeedEntries(zip, product, platform, arch);
 }
