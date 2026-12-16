@@ -753,7 +753,7 @@ impl Workbench {
 fn section_headers(editor: &OpenEditor, options: &SectionHeaderOptions) -> Vec<SectionHeader> {
     let document = &editor.document();
     let options = FindOptions {
-        region_start: document.folding_markers.as_deref().map(|markers| &markers.start_with_flags).filter(|_| options.show_region),
+        region_start: document.folding_markers.as_deref().filter(|_| options.show_region),
         mark_regex: options.mark_regex.as_deref(),
         block_comment: document.block_comment.as_ref().map(|(start, end)| (start.as_str(), end.as_str())),
     };
