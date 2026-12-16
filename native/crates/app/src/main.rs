@@ -175,7 +175,7 @@ use exthost::main_thread_storage::MainThreadStorage;
 use exthost::scan::{ScannedExtension, scan_builtin_extensions};
 use exthost::session::SessionPaths;
 use exthost::Runtime;
-use gpui::{App, Bounds, Keystroke, TitlebarOptions, Window, WindowBounds, WindowOptions, point, prelude::*, px, size};
+use gpui::{App, Bounds, Keystroke, TitlebarOptions, Window, WindowOptions, point, prelude::*, px, size};
 use gpui_platform::application;
 use serde_json::json;
 use anyhow::Context as _;
@@ -550,7 +550,6 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let mut settings = load_settings(&extensions);
     perf::mark("code/didInitWorkspaceService");
     let setting = |key: &str| settings.get_value(Some(key), &Overrides::default());
-    let new_window_dimensions = setting("window.newWindowDimensions").and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
     // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
     let window_decorations = workbench::title_bar_style::window_options_decorations(setting("window.titleBarStyle") == Some(json!("native")));
     // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) and an open's
@@ -593,7 +592,6 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     };
     let file_icons = settings_file_icons(&extensions, &settings)?;
     let color_themes = theme::color_themes(&extensions)?;
-    let settings = Arc::new(Mutex::new(settings));
     let keybindings_file = profile.current.keybindings_resource.clone();
 
     // Same size as the reference capture in port/tools/ref-screenshot, so pixel diffs line up.
@@ -608,14 +606,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     // windowsStateHandler.ts `doGetNewWindowState` for a window without a stored state: `window.newWindowDimensions`.
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|handle| handle.downcast::<Workbench>());
     let last_active_bounds = last_active.and_then(|handle| handle.update(cx, |_, window, _| window.window_bounds()).ok());
-    let default_bounds = match (new_window_dimensions.as_str(), last_active_bounds) {
-        ("maximized", _) => WindowBounds::Maximized(bounds),
-        ("fullscreen", _) => WindowBounds::Fullscreen(bounds),
-        ("inherit", Some(inherited)) => inherited,
-        ("offset", Some(WindowBounds::Windowed(inherited))) => WindowBounds::Windowed(windows_state::cascade(inherited, &open_windows)),
-        ("offset", Some(inherited)) => inherited,
-        _ => WindowBounds::Windowed(windows_state::cascade(bounds, &open_windows)),
-    };
+    let default_bounds = windows_state::new_window_bounds(keybindings::OS, last_active_bounds, bounds, &open_windows, |key| settings.get_value(Some(key), &Overrides::default()));
+    let settings = Arc::new(Mutex::new(settings));
     // The workbench draws its own title bar, as the reference does with window.titleBarStyle custom (on Linux the
     // desktop draws it under `native`).
     let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
