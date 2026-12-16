@@ -69,6 +69,7 @@ pub const NATIVE_CLI_COMMANDS: [&str; 3] = ["tunnel", "serve-web", "agent"];
 const HELP_CATEGORIES: [(char, &str); 4] = [('o', "Options"), ('e', "Extensions Management"), ('t', "Troubleshooting"), ('m', "Model Context Protocol")];
 
 const CLI_DATA_DIR: &str = "Directory where CLI metadata should be stored.";
+const USER_DATA_DIR: Opt = string("user-data-dir").cat('o').args(&["dir"]).desc("Specifies the directory that user data is kept in. Can be used to open multiple distinct instances of Code.");
 const PROFILE: &str = "Opens the provided folder or workspace with the given profile and associates the profile with the workspace. If the profile does not exist, a new empty one is created.";
 
 pub const CHAT_OPTIONS: &[Opt] = &[
@@ -110,7 +111,7 @@ pub const OPTIONS: &[Opt] = &[
     boolean("wait").cat('o').alias("w").desc("Wait for the files to be closed before returning."),
     string("waitMarkerFilePath"),
     string("locale").cat('o').args(&["locale"]).desc("The locale to use (e.g. en-US or zh-TW)."),
-    string("user-data-dir").cat('o').args(&["dir"]).desc("Specifies the directory that user data is kept in. Can be used to open multiple distinct instances of Code."),
+    USER_DATA_DIR,
     string("profile").cat('o').args(&["profileName"]).desc(PROFILE),
     boolean("help").cat('o').alias("h").desc("Print usage."),
     string("extensions-dir").deprecates(&["extensionHomePath"]).cat('e').args(&["dir"]).desc("Set the root path for extensions."),
@@ -344,6 +345,15 @@ impl Reporter {
             Some(_) => {}
         }
     }
+}
+
+/// `userDataPath.ts` reads the same parsed flag as the CLI, before startup creates a directory.
+pub(crate) fn user_data_dir(args: &[String]) -> Option<String> {
+    if !args.iter().any(|arg| arg == "--user-data-dir" || arg.starts_with("--user-data-dir=")) {
+        return None;
+    }
+    let mut reporter = Reporter { warnings: Vec::new(), command: None };
+    parse_options(args, &[&USER_DATA_DIR], &mut reporter).string(USER_DATA_DIR.id).filter(|path| !path.is_empty()).map(str::to_owned)
 }
 
 /// argvHelper.ts `parseAndValidate`: the parsed arguments and the warnings to print, or the `--goto` validation error.

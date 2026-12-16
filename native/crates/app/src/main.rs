@@ -203,7 +203,8 @@ fn main() -> anyhow::Result<()> {
     }
     let runtime = if args.iter().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
-    let user_data = match flag_value("--user-data-dir") {
+    let startup_args = &args[if cli_start { 2 } else { 1 }..];
+    let user_data = match argv::user_data_dir(startup_args) {
         Some(dir) => PathBuf::from(dir),
         None => default_user_data()?,
     };

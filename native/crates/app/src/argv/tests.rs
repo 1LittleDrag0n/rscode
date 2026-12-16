@@ -59,6 +59,21 @@ fn parses_the_command_line_as_upstream_argv() {
 }
 
 #[test]
+fn early_user_data_dir_matches_the_cli_parser() {
+    let cases: &[(&[&str], Option<&str>)] = &[
+        (&["--user-data-dir", "first profile"], Some("first profile")),
+        (&["--user-data-dir=profile=one"], Some("profile=one")),
+        (&["--user-data-dir", "first", "--user-data-dir=second"], Some("second")),
+        (&["--user-data-dir=first", "--user-data-dir", "second"], Some("second")),
+        (&["--", "--user-data-dir", "not an option"], None),
+        (&["--user-data-dir", "--version"], None),
+    ];
+    for &(args, expected) in cases {
+        assert_eq!(user_data_dir(&strings(args)).as_deref(), expected, "{args:?}");
+    }
+}
+
+#[test]
 fn a_no_key_boolean_is_set_without_an_empty_value_error() {
     // argv.test.ts: vscode#199664.
     assert_parse(&["--no-proxy-server"], json!({ "_": [], "no-proxy-server": true }), &[]);
