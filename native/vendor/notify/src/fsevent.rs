@@ -839,11 +839,8 @@ impl FsEventWatcher {
             )
         };
         if stream.is_null() {
-            // SAFETY: Apple documents `release` as called only when the stream is
-            // deallocated. No stream was created, so we still own the context.
-            unsafe {
-                release_context(context.cast());
-            }
+            // FSEventStreamCreate already called the context's `release` before it returned NULL:
+            // a second release here was a double free (rscode#881).
             log::error!("FSEventStreamCreate returned NULL");
             return Err(Error::new(ErrorKind::WatchStartFailed));
         }
