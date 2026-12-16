@@ -131,6 +131,14 @@ impl InputHandler for TerminalIme {
         self.workbench.upgrade()?.read(cx).terminal_view.instance(self.id).and_then(|instance| marked_range(instance.preedit.as_ref()))
     }
 
+    /// An Enter that commits a composition also runs the line, and an Escape that ends one is not sent, as VS Code
+    /// does on macOS (measured with Korean 2-Set and Vietnamese Telex). For the Enter, xterm.js's
+    /// `CompositionHelper.keydown` finalizes the composition and lets the key go on "so that the composition is sent
+    /// before the command is executed"; the Escape is kept by Chromium's input method path, as measured.
+    fn dispatches_key_ending_composition(&mut self, keystroke: &gpui::Keystroke, _: &mut Window, _: &mut App) -> bool {
+        keystroke.key != "escape"
+    }
+
     /// A held key repeats in a terminal (vim, less) rather than opening the accent menu.
     fn apple_press_and_hold_enabled(&mut self) -> bool {
         false
@@ -338,6 +346,24 @@ mod tests {
         });
         assert_eq!(preedit(&workbench, ime.id, cx), None, "a commit over another range ends the composition");
         assert!(received.borrow().is_empty(), "a rejected commit is not written");
+    }
+
+    /// After AppKit commits a composition for an Enter or an Escape, the key itself: Enter runs the line, Escape is
+    /// not sent (VS Code 1.151.0 with Korean 2-Set and Vietnamese Telex).
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn enter_ending_a_composition_runs_the_line_and_escape_is_not_sent(cx: &mut gpui::TestAppContext) {
+        let (_, cx, mut ime, received) = macos_terminal(cx);
+        for (key, dispatched) in [("enter", true), ("escape", false), ("backspace", true), ("left", true)] {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            assert_eq!(cx.update(|window, cx| ime.dispatches_key_ending_composition(&keystroke, window, cx)), dispatched, "{key}");
+        }
+        cx.update(|window, cx| {
+            ime.replace_and_mark_text_in_range(None, "한", None, window, cx);
+            ime.replace_text_in_range(None, "한", window, cx);
+        });
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*received.borrow(), ["한", "\r"]);
     }
 
     /// A commit the focus gate refuses (a menu owns the keyboard) still ends the composition, so keybindings no

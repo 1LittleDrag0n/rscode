@@ -4023,11 +4023,17 @@ extern "C" fn attributed_substring_for_proposed_range(
 // bound the shortcut to something else.
 extern "C" fn do_command_by_selector(this: &AnyObject, _: Sel, _: Sel) {
     let state = unsafe { get_window_state(this) };
-    let mut lock = state.as_ref().lock();
-    let keystroke = lock.keystroke_for_do_command.take();
-    if crate::fast::marked_text::finishes(keystroke.as_ref(), &mut lock.do_command_handled) {
+    let keystroke = state.as_ref().lock().keystroke_for_do_command.take();
+    // The input handler is asked with the window state unlocked: `with_input_handler` locks it.
+    if keystroke.as_ref().is_some_and(|keystroke| {
+        crate::fast::marked_text::finishes(keystroke, || {
+            with_input_handler(this, |handler| handler.dispatches_key_ending_composition(keystroke))
+        })
+    }) {
+        state.as_ref().lock().do_command_handled = Some(true);
         return;
     }
+    let mut lock = state.as_ref().lock();
     let mut event_callback = lock.event_callback.take();
     drop(lock);
 

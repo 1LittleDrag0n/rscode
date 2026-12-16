@@ -1,12 +1,15 @@
 //! Keys that end an input method composition on macOS.
 //!
-//! With a dead key pending (U.S. input, Option-E), AppKit handles a
-//! following Return by committing the marked text and only then calling
+//! With a dead key pending (U.S. input, Option-E) or a composing input method
+//! (Korean 2-Set, Vietnamese Telex), AppKit handles a following Return or
+//! Escape by committing the marked text and only then calling
 //! `doCommandBySelector:`. By that point the input handler has no marked
 //! text left, so the keystroke would reach the application as an ordinary
-//! Enter (or Cmd-Enter): a chat box would send the unfinished draft
-//! (longbridge/gpui-kit#3456). Whether the key began during a composition is
-//! therefore captured before AppKit sees the event, and kept for that one
+//! key. Whether it should is the input handler's choice
+//! (`InputHandler::dispatches_key_ending_composition`): a chat box would
+//! send the unfinished draft on that Enter (longbridge/gpui-kit#3456), a
+//! terminal runs the line on it. Whether the key began during a composition
+//! is therefore captured before AppKit sees the event, and kept for that one
 //! event.
 
 use std::cell::Cell;
@@ -25,57 +28,60 @@ pub(crate) fn begin_key(is_composing: bool) {
 }
 
 /// Called from `doCommandBySelector:`: whether the key only ends the
-/// composition it began in. If so, the key is marked handled so it is not
-/// dispatched to the application.
-pub(crate) fn finishes(keystroke: Option<&Keystroke>, handled: &mut Option<bool>) -> bool {
-    let was_composing = COMPOSING.replace(false);
-    let finishes = keystroke.is_some_and(|keystroke| ends_composition(keystroke, was_composing));
-    if finishes {
-        *handled = Some(true);
-    }
-    finishes
-}
-
-fn ends_composition(keystroke: &Keystroke, was_composing: bool) -> bool {
-    was_composing && keystroke.key == "enter"
+/// composition it began in, so it is not dispatched to the application.
+/// `dispatches` asks the input handler, and is called only for such a key;
+/// it gives `None` when the window has no input handler, which keeps
+/// `InputHandler`'s default.
+pub(crate) fn finishes(keystroke: &Keystroke, dispatches: impl FnOnce() -> Option<bool>) -> bool {
+    COMPOSING.replace(false) && !dispatches().unwrap_or(keystroke.key != "enter")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{begin_key, ends_composition, finishes};
+    use super::{begin_key, finishes};
     use gpui::Keystroke;
 
     #[test]
-    fn enter_ends_composition_with_any_modifiers() {
+    fn the_handler_decides_a_key_that_ends_a_composition() {
+        let enter = Keystroke::parse("enter").unwrap();
+        begin_key(true);
+        assert!(finishes(&enter, || Some(false)));
+        begin_key(true);
+        assert!(!finishes(&enter, || Some(true)));
+    }
+
+    #[test]
+    fn without_a_handler_enter_ends_composition_with_any_modifiers() {
         for source in ["enter", "cmd-enter", "shift-enter", "alt-enter"] {
             let keystroke = Keystroke::parse(source).unwrap();
-            assert!(ends_composition(&keystroke, true), "{source}");
-            assert!(!ends_composition(&keystroke, false), "{source}");
+            begin_key(true);
+            assert!(finishes(&keystroke, || None), "{source}");
+            begin_key(false);
+            assert!(!finishes(&keystroke, || None), "{source}");
         }
     }
 
     #[test]
-    fn other_keys_reach_the_application() {
+    fn without_a_handler_other_keys_reach_the_application() {
         for source in ["escape", "tab", "left", "cmd-a", "backspace"] {
             let keystroke = Keystroke::parse(source).unwrap();
-            assert!(!ends_composition(&keystroke, true), "{source}");
+            begin_key(true);
+            assert!(!finishes(&keystroke, || None), "{source}");
         }
     }
 
     #[test]
     fn composition_state_lasts_one_key() {
         let enter = Keystroke::parse("cmd-enter").unwrap();
-        let mut handled = None;
         begin_key(true);
-        assert!(finishes(Some(&enter), &mut handled));
-        assert_eq!(handled, Some(true));
+        assert!(finishes(&enter, || None));
+        assert!(!finishes(&enter, || None));
+    }
 
-        let mut handled = None;
-        assert!(!finishes(Some(&enter), &mut handled));
-        assert_eq!(handled, None);
-
+    #[test]
+    fn the_handler_is_not_asked_outside_a_composition() {
+        let enter = Keystroke::parse("enter").unwrap();
         begin_key(false);
-        assert!(!finishes(Some(&enter), &mut handled));
-        assert_eq!(handled, None);
+        assert!(!finishes(&enter, || panic!("asked")));
     }
 }
