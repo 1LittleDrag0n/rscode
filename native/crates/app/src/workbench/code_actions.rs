@@ -339,7 +339,7 @@ impl Workbench {
         let task = cx.spawn({
             let (caches, trigger) = (caches.clone(), trigger.clone());
             async move |workbench, cx| {
-                let mut set = collect_code_actions(calls, &trigger.filter, &caches).await;
+                let mut set = collect_code_actions(calls, &trigger.filter, Some(&caches)).await;
                 if nearby {
                     set = nearby_quick_fixes(set, &workbench, cx, &trigger, cursor, &markers, &caches).await;
                 }
@@ -455,27 +455,32 @@ impl Workbench {
         self.show_code_action_list(set, Anchor::Position(position), include_disabled, false, cx);
     }
 
-    /// `applyCodeAction`: the action resolves when it has no edit, its workspace edit applies (through the Refactor
-    /// Preview with `preview` or an edit that needs confirmation), then its command runs unless the edit was not
-    /// applied; a failed command is an error notification. With `retrigger` an automatic request follows.
-    pub(super) fn apply_code_action(&mut self, item: CodeActionItem, set: Rc<CodeActionSet>, retrigger: bool, preview: bool, window: AnyWindowHandle, cx: &mut Context<Self>) -> Task<()> {
+    fn resolve_code_action(&self, item: CodeActionItem) -> impl std::future::Future<Output = Value> + use<> {
         let supports_resolve = self.language_features.registration(item.handle).is_some_and(|registration| registration.supports_resolve);
         let resolve = match supports_resolve && item.action["edit"].is_null() && item.action["cacheId"].is_array() {
             true => Some(self.host.call("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])),
             false => None,
         };
-        cx.spawn(async move |workbench, cx| {
+        async move {
             let mut action = item.action;
             if let Some(resolve) = resolve
-                && let Ok(Ok(resolved)) = resolve.await
+                && let Ok(Ok(mut resolved)) = resolve.await
             {
-                if !resolved["edit"].is_null() {
-                    action["edit"] = resolved["edit"].clone();
-                }
-                if !resolved["command"].is_null() {
-                    action["command"] = resolved["command"].clone();
+                for name in ["edit", "command", "id"] {
+                    if !resolved[name].is_null() {
+                        action[name] = resolved[name].take();
+                    }
                 }
             }
+            action
+        }
+    }
+
+    /// `applyCodeAction`: preview if needed, apply the edit and run its command, then optionally retrigger.
+    pub(super) fn apply_code_action(&mut self, item: CodeActionItem, set: Rc<CodeActionSet>, retrigger: bool, preview: bool, window: AnyWindowHandle, cx: &mut Context<Self>) -> Task<()> {
+        let action = self.resolve_code_action(item);
+        cx.spawn(async move |workbench, cx| {
+            let action = action.await;
             let applied = match action["edit"]["edits"].as_array().is_some_and(|edits| !edits.is_empty()) {
                 true => apply_code_action_edit(&workbench, action["edit"].clone(), action["title"].as_str().unwrap_or_default(), preview, window, cx).await,
                 false => true,
@@ -538,7 +543,7 @@ impl Workbench {
         let (sender, receiver) = oneshot::channel();
         cx.spawn(async move |workbench, cx| {
             let caches = Rc::new(RefCell::new(Vec::new()));
-            let set = collect_code_actions(calls, &filter, &caches).await;
+            let set = collect_code_actions(calls, &filter, Some(&caches)).await;
             let resolving = workbench.update(cx, |workbench, _| {
                 let mut resolving = Vec::new();
                 for (index, item) in set.valid.iter().enumerate().take(resolve_count) {
@@ -885,7 +890,7 @@ impl Workbench {
         let calls = self.code_action_calls(editor, range, &trigger);
         let caches = Rc::new(RefCell::new(Vec::new()));
         self.code_actions.marker_fixes.tasks.push(cx.spawn(async move |workbench, cx| {
-            let set = collect_code_actions(calls, &filter, &caches).await;
+            let set = collect_code_actions(calls, &filter, Some(&caches)).await;
             let _ = workbench.update(cx, |workbench, cx| {
                 let fixes = &mut workbench.code_actions.marker_fixes;
                 fixes.answered = true;
@@ -906,7 +911,7 @@ impl Workbench {
         let filter = Filter { include: Some(QUICK_FIX.to_owned()), ..Default::default() };
         let trigger = Trigger { kind: INVOKE, source: Source::QuickFix, filter: filter.clone(), auto_apply: None, not_available: None, window: None };
         let calls = self.code_action_calls(editor, range, &trigger);
-        async move { collect_code_actions(calls, &filter, &Rc::new(RefCell::new(Vec::new()))).await }
+        async move { collect_code_actions(calls, &filter, None).await }
     }
 
     /// The status bar's quick fix entry for `marker`: "Quick Fix..." once fixes came, else a placeholder.
@@ -1162,14 +1167,14 @@ async fn apply_code_action_edit(workbench: &gpui::WeakEntity<Workbench>, edit: V
 
 /// `getCodeActions` after the calls went out: each provider's actions the filter keeps, its documentation, and
 /// its list's cache id, kept in `caches` until the set takes them.
-async fn collect_code_actions(calls: Vec<(u64, oneshot::Receiver<Result<Value, Value>>, Value)>, filter: &Filter, caches: &Rc<RefCell<Vec<(u64, u64)>>>) -> CodeActionSet {
+async fn collect_code_actions(calls: Vec<(u64, oneshot::Receiver<Result<Value, Value>>, Value)>, filter: &Filter, caches: Option<&RefCell<Vec<(u64, u64)>>>) -> CodeActionSet {
     let mut items = Vec::new();
     let mut documentation = Vec::new();
     let mut taken = Vec::new();
     for (handle, call, provider_documentation) in calls {
         let Ok(Ok(list)) = call.await else { continue };
         if let Some(cache_id) = list["cacheId"].as_u64() {
-            caches.borrow_mut().push((handle, cache_id));
+            if let Some(caches) = caches { caches.borrow_mut().push((handle, cache_id)); }
             taken.push((handle, cache_id));
         }
         let actions: Vec<Value> = list["actions"].as_array().into_iter().flatten().filter(|action| action.is_object() && filters_action(filter, action)).cloned().collect();
@@ -1213,7 +1218,7 @@ async fn nearby_quick_fixes(set: CodeActionSet, workbench: &gpui::WeakEntity<Wor
         let caret = json!({ "selectionStartLineNumber": row, "selectionStartColumn": column, "positionLineNumber": row, "positionColumn": column, "startLineNumber": row, "startColumn": column, "endLineNumber": row, "endColumn": column });
         let Ok(calls) = workbench.update(cx, |workbench, _| workbench.editors.active().map(|editor| workbench.code_action_calls(editor, caret, &at_marker))) else { break };
         let Some(calls) = calls else { break };
-        let mut found = collect_code_actions(calls, &at_marker.filter, caches).await;
+        let mut found = collect_code_actions(calls, &at_marker.filter, Some(caches)).await;
         set.caches.append(&mut found.caches);
         if !found.valid.is_empty() {
             mark_fix_all(&mut found.valid);

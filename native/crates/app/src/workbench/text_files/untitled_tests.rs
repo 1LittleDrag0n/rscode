@@ -136,6 +136,53 @@ impl Drop for Untitled<'_> {
     }
 }
 
+/// editorGroupView.ts doHandleCloseConfirmation: cancelling Save As vetoes the close.
+#[gpui::test]
+fn cancelling_save_as_keeps_the_untitled_editor_open(cx: &mut TestAppContext) {
+    let mut untitled = untitled("close-save-as", r#"{ "window.dialogStyle": "custom", "editor.codeActionsOnSave": { "source.organizeImports": "explicit" } }"#, cx);
+    untitled.new_untitled_file(None);
+    untitled.set_value("Untitled-1", "draft");
+    untitled.workbench.update(untitled.cx, |workbench, _| {
+        workbench.skip_dialogs = false;
+        workbench.language_features.register("$registerCodeActionSupport", vec![json!(7), json!("*"), json!({}), json!("test"), json!("test.ext"), json!(true)]);
+    });
+    let close = |untitled: &mut Untitled<'_>| {
+        untitled.run("workbench.action.closeActiveEditor", vec![]);
+        untitled.workbench.update(untitled.cx, |workbench, cx| workbench.close_custom_dialog(0, cx)); // Save
+        untitled.cx.run_until_parked();
+    };
+    close(&mut untitled);
+    untitled.cx.simulate_new_path_selection(|_| None);
+    untitled.cx.run_until_parked();
+    assert!(untitled.read(|workbench| workbench.editors.active().is_some_and(|editor| editor.is_dirty() && editor.document().lines[0] == "draft")));
+
+    close(&mut untitled);
+    let target = untitled.dir.join("existing.txt");
+    std::fs::write(&target, "old").unwrap();
+    untitled.workbench.update_in(untitled.cx, |workbench, window, cx| {
+        workbench.open_file(target.clone(), true, window, cx);
+        workbench.editors.move_editor(1, 0); // The save target now occupies the original tab's position.
+    });
+    untitled.cx.simulate_new_path_selection(|_| Some(target.clone()));
+    untitled.cx.run_until_parked();
+    let request = untitled.host.try_iter().find(|m| m.method == "$provideCodeActions" && m.args[3]["only"] == "source.organizeImports").expect("Save As should request the draft's source action");
+    let edit = |text: &str, start, end| json!({ "edits": [{ "resource": request.args[1], "textEdit": { "range": { "startLineNumber": 1, "startColumn": start, "endLineNumber": 1, "endColumn": end }, "text": text } }] });
+    request.reply.unwrap().send(Ok(json!({ "cacheId": 1, "actions": [
+        { "title": "No Change", "kind": "source.organizeImports", "edit": { "edits": [] } },
+        { "title": "Identical Replacement", "kind": "source.organizeImports", "edit": edit("dr", 1, 3) },
+        { "title": "Organize Imports", "kind": "source.organizeImports", "cacheId": [1, 1] },
+        { "title": "Disjoint Sibling", "kind": "source.organizeImports", "edit": edit("!", 6, 6) },
+        { "title": "Stale Sibling", "kind": "source.organizeImports", "edit": edit("stale ", 1, 1) }
+    ] }))).unwrap();
+    untitled.cx.run_until_parked();
+    assert_eq!(std::fs::read(&target).unwrap(), b"old", "wait for the provider's resolved edit");
+    let reply = untitled.host.try_iter().find(|m| m.method == "$resolveCodeAction").unwrap().reply.unwrap();
+    reply.send(Ok(json!({ "edit": edit("ordered dr", 1, 3) }))).unwrap();
+    untitled.cx.run_until_parked();
+    assert_eq!(std::fs::read(&target).unwrap(), b"ordered draft!");
+    assert!(untitled.read(|workbench| workbench.editors.editors.len() == 1 && workbench.editors.editors[0].document().is("file", &target)));
+}
+
 #[gpui::test]
 fn revert_and_close_discards_only_the_active_editor_without_a_prompt(cx: &mut TestAppContext) {
     let mut untitled = untitled("revert-and-close", "{}", cx);
@@ -420,4 +467,180 @@ fn save_as_confirmations_follow_the_dialog_style(cx: &mut TestAppContext) {
     untitled.cx.run_until_parked();
     assert_eq!(saved.try_recv(), Ok(Some(false)), "Cancel keeps the file");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+}
+
+#[gpui::test]
+fn close_save_does_not_overwrite_a_destination_saving_normally(cx: &mut TestAppContext) {
+    let mut s = untitled("close-save-destination-busy", r#"{ "window.dialogStyle": "custom", "editor.codeActionsOnSave": { "source.organizeImports": "explicit" } }"#, cx);
+    let target = s.dir.join("existing.txt");
+    std::fs::write(&target, "old").unwrap();
+    s.workbench.update_in(s.cx, |w, window, cx| {
+        w.open_file(target.clone(), true, window, cx);
+        w.skip_dialogs = false;
+        w.language_features.register("$registerCodeActionSupport", vec![json!(7), json!("*"), json!({}), json!("test"), json!("test.ext"), json!(true)]);
+    });
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    let close = |s: &mut Untitled<'_>| {
+        s.run("workbench.action.closeActiveEditor", vec![]);
+        s.workbench.update(s.cx, |w, cx| w.close_custom_dialog(0, cx)); // Save
+        s.cx.run_until_parked();
+        s.cx.simulate_new_path_selection(|_| Some(target.clone()));
+        s.cx.run_until_parked();
+        assert!(s.is_dirty("Untitled-1"));
+    };
+    let save = |s: &mut Untitled<'_>| {
+        let result = s.workbench.update(s.cx, |w, cx| {
+            let index = w.editors.editors.iter().position(|e| e.document().is("file", &target)).unwrap();
+            w.save_editor(index, cx)
+        });
+        s.cx.run_until_parked();
+        let request = s.host.try_iter().find(|m| m.method == "$provideCodeActions" && m.args[1]["scheme"] == "file").unwrap();
+        (result, request.reply.unwrap())
+    };
+    let (mut first, respond) = save(&mut s);
+    close(&mut s);
+    assert!(!s.host.try_iter().any(|m| m.method == "$provideCodeActions" && m.args[1]["scheme"] == "untitled"));
+    respond.send(Ok(json!({ "actions": [] }))).unwrap();
+    s.cx.run_until_parked();
+    assert!(matches!(first.try_recv(), Ok(Some(true))));
+
+    close(&mut s);
+    let draft = s.host.try_iter().find(|m| m.method == "$provideCodeActions" && m.args[1]["scheme"] == "untitled").unwrap().reply.unwrap();
+    let (mut second, respond) = save(&mut s);
+    respond.send(Ok(json!({ "actions": [] }))).unwrap();
+    s.cx.run_until_parked();
+    assert!(matches!(second.try_recv(), Ok(Some(true))));
+    draft.send(Ok(json!({ "actions": [] }))).unwrap();
+    s.cx.run_until_parked();
+    assert!(s.is_dirty("Untitled-1"));
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+
+    close(&mut s);
+    let request = s.host.try_iter().find(|m| m.method == "$provideCodeActions" && m.args[1]["scheme"] == "untitled").unwrap();
+    request.reply.unwrap().send(Ok(json!({ "cacheId": 50, "actions": [{ "title": "Resolve", "kind": "source.organizeImports", "cacheId": [50, 0] }] }))).unwrap();
+    s.cx.run_until_parked();
+    let resolve = s.host.try_iter().find(|m| m.method == "$resolveCodeAction").unwrap();
+    resolve.reply.unwrap().send(Ok(json!({ "id": "test.unsupportedCommand" }))).unwrap();
+    s.cx.run_until_parked();
+    assert!(!s.host.try_iter().any(|m| m.method == "$executeContributedCommand"));
+    assert!(s.is_dirty("Untitled-1"));
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+
+    s.workbench.update_in(s.cx, |w, window, cx| {
+        // An open disk-backed user-data URI can name that same (test-only) physical file.
+        w.open_disk_resource(files::user_data::SCHEME, target.clone(), true, window, cx);
+        assert!(w.editors.active().unwrap().document().is(files::user_data::SCHEME, &target));
+        let draft = w.editors.editors.iter().position(|editor| editor.document().scheme == "untitled").unwrap();
+        w.editors.activate(draft);
+    });
+    assert!(s.read(|w| w.clean_destination(&target, &std::cell::OnceCell::new()).is_err()));
+    close(&mut s);
+    let save_actions: Vec<_> = s.host.try_iter().filter(|m| m.method == "$provideCodeActions" && m.args[1]["scheme"] == "untitled" && m.args[3]["only"] == "source.organizeImports").map(|m| m.args).collect();
+    assert!(save_actions.is_empty(), "refused destination started save participants: {save_actions:?}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+}
+
+#[gpui::test]
+fn queued_close_groups_ignore_replaced_tabs_and_disappeared_groups(cx: &mut TestAppContext) {
+    for remove_group in [false, true] {
+        let settings = json!({ "window.dialogStyle": "custom", "workbench.editor.closeEmptyGroups": remove_group });
+        let mut s = untitled(if remove_group { "close-missing-queued-group" } else { "close-replaced-queued-tab" }, &settings.to_string(), cx);
+        s.workbench.update(s.cx, |w, _| w.skip_dialogs = false);
+        s.new_untitled_file(None);
+        s.set_value("Untitled-1", "queued");
+        crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&s.workbench, s.cx);
+        s.set_value("Untitled-2", "first");
+        let (first, queued) = s.read(|w| (w.editors.id, w.groups_in_grid_order().into_iter().find(|&group| group != w.editors.id).unwrap()));
+        let crate::commands::Outcome::Pending(mut closed) = s.workbench.update_in(s.cx, |w, window, cx| w.close_groups(&[json!(first), json!(queued)], window, cx)) else { panic!("expected dirty-group confirmation") };
+        s.cx.run_until_parked();
+        s.workbench.update(s.cx, |w, cx| w.close_custom_dialog(0, cx));
+        s.cx.run_until_parked();
+
+        // The first group's file picker is still pending. Change only the already-queued second group.
+        let replacement = s.dir.join("unrelated.txt");
+        std::fs::write(&replacement, "leave open").unwrap();
+        s.workbench.update_in(s.cx, |w, window, cx| w.focus_group(queued, window, cx));
+        s.run("workbench.action.revertAndCloseActiveEditor", vec![]);
+        if remove_group {
+            assert!(s.read(|w| !w.groups_in_grid_order().contains(&queued)));
+        } else {
+            s.workbench.update_in(s.cx, |w, window, cx| w.open_file(replacement.clone(), true, window, cx));
+            assert!(s.read(|w| w.editors.group_tabs(queued).0[0].document().is("file", &replacement)));
+        }
+        s.workbench.update_in(s.cx, |w, window, cx| w.focus_group(first, window, cx));
+        let saved = s.dir.join("first.txt");
+        s.cx.simulate_new_path_selection(|_| Some(saved.clone()));
+        s.cx.run_until_parked();
+
+        assert_eq!(std::fs::read(&saved).unwrap(), b"first");
+        assert!(matches!(closed.try_recv(), Ok(Some(Ok(Value::Bool(true))))));
+        if !remove_group {
+            assert!(s.read(|w| w.editors.group_tabs(queued).0.iter().any(|editor| editor.document().is("file", &replacement))), "closing queued tabs must not close a replacement");
+        }
+    }
+}
+
+#[gpui::test]
+fn one_close_save_attempt_owns_each_untitled_model(cx: &mut TestAppContext) {
+    let mut s = untitled("close-save-draft-attempt", r#"{ "window.dialogStyle": "custom", "editor.codeActionsOnSave": { "source.organizeImports": "explicit" } }"#, cx);
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    s.workbench.update(s.cx, |w, _| {
+        w.skip_dialogs = false;
+        w.language_features.register("$registerCodeActionSupport", vec![json!(7), json!("*"), json!({}), json!("test"), json!("test.ext"), json!(true)]);
+    });
+    let (group, model) = s.read(|w| (w.editors.id, w.editors.active().unwrap().model_id));
+    let save = |s: &mut Untitled<'_>, group, model| s.workbench.update(s.cx, |w, cx| {
+        w.save_before_close(group, model, std::rc::Rc::new(std::cell::Cell::new(None)), cx).unwrap()
+    });
+    let target = s.dir.join("only-saved-once.txt");
+    let mut retry = save(&mut s, group, model);
+    s.cx.simulate_new_path_selection(|_| Some(target.clone()));
+    s.cx.run_until_parked();
+    let request = s.host.try_iter().find(|m| m.method == "$provideCodeActions" && m.args[3]["only"] == "source.organizeImports").unwrap();
+    let resource = request.args[1].clone();
+    request.reply.unwrap().send(Ok(json!({ "cacheId": 88, "actions": [{ "title": "Edit draft", "kind": "source.organizeImports", "cacheId": [88, 0] }] }))).unwrap();
+    s.cx.run_until_parked();
+    let resolver = s.host.try_iter().find(|m| m.method == "$resolveCodeAction").unwrap().reply.unwrap();
+    assert!(matches!(save(&mut s, group, model).try_recv(), Ok(Some(false))));
+    assert!(!target.exists());
+
+    s.new_untitled_file(None);
+    s.set_value("Untitled-2", "independent");
+    let other = s.read(|w| w.editors.active().unwrap().model_id);
+    let mut unrelated = save(&mut s, group, other);
+    s.cx.run_until_parked();
+    assert!(matches!(unrelated.try_recv(), Ok(None)), "another draft is not locked by this save");
+    s.cx.simulate_new_path_selection(|_| None);
+    s.cx.run_until_parked();
+    assert!(matches!(unrelated.try_recv(), Ok(Some(false))));
+    s.workbench.update(s.cx, |w, _| {
+        let original = w.editors.editors.iter().position(|editor| editor.model_id == model).unwrap();
+        w.editors.activate(original);
+    });
+    s.run("workbench.action.splitEditorRight", vec![]);
+    let (remaining_group, remaining_model) = s.read(|w| (w.editors.id, w.editors.active().unwrap().model_id));
+    assert!(matches!(save(&mut s, remaining_group, remaining_model).try_recv(), Ok(Some(false))), "a split cannot start a second picker while the original view lives");
+    s.workbench.update_in(s.cx, |w, window, cx| w.focus_group(group, window, cx));
+    s.run("workbench.action.closeActiveEditor", vec![]);
+    s.workbench.update_in(s.cx, |w, window, cx| w.focus_group(remaining_group, window, cx));
+    let mut takeover = save(&mut s, remaining_group, remaining_model);
+    s.cx.run_until_parked();
+    assert!(matches!(takeover.try_recv(), Ok(None)), "the split can save after the original tab closed");
+    s.cx.simulate_new_path_selection(|_| Some(target.clone()));
+    s.cx.run_until_parked();
+    let request = s.host.try_iter().find(|m| m.method == "$provideCodeActions" && m.args[3]["only"] == "source.organizeImports").expect("the split owns the same destination before the stale resolve returns");
+
+    let edit = |text: &str| json!({ "edits": [{ "resource": resource, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": text } }] });
+    resolver.send(Ok(json!({ "edit": edit("stale ") }))).unwrap();
+    s.cx.run_until_parked();
+    assert!(matches!(retry.try_recv(), Ok(Some(false))));
+    assert!(!target.exists());
+    assert!(matches!(save(&mut s, remaining_group, remaining_model).try_recv(), Ok(Some(false))), "the old attempt must not remove the new lease");
+    request.reply.unwrap().send(Ok(json!({ "actions": [{ "title": "Edit draft", "kind": "source.organizeImports", "edit": edit("ready ") }] }))).unwrap();
+    s.cx.run_until_parked();
+    assert!(matches!(takeover.try_recv(), Ok(Some(true))));
+    assert_eq!(std::fs::read(&target).unwrap(), b"ready draft");
+    assert!(s.is_dirty("Untitled-2"));
 }

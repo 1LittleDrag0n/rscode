@@ -317,11 +317,12 @@ impl Workbench {
     /// mainThreadEditorTabs.ts `$closeTab`: the tabs named by `tab_ids` close group by group as `closeEditors` closes
     /// them, dirty ones after the save prompt; true when every group closed all of its.
     pub(crate) fn close_tabs(&mut self, tab_ids: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let mut closes: Vec<(u32, Vec<usize>)> = Vec::new();
+        let mut closes: Vec<(u32, Vec<u32>)> = Vec::new();
         for (group, index) in tab_ids.iter().filter_map(|id| self.find_tab(id.as_str()?)) {
+            let model = self.editors.group_tabs(group).0[index].model_id;
             match closes.iter_mut().find(|(found, _)| *found == group) {
-                Some((_, indices)) => indices.push(index),
-                None => closes.push((group, vec![index])),
+                Some((_, models)) => models.push(model),
+                None => closes.push((group, vec![model])),
             }
         }
         self.close_in_each_group(closes.into(), true, window, cx)
@@ -330,13 +331,23 @@ impl Workbench {
     /// mainThreadEditorTabs.ts `$closeGroup`: each group closes all its editors, then closes as an empty group does.
     pub(crate) fn close_groups(&mut self, group_ids: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let groups = self.groups_in_grid_order();
-        let closes = group_ids.iter().filter_map(Value::as_u64).map(|id| id as u32).filter(|id| groups.contains(id)).map(|group| (group, (0..self.editors.group_tabs(group).0.len()).collect()));
+        let closes = group_ids.iter().filter_map(Value::as_u64).map(|id| id as u32).filter(|id| groups.contains(id)).map(|group| (group, self.editors.group_tabs(group).0.iter().map(|editor| editor.model_id).collect()));
         self.close_in_each_group(closes.collect(), true, window, cx)
     }
 
-    /// The groups in `closes` one after another, each waiting for the previous one's save prompt.
-    fn close_in_each_group(&mut self, mut closes: VecDeque<(u32, Vec<usize>)>, all_closed: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let Some((group, indices)) = closes.pop_front() else { return Outcome::Ready(Ok(Value::Bool(all_closed))) };
+    /// Close each group's original tabs, which may move or disappear while an earlier group's save is pending.
+    fn close_in_each_group(&mut self, mut closes: VecDeque<(u32, Vec<u32>)>, all_closed: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let (group, indices) = loop {
+            let Some((group, models)) = closes.pop_front() else { return Outcome::Ready(Ok(Value::Bool(all_closed))) };
+            if group != self.editors.id && self.editors.group(group).is_none() {
+                continue;
+            }
+            let positions: HashMap<_, _> = self.group_editors(group).iter().enumerate().map(|(index, editor)| (editor.model_id, index)).collect();
+            let indices: Vec<_> = models.iter().filter_map(|model| positions.get(model).copied()).collect();
+            if !indices.is_empty() {
+                break (group, indices);
+            }
+        };
         self.focus_group(group, window, cx);
         match self.close_and_report(indices, window, cx) {
             Outcome::Ready(closed) => self.close_in_each_group(closes, all_closed && closed == Ok(Value::Bool(true)), window, cx),
@@ -398,37 +409,61 @@ impl Workbench {
             return Outcome::done();
         }
         let names: Vec<String> = dirty.iter().map(|index| self.editor_name(&self.editors.editors[*index])).collect();
-        // editorGroupView.ts keeps the inputs across handleCloseConfirmation. A tab's
-        // position can belong to another editor by the time the answer arrives.
+        // editorGroupView.ts doHandleCloseConfirmation: keep the inputs, not their positions, across dialogs.
         let group = self.editors.id;
-        let models = |tabs: &[usize]| tabs.iter().map(|&i| self.editors.editors[i].model_id).collect::<Vec<_>>();
-        let (targets, prompted) = (models(&indices), models(&dirty));
+        let mut targets: HashMap<_, _> = indices.into_iter().map(|i| (self.editors.editors[i].model_id, None)).collect();
+        let prompted: Vec<_> = dirty.into_iter().map(|i| {
+            let editor = &self.editors.editors[i];
+            targets.insert(editor.model_id, Some(editor.alternative_version_id()));
+            editor.model_id
+        }).collect();
         let answer = self.show_save_confirm(&names, window, cx);
-        let (sender, receiver) = futures::channel::oneshot::channel();
+        let (sender, receiver) = oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
-            if let Ok(answer @ (ConfirmResult::Save | ConfirmResult::DontSave)) = answer.await {
-                let _ = workbench.update(cx, |workbench, cx| {
-                    if workbench.editors.id != group {
-                        return;
-                    }
-                    let positions: HashMap<_, _> = workbench.editors.editors.iter().enumerate().map(|(i, editor)| (editor.model_id, i)).collect();
-                    let resolve = |ids: &[u32]| ids.iter().filter_map(|id| positions.get(id).copied()).collect::<Vec<_>>();
-                    let mut indices = resolve(&targets);
-                    if indices.is_empty() {
-                        return;
-                    }
-                    indices.sort_unstable();
-                    let dirty = resolve(&prompted);
-                    if answer == ConfirmResult::Save {
-                        for index in dirty {
-                            drop(workbench.save_editor(index, cx));
+            let mut answer = answer.await.unwrap_or(ConfirmResult::Cancel);
+            if answer == ConfirmResult::Save {
+                // Only one Save As panel can be open at a time.
+                let written = std::rc::Rc::new(std::cell::Cell::new(None));
+                for model in prompted {
+                    let saved = match workbench.update(cx, |workbench, cx| {
+                        if workbench.editors.id != group {
+                            return Err(());
                         }
-                        workbench.discard_and_close(&[], &indices, cx);
-                    } else {
-                        workbench.discard_and_close(&dirty, &indices, cx);
+                        Ok(workbench.save_before_close(group, model, written.clone(), cx))
+                    }) {
+                        Ok(Ok(Some(saved))) => saved.await == Ok(true),
+                        // #872: a tab that was already closed while the prompt was open needs no save.
+                        Ok(Ok(None)) => continue,
+                        _ => false,
+                    };
+                    if !saved {
+                        answer = ConfirmResult::Cancel;
+                        break;
                     }
-                });
+                    if let Some(version) = written.take() {
+                        targets.insert(model, Some(version));
+                    }
+                }
             }
+            let _ = workbench.update(cx, |workbench, cx| {
+                if answer == ConfirmResult::Cancel || workbench.editors.id != group {
+                    return;
+                }
+                let (mut discard, mut close) = (Vec::new(), Vec::new());
+                for (index, editor) in workbench.editors.editors.iter().enumerate() {
+                    let Some(&version) = targets.get(&editor.model_id) else { continue };
+                    if let Some(version) = version && (answer == ConfirmResult::DontSave || editor.document().scheme == "untitled") {
+                        if editor.alternative_version_id() != version || workbench.tab_is_opened_in_other_group(index) {
+                            return;
+                        }
+                        discard.push(index);
+                    } else if workbench.tab_is_dirty(index) && !workbench.tab_is_opened_in_other_group(index) {
+                        return;
+                    }
+                    close.push(index);
+                }
+                workbench.discard_and_close(&discard, &close, cx);
+            });
             let _ = sender.send(Ok(Value::Null));
         })
         .detach();
