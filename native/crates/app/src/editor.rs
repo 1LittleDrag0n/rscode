@@ -463,25 +463,27 @@ pub fn active_indent_guide(levels: &[usize], line: usize) -> (Range<usize>, usiz
 /// The indent level of each line, as `getLinesIndentGuides` (guidesTextModelPart.ts) computes it:
 /// a blank line takes its level from the lines with content around it.
 pub fn indent_guides(lines: &[String], tab_size: usize, indent_size: usize, off_side: bool) -> Vec<usize> {
-    let indents: Vec<Option<usize>> = lines.iter().map(|line| indent_level(line, tab_size)).collect();
     let mut levels = Vec::with_capacity(lines.len());
-    for (index, indent) in indents.iter().enumerate() {
-        if let Some(indent) = indent {
-            levels.push(indent.div_ceil(indent_size));
+    let mut previous_indent = None;
+    for (index, line) in lines.iter().enumerate() {
+        let Some(indent) = indent_level(line, tab_size) else {
             continue;
-        }
-        let above = indents[..index].iter().rev().find_map(|indent| *indent);
-        let below = indents[index + 1..].iter().find_map(|indent| *indent);
-        let level = match (above, below) {
-            (Some(above), Some(below)) if above < below => 1 + above / indent_size,
-            (Some(above), Some(below)) if above == below => below.div_ceil(indent_size),
-            (Some(_), Some(below)) if off_side => below.div_ceil(indent_size),
-            (Some(_), Some(below)) => 1 + below / indent_size,
-            // At the top or bottom of the file.
-            _ => 0,
         };
+        let level = indent.div_ceil(indent_size);
+        // Fill the whole run of blank lines now that both surrounding indents are known.
+        if levels.len() < index {
+            let blank_level = match previous_indent {
+                Some(above) if above < indent => 1 + above / indent_size,
+                Some(above) if above == indent || off_side => level,
+                Some(_) => 1 + indent / indent_size,
+                None => 0,
+            };
+            levels.resize(index, blank_level);
+        }
         levels.push(level);
+        previous_indent = Some(indent);
     }
+    levels.resize(lines.len(), 0);
     levels
 }
 
@@ -2131,6 +2133,27 @@ mod tests {
         let python = lines("def f():\n    x\n\ny\n");
         assert_eq!(indent_guides(&python, 4, 4, false), [0, 1, 1, 0, 0]);
         assert_eq!(indent_guides(&python, 4, 4, true), [0, 1, 0, 0, 0]);
+        for off_side in [false, true] {
+            assert_eq!(indent_guides(&lines("a\n\n\tb"), 4, 4, off_side), [0, 1, 1]);
+            assert_eq!(indent_guides(&lines("  a\n\n\t\tb"), 4, 4, off_side), [1, 1, 2]);
+            assert_eq!(indent_guides(&lines("    a\n\n\t\tb"), 4, 4, off_side), [1, 2, 2]);
+        }
+    }
+
+    #[test]
+    fn a_long_run_of_blank_lines_takes_one_indent_guide_level() {
+        let blank_count = 16_000;
+        let mut text = lines("\n\tdeep");
+        text.extend([String::new(), " \t".into()].into_iter().cycle().take(blank_count));
+        let after_blanks = text.len();
+        text.extend(lines("  shallow\n\n  same\n"));
+
+        for (off_side, blank_level) in [(false, 2), (true, 1)] {
+            let levels = indent_guides(&text, 4, 2, off_side);
+            assert_eq!(levels[..2], [0, 2]);
+            assert!(levels[2..after_blanks].iter().all(|&level| level == blank_level));
+            assert_eq!(levels[after_blanks..], [1, 1, 1, 0]);
+        }
     }
 
     #[test]
