@@ -999,8 +999,10 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "editorOverviewRuler.wordHighlightStrongForeground" => (Hex("#C0A0C0CC"), Hex("#C0A0C0CC"), Hex("#C0A0C0CC")),
         "editor.selectionHighlightBorder" => (None, None, Key("contrastActiveBorder")),
         "editor.wordHighlightTextBorder" => (Key("editor.wordHighlightBorder"), Key("editor.wordHighlightBorder"), Key("editor.wordHighlightBorder")),
-        "editor.findMatchBackground" => (Hex("#515C6A"), Hex("#A8AC94"), None),
-        "editor.findMatchHighlightBackground" => (Hex("#EA5C0055"), Hex("#EA5C0055"), None),
+        // editorColors.ts (1.151.0, #352678): high contrast themes get the find match fills and foregrounds.
+        "editor.findMatchBackground" => (Hex("#515C6A"), Hex("#A8AC94"), Opaque(&Transparent(&Key("contrastActiveBorder"), 0.6), &Key("editor.background"))),
+        "editor.findMatchHighlightBackground" => (Hex("#EA5C0055"), Hex("#EA5C0055"), Transparent(&Key("contrastActiveBorder"), 0.35)),
+        "editor.findMatchForeground" | "editor.findMatchHighlightForeground" => (None, None, Hex("#FFFFFF")),
         "editor.findRangeHighlightBackground" => (Hex("#3a3d4166"), Hex("#b4b4b44d"), None),
         "editor.findMatchBorder" | "editor.findMatchHighlightBorder" | "editor.rangeHighlightBorder" => (None, None, Key("contrastActiveBorder")),
         "editor.findRangeHighlightBorder" => (None, None, Transparent(&Key("contrastActiveBorder"), 0.4)),
@@ -1445,6 +1447,9 @@ fn hc_light_default(key: &str) -> ColorValue {
         "editorOverviewRuler.wordHighlightStrongForeground" => Hex("#C0A0C0CC"),
         "editor.wordHighlightTextBorder" => Key("editor.wordHighlightBorder"),
         "editor.findMatchBorder" | "editor.findMatchHighlightBorder" | "editor.rangeHighlightBorder" => Key("contrastActiveBorder"),
+        "editor.findMatchBackground" => Opaque(&Transparent(&Key("contrastActiveBorder"), 0.69), &Key("editor.background")),
+        "editor.findMatchHighlightBackground" => Transparent(&Key("contrastActiveBorder"), 0.35),
+        "editor.findMatchForeground" | "editor.findMatchHighlightForeground" => Hex("#000000"),
         "editor.findRangeHighlightBorder" => Transparent(&Key("contrastActiveBorder"), 0.4),
         "editorWhitespace.foreground" => Hex("#CCCCCC"),
         "editorIndentGuide.background" => Key("editorWhitespace.foreground"),
@@ -1457,8 +1462,9 @@ fn hc_light_default(key: &str) -> ColorValue {
         "editorOverviewRuler.findMatchForeground" => Hex("#AB5A00"),
         "minimap.findMatchHighlight" => Key("editor.findMatchHighlightBorder"),
         "searchEditor.findMatchBackground" => Key("editor.findMatchHighlightBackground"),
-        "terminal.findMatchBackground" => Key("editor.findMatchBackground"),
-        "terminal.findMatchHighlightBackground" => Key("editor.findMatchHighlightBackground"),
+        // terminalColorRegistry.ts: the terminal keeps its own high contrast light fill, the other matches none.
+        "terminal.findMatchBackground" => Hex("#0F4A85"),
+        "terminal.findMatchHighlightBackground" => None,
         "searchEditor.findMatchBorder" => Key("editor.findMatchHighlightBorder"),
         "searchEditor.textInputBorder" => Key("input.border"),
         "editorOverviewRuler.wordHighlightTextForeground" => Key("editorOverviewRuler.selectionHighlightForeground"),
@@ -2055,6 +2061,11 @@ mod tests {
             ("Default High Contrast Light", "tab.activeForeground", "#292929ff"),
             // 2026-dark.json (1.150.0, #350022) outlines the current find match.
             ("Dark 2026", "editor.findMatchBorder", "#3994bcff"),
+            // 2026-dark.json (1.151.0, #353057): the tab strip and surface borders, the Modern UI panel border with them.
+            ("Dark 2026", "editorGroupHeader.tabsBorder", "#242526ff"),
+            ("Dark 2026", "surface.border", "#242526ff"),
+            ("Dark 2026", "modernPanel.border", "#242526ff"),
+            ("Dark 2026", "editor.border", "#242526ff"),
         ];
         for (theme, key, expected) in cases {
             assert_eq!(builtin_theme(theme).color(key).map(hex).as_deref(), Some(expected), "{theme} {key}");
@@ -2188,6 +2199,41 @@ mod tests {
         theme.set_customizations(&json!({ "editorGroupHeader.connectedTabsBackground": "#123456", "tab.divider": "#abcdef" }), &json!({}));
         assert_eq!(theme.color("editorGroupHeader.connectedTabsBackground").map(hex).as_deref(), Some("#123456ff"));
         assert_eq!(theme.color("tab.divider").map(hex).as_deref(), Some("#abcdefff"));
+    }
+
+    /// defaultThemeColors.test.ts "hc-black find match fills distinguish the current match and keep text readable" and
+    /// its hc-light case (1.151.0, #352678).
+    #[test]
+    fn high_contrast_find_match_fills_distinguish_the_current_match_and_keep_text_readable() {
+        for id in ["Default High Contrast", "Default High Contrast Light"] {
+            let theme = builtin_theme(id);
+            let background = theme.color("editor.background").unwrap();
+            let current = make_opaque(theme.color("editor.findMatchBackground").expect(id), background);
+            let other = make_opaque(theme.color("editor.findMatchHighlightBackground").expect(id), background);
+            let current_foreground = theme.color("editor.findMatchForeground").expect(id);
+            let other_foreground = theme.color("editor.findMatchHighlightForeground").expect(id);
+            let stacked_current = make_opaque(theme.color("editor.findMatchBackground").unwrap(), other);
+            let border = theme.color("editor.findMatchHighlightBorder").unwrap();
+            assert!(contrast_ratio(current, background) >= 3., "{id} current visible");
+            assert!(contrast_ratio(other, background) >= 1.5 && contrast_ratio(border, other) >= 3., "{id} other visible");
+            assert!(contrast_ratio(current, background) > contrast_ratio(other, background), "{id} current stands out");
+            assert!(contrast_ratio(current_foreground, current) >= 4.5 && contrast_ratio(other_foreground, other) >= 4.5, "{id} match text readable");
+            assert!(contrast_ratio(current_foreground, stacked_current) >= 4.5, "{id} overlapping match text readable");
+        }
+        // The other themes keep no match foreground: the syntax colors show through.
+        assert_eq!(builtin_theme("Dark Modern").color("editor.findMatchForeground"), None);
+        assert_eq!(builtin_theme("Light Modern").color("editor.findMatchHighlightForeground"), None);
+        let cases = [
+            ("Default High Contrast", "editor.findMatchBackground", "#914f0eff"),
+            ("Default High Contrast", "editor.findMatchHighlightBackground", "#f3851859"),
+            ("Default High Contrast", "editor.findMatchForeground", "#ffffffff"),
+            ("Default High Contrast Light", "editor.findMatchBackground", "#4f98d1ff"),
+            ("Default High Contrast Light", "editor.findMatchHighlightBackground", "#006bbd59"),
+            ("Default High Contrast Light", "editor.findMatchHighlightForeground", "#000000ff"),
+        ];
+        for (theme, key, expected) in cases {
+            assert_eq!(builtin_theme(theme).color(key).map(hex).as_deref(), Some(expected), "{theme} {key}");
+        }
     }
 
     /// defaultThemeColors.test.ts "Light 2026 dividers follow a customized tab.border unless tab.divider is customized".

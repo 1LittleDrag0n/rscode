@@ -213,7 +213,7 @@ impl Workbench {
             if let Some(editor) = workbench.editors.active_mut() {
                 editor.set_selection_anchor();
                 let position = editor.selection().head;
-                workbench.aria_alert(&format!("Anchor set at {}:{}", position.line + 1, position.column + 1));
+                workbench.aria_alert(&crate::nls::localize_args("vs/editor/contrib/anchorSelect/browser/anchorSelect#anchorSet", "Anchor set at {0}:{1}", &[&(position.line + 1).to_string(), &(position.column + 1).to_string()]));
                 cx.notify();
             }
             Outcome::done()
@@ -649,7 +649,7 @@ impl Workbench {
         let moved = self.editors.active().is_some_and(|editor| editor.selections != selections_before);
         self.marked_text = None;
         let source = change.as_ref().map_or("keyboard", |change| edit_source(&change.reason));
-        self.model_content_changed(change, Cursor { moved, source, reveal: Reveal::All }, cx);
+        self.editor_content_changed(change, Cursor { moved, source, reveal: Reveal::All }, cx);
         Outcome::Ready(Ok(Value::Null))
     }
 

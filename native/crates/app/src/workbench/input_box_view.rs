@@ -51,6 +51,7 @@ pub enum InputId {
     NotebookReplace,
     Rename,
     ProfileName,
+    AppearanceName,
     IconSelectSearch,
     CommentsFilter,
     DebugConsoleFilter,
@@ -60,7 +61,7 @@ pub enum InputId {
     Dialog(usize),
 }
 
-const INPUTS: [InputId; 31] = [
+const INPUTS: [InputId; 32] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -87,6 +88,7 @@ const INPUTS: [InputId; 31] = [
     InputId::NotebookReplace,
     InputId::Rename,
     InputId::ProfileName,
+    InputId::AppearanceName,
     InputId::IconSelectSearch,
     InputId::CommentsFilter,
     InputId::DebugConsoleFilter,
@@ -197,6 +199,7 @@ impl Workbench {
             InputId::SettingsSearch => &self.settings_editor.search_view,
             InputId::SettingsValue => &self.settings_editor.value_view,
             InputId::ProfileName => &self.user_data_profiles.editor.name_view,
+            InputId::AppearanceName => &self.appearance_editor.name_view,
             InputId::IconSelectSearch => self.icon_select.picker.as_ref().map_or(&self.user_data_profiles.editor.name_view, |picker| &picker.search_view),
             InputId::SettingsListKey => &self.settings_editor.list.key_view,
             InputId::SettingsListValue => &self.settings_editor.list.value_view,
@@ -236,6 +239,7 @@ impl Workbench {
             InputId::SettingsSearch => &mut self.settings_editor.search_view,
             InputId::SettingsValue => &mut self.settings_editor.value_view,
             InputId::ProfileName => &mut self.user_data_profiles.editor.name_view,
+            InputId::AppearanceName => &mut self.appearance_editor.name_view,
             InputId::IconSelectSearch => match &mut self.icon_select.picker {
                 Some(picker) => &mut picker.search_view,
                 None => &mut self.user_data_profiles.editor.name_view,
@@ -281,6 +285,7 @@ impl Workbench {
             InputId::SettingsSearch => &self.settings_editor.search_focus,
             InputId::SettingsValue => &self.settings_editor.value_focus,
             InputId::ProfileName => self.user_data_profiles.editor.name_focus.as_ref().unwrap_or(&self.settings_editor.value_focus),
+            InputId::AppearanceName => self.appearance_editor.name_focus.as_ref().unwrap_or(&self.settings_editor.value_focus),
             InputId::IconSelectSearch => self.icon_select.search_focus.as_ref().unwrap_or(&self.settings_editor.value_focus),
             InputId::SettingsListKey => &self.settings_editor.list.key_focus,
             InputId::SettingsListValue => &self.settings_editor.list.value_focus,
@@ -320,6 +325,7 @@ impl Workbench {
             InputId::SettingsSearch => Some(&self.settings_editor.search),
             InputId::SettingsValue => self.settings_editor.value.as_ref().map(|(_, input)| input),
             InputId::ProfileName => Some(&self.user_data_profiles.editor.name),
+            InputId::AppearanceName => Some(&self.appearance_editor.name),
             InputId::IconSelectSearch => self.icon_select.picker.as_ref().map(|picker| &picker.search),
             InputId::SettingsListKey => Some(&self.settings_editor.list.key),
             InputId::SettingsListValue => Some(&self.settings_editor.list.value),
@@ -432,6 +438,10 @@ impl Workbench {
             }
             InputId::ProfileName => {
                 self.edit_profile_name(edit, cx);
+                Outcome::done()
+            }
+            InputId::AppearanceName => {
+                self.edit_appearance_name(edit, cx);
                 Outcome::done()
             }
             InputId::IconSelectSearch => {
@@ -716,7 +726,11 @@ impl Workbench {
         let caret = byte_at(input.selection.1);
         let marked = view.marked.clone().map(|range| byte_at(utf16_to_chars(&input.value, range.start))..byte_at(utf16_to_chars(&input.value, range.end)));
         let placeholder = look.placeholder.filter(|_| input.value.is_empty());
-        let text_color = self.foreground_or("input.foreground");
+        let text_color = if id == InputId::AppearanceName {
+            self.appearance_editor_name_text_color().unwrap_or_else(|| self.foreground_or("input.foreground"))
+        } else {
+            self.foreground_or("input.foreground")
+        };
         let placeholder_color = self.color("input.placeholderForeground");
         let selection_color = self.color(if look.focused { "selection.background" } else { "editor.inactiveSelectionBackground" });
         let selection_color = if self.theme.color("selection.background").is_some() { selection_color } else { self.color("editor.selectionBackground") };
@@ -747,6 +761,7 @@ impl Workbench {
                 InputId::SettingsSearch => "settings-search-text".into(),
                 InputId::SettingsValue => "settings-value-text".into(),
                 InputId::ProfileName => "profile-name-text".into(),
+                InputId::AppearanceName => "appearance-name-text".into(),
                 InputId::IconSelectSearch => "icon-select-search-text".into(),
                 InputId::SettingsListKey => "settings-list-key-text".into(),
                 InputId::SettingsListValue => "settings-list-value-text".into(),

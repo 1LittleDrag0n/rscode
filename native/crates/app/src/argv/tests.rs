@@ -124,6 +124,13 @@ fn add_arg_goes_before_the_end_of_arguments_marker() {
 
 #[test]
 fn help_matches_upstream_text() {
+    // src/cli.ts resolves NLS with userLocale and osLocale both 'en' before vs/code/node/cli.ts
+    // parses --locale. Even argv.ts's localize('help', ...) prints English.
+    let _pack = crate::nls::test_pack::set(json!({"vs/platform/environment/node/argv": {"help": "Wyświetl pomoc."}}));
+    let (parsed, warnings) = parse_and_validate(&strings(&["--locale", "pl", "--help"])).unwrap();
+    assert!(warnings.is_empty());
+    assert!(parsed.flag("help"));
+    assert_eq!(parsed.string("locale"), Some("pl"));
     // Upstream `buildHelpMessage` output for the same product, saved from bun.
     assert_eq!(build_help_message("RSCode", "rscode", "1.147.0", OPTIONS, false, 80), include_str!("help-80.txt"));
     assert_eq!(build_help_message("RSCode", "rscode", "1.147.0", CHAT_OPTIONS, true, 60), include_str!("help-chat-60.txt"));

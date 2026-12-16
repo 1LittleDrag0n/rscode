@@ -3,7 +3,7 @@
 # installs and uninstalls them through the workbench commands while the host runs. Prints one line per check.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-REF=${REF:-$HOME/Developer/vscode-ref-1.150.0}
+REF=${REF:-$HOME/Developer/vscode-ref-1.151.0}
 out=$(mktemp -d)
 for fixture in port/fixtures/extensions/vsix-*; do
   mkdir -p "$out/pack/extension" && rm -rf "$out/pack/extension"/* && cp -R "$fixture"/. "$out/pack/extension/"

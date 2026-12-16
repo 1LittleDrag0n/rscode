@@ -142,3 +142,44 @@ fn submenus_open_on_hover_and_keys_and_run_their_items(cx: &mut TestAppContext) 
     assert_eq!(levels(cx), None);
     assert_eq!(*runs.borrow(), [("port.second", vec![serde_json::json!("arg")])]);
 }
+
+#[gpui::test]
+fn translated_copy_path_keeps_its_accelerator_and_dispatches_the_same_command(cx: &mut TestAppContext) {
+    use crate::keybindings::{OS, Os};
+    use crate::menus::MenuId;
+    use serde_json::json;
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/files/browser/fileActions.contribution": { "copyPath": "Kopiuj ścieżkę" }
+    }));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.menus = crate::menus::workbench_menus();
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("no-user-keybindings.json"));
+        let calls = calls.clone();
+        workbench.commands.register("copyFilePath", move |_, args, _, _| {
+            calls.borrow_mut().push(args);
+            crate::commands::Outcome::done()
+        });
+        let mut context = crate::contextkey::KeyContext::default();
+        context.insert("isFileSystemResource".into(), json!(true));
+        for menu in [MenuId::ExplorerContext, MenuId::EditorTitleContext] {
+            workbench.show_context_menu(menu, &context, Bounds::default(), vec![json!("folder/{0}.txt")], window, cx);
+            let open = workbench.context_menu.as_ref().unwrap();
+            let index = open.levels[0].actions.iter().position(|item| matches!(item, MenuAction::Command { id, title, enabled: true, .. } if id == "copyFilePath" && title == "Kopiuj ścieżkę")).unwrap();
+            let accelerator = match OS {
+                Os::Macintosh => "⌥⌘C",
+                Os::Linux => "Ctrl+Alt+C",
+                Os::Windows => "Shift+Alt+C",
+            };
+            assert_eq!(open.keybindings["copyFilePath"], accelerator);
+            workbench.run_context_menu_item(0, index, false, window, cx);
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(*calls.borrow(), [vec![json!("folder/{0}.txt")], vec![json!("folder/{0}.txt")]]);
+}

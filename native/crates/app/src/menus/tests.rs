@@ -327,6 +327,19 @@ fn the_github_share_items_fill_the_share_submenus() {
     assert_eq!(share(MenuId::ExplorerContext), (false, link("github.copyVscodeDevLinkWithoutRange", "Copy vscode.dev Link")));
     assert_eq!(share(MenuId::EditorContext), (false, link("github.copyVscodeDevLink", "Copy vscode.dev Link")));
     assert_eq!(share(MenuId::EditorTitleContext), (false, link("github.copyVscodeDevLinkWithoutRange", "Copy vscode.dev Link")));
+    // extensions/github/package.json: a repository alone does not make a virtual document shareable.
+    for scheme in ["file", "git", "vscode-remote", "vscode-notebook-cell", "untitled", "output", "custom"] {
+        let mut resource = context.clone();
+        resource.insert("resourceScheme".into(), json!(scheme));
+        let supported = matches!(scheme, "file" | "git" | "vscode-remote" | "vscode-notebook-cell");
+        for (menu, command) in [
+            (MenuId::EditorContextShare, "github.copyVscodeDevLink"),
+            (MenuId::ExplorerContextShare, "github.copyVscodeDevLinkWithoutRange"),
+            (MenuId::EditorTitleContextShare, "github.copyVscodeDevLinkWithoutRange"),
+        ] {
+            assert_eq!(ids(&menu_actions(&registry, menu, &resource)).contains(&command), supported, "{menu:?} {scheme}");
+        }
+    }
     // coreActions.ts: a notebook cell's toolbar menu shows the editor context Share submenu.
     let cell_context = HashMap::from([("github.hasGitHubRepo".to_string(), json!(true)), ("resourceScheme".to_string(), json!("vscode-notebook-cell")), ("activeEditor".to_string(), json!("workbench.editor.notebook"))]);
     assert!(menu_actions(&registry, MenuId::NotebookCellTitle, &cell_context).contains(&link("github.copyVscodeDevLink", "Copy vscode.dev Link").unwrap()));
@@ -408,4 +421,39 @@ fn the_debug_toolbar_and_create_configuration_menus_take_contributed_items() {
     assert!(matches!(&actions[6], MenuAction::Command { alt: Some((alt, _)), .. } if alt == "workbench.action.debug.disconnect"), "{:?}", actions[6]);
     assert_eq!(ids(&menu_actions(&registry, MenuId::DebugCreateConfiguration, &no_context())), ["x.create"]);
     assert!(extension_menus(&[extension("debug-menus-unproposed", contributes)]).iter().all(|item| item.menu != MenuId::DebugCreateConfiguration));
+}
+
+#[test]
+fn shared_menu_titles_follow_their_own_keys_without_changing_actions() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/files/browser/fileActions.contribution": {
+            "copyPath": "Kopiuj ścieżkę", "copyPathOfActive": "Kopiuj ścieżkę aktywnego pliku",
+            "deleteFile": "Usuń trwale", "miSave": "&&Zapisz"
+        },
+        "vs/workbench/contrib/search/browser/searchActionsCopy": { "copyPathLabel": "Kopiuj ścieżkę wyniku" },
+        "vs/editor/contrib/gotoSymbol/browser/goToCommands": { "peek.submenu": "Podejrzyj", "actions.previewDecl.label": "Podejrzyj definicję" }
+    }));
+    let palette = crate::command_palette::menu(&[]);
+    assert_eq!(palette.iter().find(|item| item.id == "copyFilePath").unwrap().title, "Kopiuj ścieżkę aktywnego pliku");
+    let mut registry = workbench_menus();
+    registry.extend(extension_menus(&[extension("a", json!({
+        "commands": [{ "command": "a.copy", "title": "Copy Path" }],
+        "menus": { "explorer/context": [{ "command": "a.copy" }] }
+    }))]));
+    let context = HashMap::from([
+        ("isFileSystemResource".into(), json!(true)),
+        ("fileMatchOrFolderMatchWithResourceFocus".into(), json!(true)),
+        ("explorerResourceMoveableToTrash".into(), json!(true)),
+    ]);
+    let actions = |menu| menu_actions(&registry, menu, &context);
+    let command = |menu, id: &str| actions(menu).into_iter().find(|action| matches!(action, MenuAction::Command { id: actual, .. } if actual == id)).unwrap();
+    for menu in [MenuId::ExplorerContext, MenuId::EditorTitleContext, MenuId::OpenEditorsContext] {
+        assert!(matches!(command(menu, "copyFilePath"), MenuAction::Command { title, enabled: true, .. } if title == "Kopiuj ścieżkę"));
+    }
+    assert!(matches!(command(MenuId::SearchContext, "search.action.copyPath"), MenuAction::Command { title, .. } if title == "Kopiuj ścieżkę wyniku"));
+    assert!(matches!(command(MenuId::ExplorerContext, "a.copy"), MenuAction::Command { title, .. } if title == "Copy Path"));
+    assert!(matches!(command(MenuId::ExplorerContext, "copyRelativeFilePath"), MenuAction::Command { title, .. } if title == "Copy Relative Path"));
+    assert!(matches!(command(MenuId::ExplorerContext, "moveFileToTrash"), MenuAction::Command { alt: Some((id, title)), .. } if id == "deleteFile" && title == "Usuń trwale"));
+    assert!(matches!(command(MenuId::MenubarFileMenu, "workbench.action.files.save"), MenuAction::Command { title, enabled: false, .. } if title == "&&Zapisz" && mnemonic_menu_label(&title) == "Zapisz"));
+    assert!(actions(MenuId::EditorContext).iter().any(|action| matches!(action, MenuAction::Submenu { title, actions, .. } if title == "Podejrzyj" && actions.iter().any(|item| matches!(item, MenuAction::Command { id, title, enabled: false, .. } if id == "editor.action.peekDefinition" && title == "Podejrzyj definicję")))));
 }

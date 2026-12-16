@@ -9,7 +9,7 @@
 # shortcut: nettop reports a process only if it is alive at a 1 s sample; a child that connects and exits between
 # two samples is missed. A packet capture (tcpdump, needs root) would close that gap.
 set -uo pipefail
-REF=${REF:-$HOME/Developer/vscode-ref-1.150.0}
+REF=${REF:-$HOME/Developer/vscode-ref-1.151.0}
 DURATION=${DURATION:-600}
 OUT=${OUT:-/tmp/network-capture-$(basename "$PWD")}
 rm -rf "$OUT" && mkdir -p "$OUT"

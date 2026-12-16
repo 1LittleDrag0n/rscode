@@ -51,7 +51,7 @@ fn string_arguments_resolve_against_the_active_file_and_its_folder(cx: &mut Test
         let error = workbench.resolve_string_arguments(json!({ "query": "${workspaceFolder:missing}" })).unwrap_err();
         assert_eq!(error.message, "Variable workspaceFolder can not be resolved. No such folder 'missing'.");
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    crate::workbench::text_files::tests::remove_workspace_from_disk(&workbench, &dir, cx);
 }
 
 /// Accepts the shown quick input as Enter does: the active item, or the typed value.

@@ -6,11 +6,11 @@ The file names code as a path plus a symbol, never a line number: `app/src/main.
 
 ## What the app is
 
-RSCode is VS Code 1.150.0 with the Electron, DOM and TypeScript workbench replaced by one native Rust process that draws with GPUI. Extensions do not change: they run in VS Code's own extension host, a JavaScript process on Bun, and talk to the Rust side over upstream's RPC protocol.
+RSCode is VS Code 1.151.0 with the Electron, DOM and TypeScript workbench replaced by one native Rust process that draws with GPUI. Extensions do not change: they run in VS Code's own extension host, a JavaScript process on Bun, and talk to the Rust side over upstream's RPC protocol.
 
 The port is 1:1. Each Rust module follows a named upstream file and ports its behavior and its tests. The module header names that file, so the upstream source is the specification. A deliberate difference is a decision in `port/notes.md`.
 
-Upstream VS Code is a checkout of the `1.150.0` tag in `upstream/`. The build reads it and never edits it. The repository holds only the port: `native/` (Rust), `port/` (ledger, notes, patches, tools, fixtures) and the documents.
+Upstream VS Code is a checkout of the `1.151.0` release in `upstream/`. The build reads it and never edits it. The repository holds only the port: `native/` (Rust), `port/` (ledger, notes, patches, tools, fixtures) and the documents.
 
 ## Process model
 
@@ -109,7 +109,7 @@ GPUI gives entities (state the app context owns), a `render` function per view t
 
 - Entities. One `Workbench` per window holds the state. `app/src/workbench/part_view.rs::PartView` is a thin view per workbench part (title bar, side bar, editor, panel, status bar) that draws its part from the `Workbench` and lets GPUI cache it. Other entities are rare: `app/src/workbench/auxiliary_windows.rs::AuxiliaryWindow`, `app/src/update.rs::UpdateService`.
 - Render. `Workbench::render` in `app/src/workbench.rs` builds the grid of parts from `app/src/workbench/layout.rs`. Sizes are upstream's CSS pixels. Render functions read state and build elements. They must not do I/O.
-- Notify. `cx.notify()` on the `Workbench` draws every part again. A change inside one part notifies only its part view: `app/src/workbench/part_view.rs::notify_editor_view`.
+- Notify. `cx.notify()` on the `Workbench` draws every part again. A change inside one part notifies only its part view: `app/src/workbench/part_view.rs::notify_editor_view`. A change several parts read notifies those parts: `app/src/workbench/part_view.rs::notify_parts`.
 - Keys. The port does not use GPUI's action and keymap system for commands. `app/src/workbench.rs` intercepts every keystroke and `app/src/workbench/keyboard.rs::dispatch_key` resolves it as upstream does: `app/src/keybindings.rs::Resolver` over the default, extension and user keybindings, with the `when` clauses of `app/src/contextkey.rs` evaluated against `app/src/workbench/keyboard.rs::key_context`. A key that no keybinding takes goes to the focused element (`app/src/workbench/text_input.rs`).
 - Commands. Every action is a command with upstream's id in `app/src/commands.rs::Commands`. Keybindings, menus (`app/src/menus.rs`), the command palette and `vscode.commands.executeCommand` all call `app/src/commands.rs::execute_command`.
 - Focus. Each focusable part has a GPUI `FocusHandle` field on `Workbench`. Context keys such as `editorTextFocus` come from which handle has the focus.

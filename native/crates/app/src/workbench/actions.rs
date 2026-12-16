@@ -99,6 +99,16 @@ impl Workbench {
             workbench.revert_dirty_notebooks(cx);
             Outcome::done()
         });
+        // editorActions.ts RevertAndCloseEditorAction: discard even when another group shows the
+        // same model. A failed revert still closes the active tab without a save prompt.
+        self.commands.register("workbench.action.revertAndCloseActiveEditor", |workbench, _, _, cx| {
+            if let Some(index) = workbench.editors.active_index() {
+                let active = [index];
+                let dirty: &[usize] = if workbench.tab_is_dirty(index) { &active } else { &[] };
+                workbench.discard_and_close(dirty, &active, cx);
+            }
+            Outcome::done()
+        });
         self.commands.register("workbench.action.closeAllEditors", |workbench, _, window, cx| workbench.close_all_editors(window, cx));
         // editorCommands.ts: the group's mass closes leave its sticky editors (`excludeSticky: true`).
         self.commands.register("workbench.action.closeEditorsInGroup", |workbench, _, window, cx| workbench.close_editors(workbench.non_sticky_editors(), window, cx));
@@ -503,11 +513,21 @@ pub(super) fn when_saved(saves: Vec<oneshot::Receiver<bool>>, answer: impl FnOnc
 
 /// `doShowSaveConfirm` and `getFileNamesMessage`.
 pub(super) fn save_confirm_text(names: &[String]) -> (String, String) {
-    let detail = "Your changes will be lost if you don't save them.";
+    let detail = crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/abstractFileDialogService#saveChangesDetail"), "Your changes will be lost if you don't save them.");
     if let [name] = names {
-        return (format!("Do you want to save the changes you made to {name}?"), detail.into());
+        return (
+            crate::nls::localize_args("vs/workbench/services/dialogs/browser/abstractFileDialogService#saveChangesMessage", "Do you want to save the changes you made to {0}?", &[name]),
+            detail.into(),
+        );
     }
-    (format!("Do you want to save the changes to the following {} files?", names.len()), format!("{}\n{detail}", file_names_message(names)))
+    (
+        crate::nls::localize_args(
+            "vs/workbench/services/dialogs/browser/abstractFileDialogService#saveChangesMessages",
+            "Do you want to save the changes to the following {0} files?",
+            &[&names.len().to_string()],
+        ),
+        format!("{}\n{detail}", file_names_message(names)),
+    )
 }
 
 /// dialogs.ts `getFileNamesMessage`: up to ten names, then how many are not shown, each on a line.
@@ -515,8 +535,8 @@ pub(super) fn file_names_message(names: &[String]) -> String {
     let mut lines: Vec<String> = names.iter().take(MAX_CONFIRM_FILES).cloned().collect();
     match names.len().saturating_sub(MAX_CONFIRM_FILES) {
         0 => {}
-        1 => lines.push("...1 additional file not shown".into()),
-        more => lines.push(format!("...{more} additional files not shown")),
+        1 => lines.push(crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#moreFile"), "...1 additional file not shown").into()),
+        more => lines.push(crate::nls::localize_args("vs/platform/dialogs/common/dialogs#moreFiles", "...{0} additional files not shown", &[&more.to_string()])),
     }
     lines.push(String::new());
     lines.join("\n")

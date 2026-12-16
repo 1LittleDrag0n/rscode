@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 type Case = { name: string; r: number[]; b: number[]; bg: string; bc?: string; w?: number; h?: number; dx?: number; dy?: number; under?: string; underWidth?: number; backdrop?: number; child?: { bg: string; h: number }; shadow?: { y: number; blur: number; spread: number; color: string } };
 const lab: { page: string; cases: Case[] } = await Bun.file('port/fixtures/corners/lab.json').json();
 const out = resolve(process.argv[2] ?? 'port/fixtures/corners/chromium.png');
-const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.150.0');
+const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.151.0');
 const electron = join(ref, '.build/electron/Code - OSS.app/Contents/MacOS/Code - OSS');
 // Keep in sync with `lab_case_origin` in native/crates/app/src/corner_lab.rs.
 const CELL = 48, COLUMNS = 8, INSET = 8;

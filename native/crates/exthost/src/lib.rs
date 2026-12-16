@@ -45,11 +45,24 @@ use frame::{Frame, FrameReader, FrameType, encode_frame};
 #[cfg(windows)]
 use pipe::{Listener, Stream};
 
-/// Stops a console child (Bun, ripgrep) of the GUI-subsystem app from opening a console window on Windows.
+/// Stops a console child of the GUI-subsystem app from opening a console window on Windows: it gets a console with no
+/// window, and its own console children share it. For a child that starts console programs (the extension host:
+/// git, language servers) or reads its console (chcp). Windows starts a conhost.exe for each such console.
 pub fn hide_console(command: &mut Command) {
     // CREATE_NO_WINDOW
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
+/// Starts a console child that starts no console program of its own (ripgrep, curl, netstat, a Bun worker) with no
+/// console at all on Windows: no conhost.exe, which `hide_console` costs each start (port/notes.md, "Console children
+/// on Windows"). Its stdio must be piped or null. A console program it started would open a visible console window.
+pub fn detach_console(command: &mut Command) {
+    // DETACHED_PROCESS
+    #[cfg(windows)]
+    command.creation_flags(0x0000_0008);
     #[cfg(not(windows))]
     let _ = command;
 }
@@ -107,7 +120,9 @@ impl Runtime {
     fn runtime_args(self) -> &'static [&'static str] {
         match self {
             // Node 22.10+ resolves require() of ESM-only packages through "module-sync" (git needs file-type); Bun 1.4.5 only with the flag.
-            Runtime::Bun => &["--conditions=module-sync"],
+            // Bun loads `.env` from its working directory, which is wherever the app was started: a project's
+            // ANTHROPIC_*/OPENAI_*/AWS_* keys would reach every extension's process.env. Node and VS Code load none.
+            Runtime::Bun => &["--conditions=module-sync", "--no-env-file"],
             Runtime::Node => &[],
         }
     }
@@ -531,6 +546,28 @@ mod tests {
         let error = bun_version_error(exe).expect("no such executable");
         assert!(error.contains("1.4.5"), "{error}");
         assert!(error.contains("bun-that-does-not-exist-42"), "{error}");
+    }
+
+    /// The host inherits the app's working directory; a `.env` there must not reach process.env (Bun loads it by
+    /// default, Node does not). Skipped when no supported Bun runs here.
+    #[test]
+    fn the_bun_host_does_not_load_a_dotenv_from_its_working_directory() {
+        let exe = Runtime::Bun.executable();
+        if let Some(error) = bun_version_error(&exe) {
+            eprintln!("skipped: {error}");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rscode-dotenv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".env"), "RSCODE_DOTENV_PROBE=leaked\n").unwrap();
+        let output = Command::new(&exe)
+            .args(Runtime::Bun.runtime_args())
+            .args(["-e", "process.stdout.write(process.env.RSCODE_DOTENV_PROBE ?? 'absent')"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "absent");
     }
 
     #[test]

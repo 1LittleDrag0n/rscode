@@ -2,7 +2,7 @@
 # Creates, starts and provisions one GUI lane VM on the Mac Studio (port/tools/gui-lane): port/tools/gui-vm gui-vm1
 # port/tools/gui-vm gui-vm2 gui-vm1 clones a stopped gui-vm1 instead, so both lanes run the same macOS build.
 # Runs on the Studio host. A tart clone of the Cirrus Labs macOS base image (SIP off, user admin/admin), 4 CPUs,
-# 6 GB, the host's 1814x910 pt display at 2x, headless. Shares ~/Developer/vscode-gpui-work, ~/Developer/vscode-ref-1.150.0
+# 6 GB, the host's 1814x910 pt display at 2x, headless. Shares ~/Developer/vscode-gpui-work, ~/Developer/vscode-ref-1.151.0
 # (the tools' default reference) and ~/Developer/vscode-ref (1.147.0, until its last session ends) read-only (tools
 # write to /tmp in the VM), linked in the VM at the host's paths. Copies cua-driver and bun from the host and grants
 # cua-driver Accessibility, Screen Recording and the capture alert. Every step can run again.
@@ -18,7 +18,7 @@ if ! tart list --format json | jq -e --arg vm "$vm" '.[] | select(.Name == $vm a
   agent=$HOME/Library/LaunchAgents/org.rscode.$vm.plist
   plutil -create xml1 "$agent"
   plutil -insert Label -string "org.rscode.$vm" "$agent"
-  plutil -insert ProgramArguments -json "[\"$(command -v tart)\",\"run\",\"$vm\",\"--no-graphics\",\"--dir=work:$HOME/Developer/vscode-gpui-work:ro\",\"--dir=ref:$HOME/Developer/vscode-ref:ro\",\"--dir=ref150:$HOME/Developer/vscode-ref-1.150.0:ro\"]" "$agent"
+  plutil -insert ProgramArguments -json "[\"$(command -v tart)\",\"run\",\"$vm\",\"--no-graphics\",\"--dir=work:$HOME/Developer/vscode-gpui-work:ro\",\"--dir=ref:$HOME/Developer/vscode-ref:ro\",\"--dir=ref151:$HOME/Developer/vscode-ref-1.151.0:ro\"]" "$agent"
   plutil -insert RunAtLoad -bool true "$agent"
   plutil -insert StandardOutPath -string "/tmp/$vm.log" "$agent"
   plutil -insert StandardErrorPath -string "/tmp/$vm.log" "$agent"
@@ -43,7 +43,7 @@ set -euo pipefail
 sudo mkdir -p /Users/artur/Developer
 sudo ln -sfn '/Volumes/My Shared Files/work' /Users/artur/Developer/vscode-gpui-work
 sudo ln -sfn '/Volumes/My Shared Files/ref' /Users/artur/Developer/vscode-ref
-sudo ln -sfn '/Volumes/My Shared Files/ref150' /Users/artur/Developer/vscode-ref-1.150.0
+sudo ln -sfn '/Volumes/My Shared Files/ref151' /Users/artur/Developer/vscode-ref-1.151.0
 ln -sfn /Users/artur/Developer ~/Developer
 sudo rm -rf /Applications/CuaDriver.app
 sudo cp -R /tmp/gui-vm/CuaDriver.app /Applications/

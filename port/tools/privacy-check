@@ -4,7 +4,7 @@
 # Run on the Studio after a release build and port/tools/build-exthost. Prints one line per check and runtime.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-REF=${REF:-$HOME/Developer/vscode-ref-1.150.0}
+REF=${REF:-$HOME/Developer/vscode-ref-1.151.0}
 out=$(mktemp -d)
 source port/tools/gui-lock.sh
 tests=$PWD/port/fixtures/extensions/privacy-tests

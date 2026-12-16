@@ -4,9 +4,9 @@
 // preconditions of EditorExtensionsRegistry.getEditorActions(), the MenuId.CommandPalette items with their `when`, and the
 // CommandsRegistry ids with `metadata.args`. Palette items carry `titleKey`, `categoryKey` and `descriptionKey` (`module#key` of
 // the localize call that made the text, from a ref-nls-clone.ts clone) for the display language (src/nls.rs); `nlsKeys` gives the
-// same keys for the menu bar's items and the views' titles.
+// same keys for the menus' items and the views' titles.
 // Usage: port/tools/ref-commands [out.json]   (env REF as port/tools/ref-screenshot). Run on the Studio.
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { taggedClone, untagSource } from './ref-nls-clone.ts';
@@ -14,9 +14,19 @@ import { taggedClone, untagSource } from './ref-nls-clone.ts';
 const out = process.argv[2] ?? 'native/crates/app/src/command_palette/reference-commands.json';
 // contextkey.ts `getContextKeyInfo`: RawContextKey.all() sorted by key, the context key descriptions keybindings.json completes.
 const contextKeysOut = process.argv[3] ?? 'native/crates/app/src/contextkey/reference-context-keys.json';
-const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.150.0');
+const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.151.0');
 const electron = join(ref, '.build/electron/Code - OSS.app/Contents/MacOS/Code - OSS');
 const port = 9338;
+
+// Limit the additional scopes to the native menu registry. A few MenuId field names differ from their ids.
+const registry = ['menus.rs', 'workbench/scm_actions.rs'].map(file => readFileSync(join(import.meta.dir, '../../native/crates/app/src', file), 'utf8').split('const API_MENUS:')[0]).join('\n');
+const menuScopes = Object.fromEntries([...registry.matchAll(/MenuId::(\w+)/g)].map(([, scope]) => {
+	const id = scope === 'ScmResourceStateContext' ? 'SCMResourceContext'
+		: scope === 'MergeInputResultToolbar' ? 'MergeToolbarResultToolbar'
+		: scope === 'SuggestWidgetStatusBar' ? 'suggestWidgetStatusBar'
+		: scope.replace(/^Scm/, 'SCM');
+	return [id, scope];
+}));
 
 await takeGuiLock();
 const clone = taggedClone(ref);
@@ -75,7 +85,7 @@ try {
 		// unboundCommands.ts leaves registered commands with metadata.args out of the unbound ones.
 		const commandsWithArgs = [...CommandsRegistry.getCommands()].filter(([, command]) => command.metadata?.args?.length).map(([id]) => id).sort();
 		const contextKeys = [...RawContextKey.all()].sort((a, b) => a.key.localeCompare(b.key));
-		// Per menu bar menu (but the main menu, whose labels electron-main/menubar.ts makes), view and view container: the
+		// Per menu (but the main menu, whose labels electron-main/menubar.ts makes), view and view container: the
 		// text of its items or titles (menubarControl.ts: mnemonicTitle, else value) to the key of the call that made it.
 		const nlsKeys = {};
 		const addTitle = (scope, title) => {
@@ -86,13 +96,21 @@ try {
 				}
 			}
 		};
-		for (const [id, menuId] of MenuId._instances) {
-			if (!id.startsWith('Menubar') || menuId === MenuId.MenubarMainMenu) {
+		const menuScopes = ${JSON.stringify(menuScopes)};
+		for (const [name, menuId] of MenuId._instances) {
+			const id = name.startsWith('Menubar') ? name : menuScopes[name];
+			if (!id || menuId === MenuId.MenubarMainMenu) {
 				continue;
 			}
 			for (const item of MenuRegistry.getMenuItems(menuId)) {
+				// Multi-diff and session windows contribute other Diff View submenus to EditorTitle.
+				// The native entry is editor.contribution.ts's isInDiffEditor registration.
+				if (menuId === MenuId.EditorTitle && item.submenu && untag(text(item.title)).text === 'Diff View' && key(item.title) !== 'vs/workbench/browser/parts/editor/editor.contribution#diffView') {
+					continue;
+				}
 				addTitle(id, isIMenuItem(item) ? item.command.title : item.title);
 				addTitle(id, isIMenuItem(item) ? item.command.toggled?.title : undefined);
+				addTitle(id, isIMenuItem(item) ? item.alt?.title : undefined);
 			}
 		}
 		const { Registry } = await load('/vs/platform/registry/common/platform.js');
@@ -118,6 +136,20 @@ try {
 		return { labels, commandPalette, commandsWithArgs, menuCommands, viewContainers: viewContainers.sort(), viewIds: viewIds.sort(), nlsKeys, contextKeys };
 	})()`);
 	const { contextKeys, ...commands } = JSON.parse(JSON.stringify(dump).replace(/\uE000[\uE001-\uF000]{2}/g, ''));
+	// Do not ship unrelated contributions from menus shared with features outside the port.
+	for (const scope of Object.values(menuScopes)) {
+		if (scope.startsWith('Menubar') || !commands.nlsKeys[scope]) {
+			continue;
+		}
+		for (const label of Object.keys(commands.nlsKeys[scope])) {
+			if (!registry.includes(JSON.stringify(label))) {
+				delete commands.nlsKeys[scope][label];
+			}
+		}
+		if (!Object.keys(commands.nlsKeys[scope]).length) {
+			delete commands.nlsKeys[scope];
+		}
+	}
 	writeFileSync(out, JSON.stringify(commands, null, '\t') + '\n');
 	writeFileSync(contextKeysOut, JSON.stringify(contextKeys, null, '\t') + '\n');
 	console.log(`${contextKeys.length} context keys: ${contextKeysOut}`);
