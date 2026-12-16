@@ -1499,6 +1499,7 @@ impl Workbench {
                     .absolute()
                     .inset_0()
                     .block_mouse_except_scroll()
+                    .on_pinch(self.editor_pinch(editor.model_id, cx))
                     .child(canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).size_full())
                     .on_mouse_down(
                         MouseButton::Left,
