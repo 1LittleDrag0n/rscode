@@ -106,10 +106,10 @@ pub struct Registry {
     cached_context_keys: Option<Arc<HashMap<String, Value>>>,
 }
 
-/// The core settings of VS Code 1.147.0 as its registry holds them, dumped with port/tools/dump-settings.
+/// The core settings of VS Code 1.147.0 as its registry holds them, dumped with port/tools/generate/dump-settings.
 const CORE_SETTINGS: &str = include_str!("../core-settings.json");
 /// The core settings a `stable` build registers differently (`product.quality` gates their default or `included`),
-/// dumped with port/tools/dump-settings; null for one it does not register.
+/// dumped with port/tools/generate/dump-settings; null for one it does not register.
 const STABLE_SETTINGS: &str = include_str!("../core-settings-stable.json");
 /// RSCode's own settings, in the same shape.
 const PORT_SETTINGS: &str = include_str!("../port-settings.json");

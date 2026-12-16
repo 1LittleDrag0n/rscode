@@ -2,7 +2,7 @@
 // `prepareDebPackage`, `prepareRpmPackage`), shared by port/tools/linux/deb and port/tools/linux/rpm.
 import { chmodSync, closeSync, cpSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { vscodeSrc } from '../vscode-src.ts';
+import { vscodeSrc } from '../lib/vscode-src.ts';
 
 export function fill(product: Record<string, string>, text: string, executable?: string) {
 	const name = product.applicationName;

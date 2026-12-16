@@ -1162,7 +1162,7 @@ mod tests {
     #[test]
     fn the_focused_filter_takes_the_room_the_tabs_leave() {
         // The reference at 1024x768: a 710px title, Problems, Output and Debug Console, the "..." item, the filter's
-        // 4px margin, two actions, the separator and the global actions (port/results/problems.md).
+        // 4px margin, two actions, the separator and the global actions (port/results/workbench/problems.md).
         assert_eq!(filter_room(710., 306., true, 113.), 255.);
     }
 
@@ -1213,7 +1213,7 @@ mod tests {
     }
 
     /// connectedPaneTabs.css `.title:first-child { border-top-left-radius: inherit }`: the title rounds its top corners
-    /// at the part's 8px; square, it filled the card's corners outside the border (port/results/corners.md panel-tl).
+    /// at the part's 8px; square, it filled the card's corners outside the border (port/results/appearance/corners.md panel-tl).
     #[gpui::test]
     fn the_title_inherits_the_cards_radius(cx: &mut gpui::TestAppContext) {
         let (workbench, cx, ..) = crate::workbench::goto_symbol::tests::open(cx, "panel-title-corners", "");
