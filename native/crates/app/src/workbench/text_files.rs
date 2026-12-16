@@ -3,16 +3,14 @@
 //! `suggestSavePath`), Save without Formatting, revert, and models following their file on disk
 //! (textFileEditorModelManager.ts and textFileEditorModel.ts `onDidFilesChange`, editorService.ts watchers).
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
-use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use config::configuration::Overrides;
 use config::service::layout::LAYOUT_SETTINGS_SCHEME;
-use config::uri::Uri;
 use exthost::main_thread_files::resource;
 use files::encoding;
 use files::user_data::FileUserDataProvider;
@@ -23,9 +21,8 @@ use gpui::{Context, PromptLevel, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::actions::when_saved;
+use super::actions::{CloseOrigin, when_saved};
 use super::auto_save::SaveReason;
-use super::format::{ModelIdentity, ModelKey};
 use super::host_requests::{saved_already, uri_parts};
 use super::modal_editor_group::PREFERENCES_EDITOR_SCHEME;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
@@ -33,7 +30,7 @@ use super::text_input::SavePhase;
 use crate::commands::Outcome;
 use crate::editor::model_service::compute_edits;
 use crate::editor::view_state::{self, ViewStates};
-use crate::editor::{EditReason, Indentation, OpenEditor, OpenError, TextDocument, on_disk, uri_string};
+use crate::editor::{EditReason, OpenEditor, OpenError, TextDocument, on_disk, uri_string};
 use crate::host_sync::FileJob;
 use crate::languages::{BINARY_TEXT_FILE_MODE, PLAINTEXT};
 use crate::notifications::{Action, Notification, Run, Severity};
@@ -45,64 +42,31 @@ mod untitled_tests;
 
 /// `ITextFileSaveOptions`: `force` writes a clean model too; `unlock` makes a write locked file writable first;
 /// `elevated` writes as the superuser.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(super) struct SaveOptions {
+    pub close: Option<Rc<CloseOrigin>>,
+    pub destination: Option<Rc<CloseDestination>>,
+    pub pending: Option<Rc<PathBuf>>,
     pub force: bool,
-    pub stage: SaveStage,
+    pub skip_participants: bool,
+    /// The code actions on save ran already.
+    pub skip_code_actions: bool,
     pub ignore_modified_since: bool,
     pub unlock: bool,
     pub elevated: bool,
-    pub(super) file_operation: Option<Rc<FileOperation>>,
-    pub closing: Option<Box<CloseSave>>,
 }
 
 impl SaveOptions {
-    fn observe_file(&mut self, scheme: &str, path: &Path, files: &TextFiles) {
-        if on_disk(scheme) {
-            self.file_operation.get_or_insert_with(|| files.observe_file_save(path));
-        }
+    pub(super) fn close_guard(&self) -> Option<&Rc<CloseOrigin>> {
+        self.close.as_ref()
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum SaveStage {
-    #[default]
-    Start,
-    Format,
-    AfterFormat,
-    Skip,
-}
-
-/// The file picker belongs to this draft. Run asynchronous participants on the draft, never on its destination.
-#[derive(Clone, Debug)]
-pub(super) struct CloseSave {
-    attempt: Rc<DraftSave>,
-    written: Rc<Cell<Option<u32>>>,
-    target: Option<ChosenTarget>,
-}
-
-#[derive(Clone, Debug)]
-struct ChosenTarget {
-    revision: DestinationRevision,
-    operation: Rc<FileOperation>,
-    real_path: PathBuf,
-}
-
-/// The original tab, not a model reopened at the same resource or moved to a different group.
-#[derive(Clone, Copy, Debug)]
-struct CloseSource {
-    group: u32,
-    model: u32,
-}
-
-impl CloseSource {
-    fn index(self, workbench: &Workbench) -> Option<usize> {
-        (self.group == workbench.editors.id).then(|| workbench.editors.editors.iter().position(|editor| editor.model_id == self.model)).flatten()
-    }
-
-    fn editor(self, workbench: &Workbench) -> Option<&OpenEditor> {
-        self.index(workbench).map(|index| &workbench.editors.editors[index]).filter(|editor| editor.document().scheme == "untitled")
-    }
+#[derive(PartialEq)]
+pub(super) struct CloseDestination {
+    path: PathBuf,
+    actual: Option<PathBuf>,
+    stat: Option<Stat>,
 }
 
 /// Why a write failed: the `FileOperationResult` the save error message depends on, or another error's message.
@@ -117,105 +81,12 @@ pub(super) enum SaveError {
 
 /// `IFileStat` of a model's file as last read or written: its modification time and size (the etag's parts).
 type Stat = (SystemTime, u64);
-type DestinationRevision = (Option<DestinationBuffer>, Option<Stat>);
-
-#[derive(Clone, Debug, PartialEq)]
-struct DestinationBuffer {
-    model: u32,
-    version: u32,
-    encoding: String,
-    language: String,
-    eol: &'static str,
-    indentation: Indentation,
-}
-
-/// One attempt per shared draft model, across all of its views.
-type DraftSaves = RefCell<HashMap<ModelIdentity, Weak<DraftSave>>>;
-
-#[derive(Debug)]
-struct DraftOrigin {
-    tab: CloseSource,
-    model: ModelKey,
-}
-
-impl DraftOrigin {
-    fn is_open(&self, workbench: &Workbench) -> bool {
-        let group = self.tab.group;
-        (group == workbench.editors.id || workbench.editors.group(group).is_some())
-            && workbench.group_editors(group).iter().any(|editor| editor.model_id == self.tab.model && self.model.matches(editor))
-    }
-}
-
-#[derive(Debug)]
-pub(super) struct DraftSave {
-    owners: Weak<DraftSaves>,
-    draft: DraftOrigin,
-    revoked: Cell<bool>,
-}
-
-impl Drop for DraftSave {
-    fn drop(&mut self) {
-        if let Some(owners) = self.owners.upgrade() {
-            let mut owners = owners.borrow_mut();
-            let model = self.draft.model.identity();
-            if owners.get(&model).is_some_and(|owner| std::ptr::eq(owner.as_ptr(), self)) { owners.remove(&model); }
-        }
-    }
-}
-
-impl DraftSave {
-    pub(super) fn draft_editor<'a>(&self, workbench: &'a Workbench) -> Option<&'a OpenEditor> {
-        if self.revoked.get() { return None; }
-        self.draft.tab.editor(workbench).filter(|editor| self.draft.model.matches(editor))
-    }
-}
-
-/// Only Save As during a close waits for exclusivity. Other save operations are observed, never blocked.
-#[derive(Debug)]
-pub(super) struct FileOperation {
-    path: PathBuf,
-    draft: Option<Weak<DraftSave>>,
-    changed: Cell<bool>,
-}
-
-impl FileOperation {
-    fn matches(&self, path: &Path, candidate: &OnceCell<Option<PathBuf>>) -> bool {
-        same_save_uri(path, &self.path) || same_disk_path(path, candidate, &self.path)
-    }
-
-    fn can_hold_target(&self, workbench: &Workbench) -> bool {
-        let Some(draft) = &self.draft else { return true };
-        if !draft.upgrade().is_some_and(|attempt| !attempt.revoked.get() && attempt.draft.is_open(workbench)) {
-            self.changed.set(true);
-        }
-        !self.changed.get()
-    }
-}
-
-fn canonical_save_path(path: &Path) -> Option<PathBuf> {
-    files::unc::check_unc_access(path).ok()?;
-    std::fs::canonicalize(path).ok().or_else(|| Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?)))
-}
-
-fn same_save_uri(path: &Path, other: &Path) -> bool {
-    path == other || Uri::file(&path.to_string_lossy()).is_equal_biased_ignore_path_case(&Uri::file(&other.to_string_lossy()))
-}
-
-fn same_disk_path(path: &Path, canonical: &OnceCell<Option<PathBuf>>, other: &Path) -> bool {
-    let Some(real) = canonical.get_or_init(|| canonical_save_path(path)) else { return false };
-    (!is_unc_path(other) || is_unc_path(real)) && canonical_save_path(other).as_ref() == Some(real)
-}
-
-fn is_unc_path(path: &Path) -> bool {
-    use std::path::{Component, Prefix};
-    matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)))
-}
 
 #[derive(Default)]
 pub(super) struct TextFiles {
     stats: HashMap<(String, PathBuf), Stat>,
-    draft_saves: Rc<DraftSaves>,
-    file_operations: RefCell<Vec<Weak<FileOperation>>>,
+    pending_files: Vec<Weak<PathBuf>>,
+    closing_drafts: Vec<Weak<CloseOrigin>>,
     /// textFileEditorModel.ts `preferredLanguageId`: models whose language was picked, which `files.associations`
     /// leaves alone.
     pub preferred_languages: HashSet<(String, PathBuf)>,
@@ -233,52 +104,7 @@ pub(super) struct TextFiles {
     shown_model: Option<u32>,
 }
 
-impl TextFiles {
-    fn track_file_operation(&self, path: &Path, draft: Option<Weak<DraftSave>>) -> Rc<FileOperation> {
-        let operation = Rc::new(FileOperation { path: path.to_path_buf(), draft, changed: Cell::new(false) });
-        let mut active = self.file_operations.borrow_mut();
-        active.retain(|operation| operation.strong_count() != 0);
-        active.push(Rc::downgrade(&operation));
-        operation
-    }
-
-    fn invalidate_close_target(&self, path: &Path) {
-        let canonical = OnceCell::new();
-        for operation in self.file_operations.borrow().iter().filter_map(Weak::upgrade).filter(|operation| operation.draft.is_some() && !operation.changed.get()) {
-            if operation.matches(path, &canonical) { operation.changed.set(true); }
-        }
-    }
-
-    pub(super) fn observe_file_save(&self, path: &Path) -> Rc<FileOperation> {
-        self.invalidate_close_target(path);
-        self.track_file_operation(path, None)
-    }
-
-    fn observe_close_target(&self, path: &Path, canonical: &OnceCell<Option<PathBuf>>, attempt: &Rc<DraftSave>, workbench: &Workbench) -> Option<Rc<FileOperation>> {
-        if self.file_operations.borrow().iter().filter_map(Weak::upgrade).any(|operation| operation.matches(path, canonical) && operation.can_hold_target(workbench)) {
-            return None;
-        }
-        Some(self.track_file_operation(path, Some(Rc::downgrade(attempt))))
-    }
-
-    fn reserve_draft_close(&self, draft: DraftOrigin, workbench: &Workbench) -> Option<Rc<DraftSave>> {
-        let model = draft.model.identity();
-        let previous = self.draft_saves.borrow().get(&model).and_then(Weak::upgrade);
-        if let Some(previous) = previous {
-            if previous.draft.is_open(workbench) { return None; }
-            previous.revoked.set(true);
-        }
-        let attempt = Rc::new(DraftSave { owners: Rc::downgrade(&self.draft_saves), draft, revoked: Cell::new(false) });
-        self.draft_saves.borrow_mut().insert(model, Rc::downgrade(&attempt));
-        Some(attempt)
-    }
-}
-
 impl Workbench {
-    fn warn_save_busy(&mut self, path: &Path) {
-        self.notify_warning(format!("'{}' is busy saving or running a source action. Save again when it finishes.", path.display()));
-    }
-
     pub(super) fn register_text_file_commands(&mut self) {
         // fileCommands.ts NEW_UNTITLED_FILE_COMMAND_ID.
         self.commands.register("workbench.action.files.newUntitledFile", |workbench, args, window, cx| {
@@ -300,7 +126,7 @@ impl Workbench {
         self.commands.register("workbench.action.files.saveWithoutFormatting", |workbench, _, _, cx| {
             let Some(editor) = workbench.editors.active() else { return Outcome::done() };
             let (scheme, path) = (editor.document().scheme.clone(), editor.document().path.clone());
-            let saved = workbench.save_model_with(scheme, path, SaveReason::Explicit, SaveOptions { force: true, stage: SaveStage::Skip, ..SaveOptions::default() }, cx);
+            let saved = workbench.save_model_with(scheme, path, SaveReason::Explicit, SaveOptions { force: true, skip_participants: true, ..SaveOptions::default() }, cx);
             when_saved(vec![saved], |_| Value::Null, cx)
         });
         // The actions of the save error message, on the model of the URI they carry.
@@ -427,25 +253,24 @@ impl Workbench {
         // copies: their placeholder model has no file system provider, so a save (Ctrl+S, force) is a no-op
         // instead of an ENOPRO write to `vscode-settings:/settingseditor` (#850).
         if scheme == PREFERENCES_EDITOR_SCHEME {
-            return saved_already(true);
+            let (sender, receiver) = oneshot::channel();
+            let _ = sender.send(true);
+            return receiver;
         }
         if scheme == SEARCH_EDITOR_SCHEME {
             return self.save_search_editor(path, cx);
         }
-        if scheme == "untitled" {
-            let Some(close) = &options.closing else { return self.save_untitled(path, options, cx) };
-            if close.attempt.draft_editor(self).is_none_or(|editor| !editor.document().is(&scheme, &path)) {
-                return saved_already(false);
-            }
+        if options.close_guard().is_some_and(|origin| !origin.is_current(self)) {
+            return saved_already(false);
+        }
+        if scheme == "untitled" && options.destination.is_none() {
+            return self.save_untitled(path, options, cx);
         }
         if scheme == super::url_actions::TRUSTED_DOMAINS_SCHEME {
             return self.save_trusted_domains(&path, cx);
         }
         if scheme == super::webview_panels::WEBVIEW_PANEL_SCHEME {
             return self.save_custom_document(&path, cx);
-        }
-        if options.stage == SaveStage::AfterFormat && self.editors.model(&scheme, &path).is_some() {
-            self.run_save_participants(&scheme, &path, reason, SavePhase::AfterFormat, cx);
         }
         let (sender, receiver) = oneshot::channel();
         let Some(model) = self.editors.model_mut(&scheme, &path) else {
@@ -462,70 +287,35 @@ impl Workbench {
             let _ = sender.send(false);
             return receiver;
         }
-        let attempt = options.closing.as_ref().map(|close| Rc::downgrade(&close.attempt));
-        if options.stage == SaveStage::Start
-            && let Some(actions) = self.code_actions_on_save((&scheme, &path), reason, attempt.clone(), cx)
+        if !options.skip_participants && !options.skip_code_actions
+            && let Some(actions) = self.code_actions_on_save(&scheme, &path, reason, options.close_guard().cloned(), cx)
         {
-            options.observe_file(&scheme, &path, &self.text_files);
-            options.stage = SaveStage::Format;
-            return resume_save(scheme, path, reason, options, actions, cx);
+            if on_disk(&scheme) && options.pending.is_none() { options.pending = Some(self.track_file_save(&path)); }
+            return self.save_after_code_actions(scheme, path, reason, options, actions, cx);
         }
-        if matches!(options.stage, SaveStage::Start | SaveStage::Format) {
-            if let Some(format) = self.format_on_save(&scheme, &path, reason, attempt, cx) {
-                options.observe_file(&scheme, &path, &self.text_files);
-                options.stage = SaveStage::AfterFormat;
-                return resume_save(scheme, path, reason, options, async move { format.await; true }, cx);
+        if !options.skip_participants {
+            if let Some(format) = self.format_on_save(&scheme, &path, reason, options.close_guard().cloned(), cx) {
+                if on_disk(&scheme) && options.pending.is_none() { options.pending = Some(self.track_file_save(&path)); }
+                return self.save_after_format(scheme, path, reason, options, format, cx);
             }
             self.run_save_participants(&scheme, &path, reason, SavePhase::All, cx);
+            if let Some(origin) = options.close_guard() { origin.changed(self); }
+        }
+        if let Some(destination) = &options.destination {
+            return saved_already(self.write_closing_draft(&path, destination, &options, cx));
         }
         let editor = self.editors.model(&scheme, &path).expect("participants keep the model");
         let version = editor.alternative_version_id();
         let bytes = editor.saved_bytes();
-        if let Some(close) = options.closing.take() {
-            let Some(chosen) = close.target else { return saved_already(false) };
-            let target = chosen.operation.path.as_path();
-            let canonical = OnceCell::new();
-            if close.attempt.draft_editor(self).is_none_or(|source| source.model_id != editor.model_id)
-                || chosen.operation.changed.get() || self.readonly("file", target).is_some()
-                || canonical.get_or_init(|| canonical_save_path(target)).as_ref() != Some(&chosen.real_path)
-                || self.clean_destination(target, &canonical).as_ref() != Ok(&chosen.revision)
-            {
-                self.notify_warning("The destination has changed or is busy. The draft is still open.");
-                return saved_already(false);
-            }
-            // No await between validation and writing these exact bytes. A failed write leaves no dirty staging model.
-            let language = editor.document().language_id.clone();
-            let encoding = editor.document().encoding.clone();
-            if self.write_text_file("file", target, &language, &bytes, options).is_err() {
-                // The target does not own the draft. Its Retry or Overwrite actions would save the wrong model.
-                self.notify_error(format!("Could not save '{}' to '{}'. The draft is still open. Save it again to retry.", path.display(), target.display()));
-                let _ = sender.send(false);
-                return receiver;
-            }
-            let mut target_version = 0;
-            if chosen.revision.0.is_some() {
-                let text = encoding::decode(&bytes, &encoding);
-                self.update_model("file", target, &text, false, cx);
-                let model = self.editors.model_mut("file", target).expect("checked above");
-                model.document_mut().encoding = encoding;
-                target_version = model.alternative_version_id();
-            }
-            let saved = self.finish_save("file", target, target_version, Ok(()), cx);
-            close.written.set(saved.then_some(version));
-            self.save_signal(saved, reason);
-            let _ = sender.send(saved);
-            return receiver;
-        }
         if scheme == "file" && options.elevated {
-            options.observe_file(&scheme, &path, &self.text_files);
-            let operation = options.file_operation.take();
+            let pending = options.pending.clone().unwrap_or_else(|| self.track_file_save(&path));
             let write = cx.background_executor().spawn({
                 let path = path.clone();
                 async move { write_elevated(&path, &bytes, options.unlock) }
             });
             cx.spawn(async move |workbench, cx| {
-                let _operation = operation;
                 let written = write.await;
+                drop(pending);
                 let saved = workbench.update(cx, |workbench, cx| {
                     if let Some(stat) = written.is_ok().then(|| stat(&path)).flatten() {
                         workbench.text_files.stats.insert((scheme.clone(), path.clone()), stat);
@@ -541,8 +331,7 @@ impl Workbench {
         }
         if on_disk(&scheme) || scheme == LAYOUT_SETTINGS_SCHEME {
             let language_id = editor.document().language_id.clone();
-            if on_disk(&scheme) { self.text_files.invalidate_close_target(&path); }
-            let written = self.write_text_file(&scheme, &path, &language_id, &bytes, options);
+            let written = self.write_text_file(&scheme, &path, &language_id, &bytes, &options);
             let saved = self.finish_save(&scheme, &path, version, written, cx);
             if saved && scheme == LAYOUT_SETTINGS_SCHEME {
                 let before = self.model_creation_options();
@@ -575,7 +364,7 @@ impl Workbench {
     /// fileService.ts `validateWriteFile` with the model's last stat as `mtime` and `etag`, then the write: a file
     /// changed on disk since (newer, and of another size) fails with `FILE_MODIFIED_SINCE` unless
     /// `files.saveConflictResolution` is `overwriteFileOnDisk`.
-    fn write_text_file(&mut self, scheme: &str, path: &Path, language_id: &str, bytes: &[u8], options: SaveOptions) -> Result<(), SaveError> {
+    fn write_text_file(&mut self, scheme: &str, path: &Path, language_id: &str, bytes: &[u8], options: &SaveOptions) -> Result<(), SaveError> {
         let overrides = Overrides { resource: Some(path), override_identifier: Some(language_id) };
         let resolution = self.settings.lock().unwrap().get_value(Some("files.saveConflictResolution"), &overrides);
         let prevent_conflicts = resolution != Some(json!("overwriteFileOnDisk"));
@@ -715,49 +504,6 @@ impl Workbench {
         .detach();
     }
 
-    /// extUri.isEqual: a second spelling of the same file must not hide an unsaved buffer.
-    fn clean_destination(&self, path: &Path, canonical: &OnceCell<Option<PathBuf>>) -> Result<DestinationRevision, ()> {
-        let mut compared = HashSet::new();
-        let mut open: Option<&OpenEditor> = None;
-        for editor in self.editors.all_editors() {
-            let document = editor.document();
-            if !on_disk(&document.scheme) { continue; }
-            // Only dirty or non-file views need an alias lookup beyond the URI match.
-            let same = same_save_uri(path, &document.path)
-                || ((editor.is_dirty() || document.scheme != "file") && compared.insert(Rc::as_ptr(&editor.model))
-                    && same_disk_path(path, canonical, &document.path));
-            if same {
-                if document.scheme != "file" || document.path != path || editor.is_dirty() || open.is_some_and(|other| !Rc::ptr_eq(&other.model, &editor.model)) {
-                    return Err(());
-                }
-                open.get_or_insert(editor);
-            }
-        }
-        let open = open.map(|editor| {
-            let doc = editor.document();
-            DestinationBuffer { model: editor.model_id, version: editor.text_model().version_id, encoding: doc.encoding.clone(), language: doc.language_id.clone(), eol: doc.eol, indentation: doc.indentation }
-        });
-        Ok((open, stat(path)))
-    }
-
-    /// Saving an untitled input for a close must not open the target as a new editor.
-    pub(super) fn save_before_close(&mut self, group: u32, model: u32, written: Rc<Cell<Option<u32>>>, cx: &mut Context<Self>) -> Option<oneshot::Receiver<bool>> {
-        let source = CloseSource { group, model };
-        let index = source.index(self)?;
-        let editor = &self.editors.editors[index];
-        if editor.document().scheme == "untitled" {
-            let path = editor.document().path.clone();
-            let draft = DraftOrigin { tab: source, model: ModelKey::new(editor) };
-            let Some(attempt) = self.text_files.reserve_draft_close(draft, self) else {
-                self.warn_save_busy(&path);
-                return Some(saved_already(false));
-            };
-            let closing = Some(Box::new(CloseSave { attempt, written, target: None }));
-            return Some(self.save_untitled(path, SaveOptions { closing, force: true, ..SaveOptions::default() }, cx));
-        }
-        Some(self.save_editor(index, cx))
-    }
-
     /// `textFileService.save` of an untitled model: to its associated file, else to the path picked in the save dialog.
     fn save_untitled(&mut self, path: PathBuf, options: SaveOptions, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
         let associated_file = self.editors.model("untitled", &path).expect("saving an open model").text_model().associated_file;
@@ -780,8 +526,12 @@ impl Workbench {
                 let _ = sender.send(false);
                 return;
             };
-            let save = workbench.update(cx, |workbench, cx| workbench.save_as_to(scheme, path, target, options, cx));
-            let _ = sender.send(save_result(save.ok()).await);
+            let saved = workbench.update(cx, |workbench, cx| workbench.save_as_to(scheme, path, target, options, cx));
+            let saved = match saved {
+                Ok(saved) => saved.await.unwrap_or(false),
+                Err(_) => false,
+            };
+            let _ = sender.send(saved);
         })
         .detach();
         receiver
@@ -789,27 +539,22 @@ impl Workbench {
 
     /// `saveAs(source, target)`: a read-only target asks to save anyway, an untitled model's associated file that
     /// exists asks to be replaced (#67946); the source's own file saves in place.
-    fn save_as_to(&mut self, scheme: String, path: PathBuf, target: PathBuf, mut options: SaveOptions, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
-        if let Some(close) = &mut options.closing {
-            if close.attempt.draft_editor(self).is_none() { return saved_already(false); }
-            let canonical = OnceCell::new();
-            close.target = (|| {
-                let revision = self.clean_destination(&target, &canonical).ok()?;
-                let real_path = canonical.get_or_init(|| canonical_save_path(&target)).clone()?;
-                let operation = self.text_files.observe_close_target(&target, &canonical, &close.attempt, self)?;
-                Some(ChosenTarget { revision, operation, real_path })
-            })();
-            if close.target.is_none() {
-                self.notify_warning("The destination has changed or is busy. The draft is still open.");
-                return saved_already(false);
-            }
-        }
+    fn save_as_to(&mut self, scheme: String, path: PathBuf, target: PathBuf, options: SaveOptions, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
         if on_disk(&scheme) && path == target {
             return self.save_model_with(scheme, path, SaveReason::Explicit, SaveOptions { force: true, ..options }, cx);
         }
+        let close_to = if options.close.is_some() {
+            let Some(destination) = self.close_destination(&target) else {
+                self.close_destination_unavailable(&target);
+                return saved_already(false);
+            };
+            Some(Rc::new(destination))
+        } else {
+            None
+        };
         let readonly = self.readonly("file", &target).is_some();
         let associated = scheme == "untitled" && self.editors.model(&scheme, &path).is_some_and(|model| model.text_model().associated_file);
-        let replace = associated && target == path && target.exists();
+        let replace = associated && target == path && close_to.as_ref().map_or_else(|| target.exists(), |destination| destination.stat.is_some());
         let name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let folder = target.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
         let (sender, receiver) = oneshot::channel();
@@ -836,19 +581,103 @@ impl Workbench {
                         }
                     }
                     let saved = this.update(cx, |workbench, cx| {
+                        if let Some(destination) = &close_to
+                            && workbench.close_destination(&target).as_ref() != Some(destination.as_ref())
+                        {
+                            workbench.close_destination_unavailable(&target);
+                            return saved_already(false);
+                        }
+                        if options.close_guard().is_some_and(|origin| !origin.is_current(workbench)) {
+                            return saved_already(false);
+                        }
                         if readonly {
                             workbench.readonly_overrides.insert(("file".into(), target.clone()), false);
                         }
-                        if options.closing.is_some() {
-                            return workbench.save_model_with(scheme, path, SaveReason::Explicit, options, cx);
+                        if close_to.is_some() {
+                            return workbench.save_model_with(scheme, path, SaveReason::Explicit, SaveOptions { destination: close_to, ..options }, cx);
                         }
                         saved_already(workbench.do_save_as(&scheme, &path, target, options, cx))
                     });
-                    let _ = sender.send(save_result(saved.ok()).await);
+                    let saved = match saved {
+                        Ok(saved) => saved.await.unwrap_or(false),
+                        Err(_) => false,
+                    };
+                    let _ = sender.send(saved);
                 })
                 .detach();
         });
         receiver
+    }
+
+    pub(super) fn reserve_draft_close(&mut self, origin: &Rc<CloseOrigin>) -> bool {
+        self.text_files.closing_drafts.retain(|save| save.strong_count() > 0);
+        if self.text_files.closing_drafts.iter().filter_map(Weak::upgrade).any(|save| save.path == origin.path && save.is_current(self)) {
+            self.notify_error("This draft is already being saved.");
+            return false;
+        }
+        self.text_files.closing_drafts.push(Rc::downgrade(origin));
+        true
+    }
+
+    pub(super) fn track_file_save(&mut self, path: &Path) -> Rc<PathBuf> {
+        self.text_files.pending_files.retain(|save| save.strong_count() > 0);
+        let save = Rc::new(path.to_path_buf());
+        self.text_files.pending_files.push(Rc::downgrade(&save));
+        save
+    }
+
+    fn close_destination(&self, path: &Path) -> Option<CloseDestination> {
+        files::unc::check_unc_access(path).ok()?;
+        let real = OnceCell::new();
+        let uri = crate::uri::Uri::file(&path.to_string_lossy());
+        let same_uri = |other: &Path| other == path || uri.is_equal_biased_ignore_path_case(&crate::uri::Uri::file(&other.to_string_lossy()));
+        let same_disk = |other: &Path| real.get_or_init(|| save_disk_path(path)).as_ref().is_some_and(|path| {
+            (!unc_save_path(other) || unc_save_path(path)) && save_disk_path(other).as_ref() == Some(path)
+        });
+        let mut compared = HashSet::new();
+        let occupied = self.editors.all_editors().any(|editor| {
+            let doc = editor.document();
+            on_disk(&doc.scheme) && (same_uri(&doc.path)
+                || (editor.is_dirty() || doc.scheme != "file") && compared.insert(Rc::as_ptr(&editor.model)) && same_disk(&doc.path))
+        });
+        let saving = self.text_files.pending_files.iter().filter_map(Weak::upgrade).any(|other| same_uri(&other) || same_disk(&other));
+        if occupied || saving {
+            return None;
+        }
+        Some(CloseDestination { path: path.to_owned(), actual: real.into_inner().unwrap_or_else(|| save_disk_path(path)), stat: stat(path) })
+    }
+
+    /// Write the prepared draft without putting its text in a live destination model.
+    fn write_closing_draft(&mut self, path: &Path, destination: &CloseDestination, options: &SaveOptions, cx: &mut Context<Self>) -> bool {
+        if options.close_guard().is_none_or(|origin| !origin.is_current(self)) {
+            return false;
+        }
+        let Some(editor) = self.editors.model("untitled", path) else { return false };
+        let (bytes, language) = (editor.saved_bytes(), editor.document().language_id.clone());
+        let target = &destination.path;
+        if self.readonly("file", target).is_some() || self.close_destination(target).as_ref() != Some(destination) {
+            self.close_destination_unavailable(target);
+            return false;
+        }
+        let saved = match self.write_text_file("file", target, &language, &bytes, options) {
+            Ok(()) => self.finish_save("file", target, 0, Ok(()), cx),
+            Err(error) => {
+                let reason = match error {
+                    SaveError::Other(text) => text,
+                    SaveError::ModifiedSince => "The destination changed on disk.".to_string(),
+                    _ => "The destination is not writable.".to_string(),
+                };
+                self.notify_error(format!("Could not save '{}'. {reason}", target.display()));
+                false
+            }
+        };
+        self.save_signal(saved, SaveReason::Explicit);
+        saved
+    }
+
+    fn close_destination_unavailable(&mut self, path: &Path) {
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+        self.notify_error(format!("Cannot safely save '{name}' while closing. The destination is open, read-only, or has changed. Try Save As or choose a different destination."));
     }
 
     /// `doSaveAsTextFile` and `editorService.saveAs`: the target's model takes the source's text, encoding, more
@@ -859,7 +688,6 @@ impl Workbench {
         let text = source.document().lines.join(source.document().eol);
         let (encoding, language, indentation, eol) = (source.document().encoding.clone(), source.document().language_id.clone(), source.document().indentation, source.document().eol);
         let (selections, scroll) = (source.selections.clone(), source.scroll);
-        self.text_files.invalidate_close_target(&target);
         if self.editors.model("file", &target).is_none() {
             let document = match target.exists() {
                 true => self.read_document("file", &target),
@@ -1284,23 +1112,6 @@ fn write_elevated(path: &Path, bytes: &[u8], unlock: bool) -> Result<(), SaveErr
     }
 }
 
-fn resume_save(scheme: String, path: PathBuf, reason: SaveReason, options: SaveOptions, participant: impl Future<Output = bool> + 'static, cx: &mut Context<Workbench>) -> oneshot::Receiver<bool> {
-    let (sender, receiver) = oneshot::channel();
-    cx.spawn(async move |workbench, cx| {
-        let saved = participant.await && save_result(workbench.update(cx, |workbench, cx| workbench.save_model_with(scheme, path, reason, options, cx)).ok()).await;
-        let _ = sender.send(saved);
-    })
-    .detach();
-    receiver
-}
-
-async fn save_result(save: Option<oneshot::Receiver<bool>>) -> bool {
-    match save {
-        Some(save) => save.await == Ok(true),
-        None => false,
-    }
-}
-
 fn stat(path: &Path) -> Option<Stat> {
     files::unc::check_unc_access(path).ok()?;
     let metadata = std::fs::metadata(path).ok()?;
@@ -1308,6 +1119,16 @@ fn stat(path: &Path) -> Option<Stat> {
 }
 
 /// The answer of a save that finished without waiting, as a file save does.
+fn unc_save_path(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)))
+}
+
+fn save_disk_path(path: &Path) -> Option<PathBuf> {
+    files::unc::check_unc_access(path).ok()?;
+    path.canonicalize().ok().or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?)))
+}
+
 pub(super) fn saved_now(mut saved: oneshot::Receiver<bool>) -> Option<bool> {
     saved.try_recv().ok().flatten()
 }

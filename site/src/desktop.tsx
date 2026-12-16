@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 
-import screenshotLight from "../../port/assets/screenshot-light.png";
-import screenshot from "../../port/assets/screenshot.png";
 import { Icon } from "./icon";
 import wallpaperDark from "./images/wallpaper-dark.webp";
 import wallpaperLight from "./images/wallpaper-light.webp";
+import { screenshots } from "./seo";
+
+const [screenshot, screenshotLight] = screenshots;
 
 // RSCode 1.151.0.1 release notes, opening the VS Code 1.151.0 source, median of 5 runs.
 const benchmark = [

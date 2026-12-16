@@ -8,6 +8,8 @@ pub mod extension_management;
 pub mod extension_validator;
 pub mod frame;
 mod inside;
+#[cfg(windows)]
+mod job;
 pub mod language_packs;
 pub mod main_thread_bulk_edits;
 pub mod main_thread_configuration;
@@ -67,9 +69,35 @@ pub fn detach_console(command: &mut Command) {
     let _ = command;
 }
 
-/// On Linux, `setpriv --pdeathsig KILL` has the kernel kill the host when the spawning (session) thread ends,
-/// a killed app too: Bun cannot load native-watchdog (port/notes.md, "Bun (1.4.5) as the extension host runtime").
-fn host_command(program: PathBuf) -> Command {
+/// Keep this guard until the child finishes. Windows closes the job on task drop or process exit,
+/// even if the child is stuck and the parent never runs its destructors.
+#[must_use]
+pub struct BackgroundJob {
+    #[cfg(windows)]
+    _handle: std::os::windows::io::OwnedHandle,
+}
+
+impl BackgroundJob {
+    /// A console program with piped or null stdio and no console children of its own.
+    pub fn spawn_leaf(command: &mut Command) -> std::io::Result<(Child, Self)> {
+        detach_console(command);
+        Self::spawn(command)
+    }
+
+    fn spawn(command: &mut Command) -> std::io::Result<(Child, Self)> {
+        #[cfg(windows)]
+        {
+            let (child, handle) = job::spawn(command)?;
+            Ok((child, Self { _handle: handle }))
+        }
+        #[cfg(not(windows))]
+        Ok((command.spawn()?, Self {}))
+    }
+}
+
+/// On Linux the kernel kills the child when its spawning thread exits, even if the app was killed.
+/// Only for a thread that stays with the child until it exits (host session or synchronous request).
+fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[cfg(target_os = "linux")]
     if let Some(setpriv) = setpriv() {
         let mut command = Command::new(setpriv);
@@ -281,6 +309,7 @@ struct WriterState {
 /// A started extension host. Dropping it sends Terminate and kills the process.
 pub struct ExtensionHost {
     pub child: Child,
+    _job: BackgroundJob,
     writer: Arc<Mutex<WriterState>>,
     incoming: Receiver<Incoming>,
     socket_path: PathBuf,
@@ -308,7 +337,7 @@ impl ExtensionHost {
         let socket_path = PathBuf::from(pipe::random_ipc_handle());
         let mut listener = Listener::bind(&socket_path)?;
 
-        let mut command = host_command(options.runtime.executable());
+        let mut command = background_command(options.runtime.executable());
         command
             .args(options.runtime.runtime_args())
             .args(options.extra_args)
@@ -320,7 +349,7 @@ impl ExtensionHost {
             .env("DO_NOT_TRACK", "1")
             .envs(options.extra_env);
         hide_console(&mut command);
-        let child = command.spawn()?;
+        let (child, _job) = BackgroundJob::spawn(&mut command)?;
 
         let stream = accept_with_timeout(&mut listener, Duration::from_secs(30))?;
         let reader_stream = stream.try_clone()?;
@@ -328,7 +357,7 @@ impl ExtensionHost {
         let Inbox { sender, receiver: incoming } = options.inbox;
         spawn_reader(reader_stream, writer.clone(), sender);
 
-        let host = ExtensionHost { child, writer, incoming, socket_path };
+        let host = ExtensionHost { child, _job, writer, incoming, socket_path };
         host.expect_one_byte(MESSAGE_READY)?;
         host.send(serde_json::to_vec(init_data)?);
         host.expect_one_byte(MESSAGE_INITIALIZED)?;
@@ -377,9 +406,12 @@ impl ExtensionHost {
         let Inbox { sender, receiver: incoming } = inbox;
         spawn_reader(stream, writer.clone(), sender);
         // Windows has no sleep command: ping waits a second between its 61 echoes.
-        let child = if cfg!(windows) { Command::new("ping").args(["-n", "61", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn() } else { Command::new("sleep").arg("60").spawn() };
-        let child = child.unwrap();
-        (ExtensionHost { child, writer, incoming, socket_path: PathBuf::new() }, peer)
+        let (program, args): (_, &[&str]) = if cfg!(windows) { ("ping", &["-n", "61", "127.0.0.1"]) } else { ("sleep", &["60"]) };
+        let mut command = Command::new(program);
+        command.args(args).stdout(std::process::Stdio::null());
+        hide_console(&mut command);
+        let (child, _job) = BackgroundJob::spawn(&mut command).unwrap();
+        (ExtensionHost { child, _job, writer, incoming, socket_path: PathBuf::new() }, peer)
     }
 }
 
@@ -491,7 +523,7 @@ mod linux_tests {
     fn a_host_dies_with_its_killed_parent() {
         assert!(setpriv().is_some(), "util-linux's setpriv is installed");
         if std::env::var_os(PARENT_ROLE).is_some() {
-            let host = host_command("sleep".into()).arg("60").spawn().unwrap();
+            let host = background_command("sleep").arg("60").spawn().unwrap();
             // setpriv arms the signal before it execs the host: a parent killed earlier leaves the host to its own poll.
             let exe = format!("/proc/{}/exe", host.id());
             while std::fs::read_link(&exe).is_ok_and(|exe| exe.file_name().is_some_and(|name| name == "setpriv")) {

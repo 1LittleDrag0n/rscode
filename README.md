@@ -41,6 +41,7 @@ Each part counts once, even when several issues describe its gaps.
 - `platform/files` · 2 gaps · [#631](https://github.com/rokartur/rscode/issues/631), [#301](https://github.com/rokartur/rscode/issues/301)
 - `platform/globalKeybindings` · 2 gaps
 - `workbench/contrib/codeEditor` · 2 gaps · [#370](https://github.com/rokartur/rscode/issues/370), [#326](https://github.com/rokartur/rscode/issues/326)
+- `workbench/contrib/scm` · 2 gaps
 - `workbench/parts/editor` · 2 gaps · [#601](https://github.com/rokartur/rscode/issues/601), [#341](https://github.com/rokartur/rscode/issues/341)
 - `workbench/parts/titlebar` · 2 gaps · [#282](https://github.com/rokartur/rscode/issues/282), [#564](https://github.com/rokartur/rscode/issues/564)
 - `workbench/services/themes` · 2 gaps · [#367](https://github.com/rokartur/rscode/issues/367), [#336](https://github.com/rokartur/rscode/issues/336)
@@ -57,7 +58,6 @@ Each part counts once, even when several issues describe its gaps.
 - `seam/bun-runtime` · 1 gap · [#226](https://github.com/rokartur/rscode/issues/226)
 - `workbench/contrib/customEditor` · 1 gap · [#172](https://github.com/rokartur/rscode/issues/172)
 - `workbench/contrib/markers` · 1 gap · [#451](https://github.com/rokartur/rscode/issues/451)
-- `workbench/contrib/scm` · 1 gap · [#618](https://github.com/rokartur/rscode/issues/618)
 - `workbench/contrib/testing` · 1 gap · [#466](https://github.com/rokartur/rscode/issues/466)
 - `workbench/parts/views` · 1 gap · [#452](https://github.com/rokartur/rscode/issues/452)
 - `workbench/services/contextmenu` · 1 gap · [#716](https://github.com/rokartur/rscode/issues/716)
@@ -103,7 +103,7 @@ A command in the palette and the same command in a menu count separately. Of 559
 
 <details><summary>Language packs and counting method</summary>
 
-The [offline inventory](port/tools/readme-translation.ts) compares the core UI with VS Code 1.150.0. It skips extension text and parts marked removed or inapplicable. It flags 535 possible missing lookups and excludes 2171 unmatched strings pending review. Run `bun port/tools/readme-translation.ts --inventory` to see each use.
+The [offline inventory](port/tools/translation/readme-translation.ts) compares the core UI with VS Code 1.150.0. It skips extension text and parts marked removed or inapplicable. It flags 535 possible missing lookups and excludes 2171 unmatched strings pending review. Run `bun port/tools/translation/readme-translation.ts --inventory` to see each use.
 
 - 中文(繁體) (`zh-tw`, v1.148.0) · 7069 of 7162 sites
 - 中文(简体) (`zh-cn`, v1.148.0) · 7069 of 7162 sites
@@ -126,7 +126,7 @@ The [offline inventory](port/tools/readme-translation.ts) compares the core UI w
 
 ## Cost
 
-Available logs for Claude Code, Codex and Antigravity cover 149,399 model calls across 2,027 sessions from November 23 to December 16, 2026. The [estimated cost by tool and model](port/results/cost.md) totals **$10,726** at OpenRouter list prices.
+Available logs for Claude Code, Codex and Antigravity cover 149,399 model calls across 2,027 sessions from November 23 to December 16, 2026. The [estimated cost by tool and model](port/results/project/cost.md) totals **$10,726** at OpenRouter list prices.
 
 ![Reading 18.1 billion cached tokens cost $3,653. At the full input price the same tokens would cost $74,018.](port/assets/cost.svg)
 
@@ -239,14 +239,14 @@ Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0, [Bun](https:
 git clone --branch 1.151.0 --depth 1 https://github.com/microsoft/vscode upstream
 (cd upstream && npx -y pnpm@12.26.0 install && npx -y pnpm@12.26.0 run compile)
 cargo install cargo-gc --version 0.2.0 --locked
-bun port/tools/build-exthost
+bun port/tools/build/build-exthost
 (cd native && cargo gc build --release -p app)
 native/target/release/rscode
 ```
 
 [CI](.github/workflows/ci.yml) runs the ledger, README coverage and license checks, and `cargo test --workspace` on macOS arm64 and Linux x64 and arm64, on every push to main and pull request. Windows runs by hand in [windows.yml](.github/workflows/windows.yml) while it is paused.
 
-`port/tools/package-app` (macOS) and `port/tools/package-linux` make the release app. How the work is tracked and checked: [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.md). Community rules: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+`port/tools/macos/package-app` (macOS) and `port/tools/linux/package-linux` make the release app. How the work is tracked and checked: [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.md). Community rules: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License
 

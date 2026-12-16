@@ -4,13 +4,13 @@
 
 The goal: the fastest code editor there is, with every feature of VS Code 1.151.0. Fastest means ahead on every benchmark we can run (startup, input latency, frame time, scroll, open a large file, search, terminal throughput, quit) and the lowest memory (RSS, peak footprint, footprint at idle), against Zed and against every smaller native editor we can measure. A feature is never cut to win a number: the port stays 1:1, and the work goes into making the feature cheap.
 
-The targets are two editors today. VS Code 1.148.0 is the floor: the port must not be worse on a budget, and one budget is ([idle CPU](#whole-app-measured-from-outside)). Zed is the bar for a native editor: the port must be ahead of it, and level is a gap. RSS at 90 s may be up to 1.2 times Zed's, for the extension host process Zed does not have ([Zed](#zed)). Another editor joins as a reference through `port/tools/bench`, the way Zed did.
+The targets are two editors today. VS Code 1.148.0 is the floor: the port must not be worse on a budget, and one budget is ([idle CPU](#whole-app-measured-from-outside)). Zed is the bar for a native editor: the port must be ahead of it, and level is a gap. RSS at 90 s may be up to 1.2 times Zed's, for the extension host process Zed does not have ([Zed](#zed)). Another editor joins as a reference through `port/tools/perf/bench`, the way Zed did.
 
 ## Budgets
 
 ### Whole app, measured from outside
 
-`port/tools/bench` starts the packaged release app on the VS Code checkout (21,627 files) and measures from outside the process. The budgets are the medians of `port/results/benchmark.md`, kept in `port/budgets.json` with a noise margin per metric.
+`port/tools/perf/bench` starts the packaged release app on the VS Code checkout (21,627 files) and measures from outside the process. The budgets are the medians of `port/results/project/benchmark.md`, kept in `port/budgets.json` with a noise margin per metric.
 
 | Metric | Budget | Margin | VS Code 1.150.0 |
 |---|---|---|---|
@@ -27,7 +27,7 @@ The targets are two editors today. VS Code 1.148.0 is the floor: the port must n
 | RSS at 90 s (`rss_mib`) | 326 MiB | 10% | 1375 MiB |
 | Of that, the extension host (`exthost_mib`) | 78 MiB | 10% | 113 MiB |
 
-The margins come from the spread of the samples in `port/results/benchmark.md`. Times vary with the load of the machine, memory does not. The time budgets come from the run against VS Code 1.148.0 (7f83fce8753, a load of 22 to 62, in the git history of `port/results/benchmark.md`), so a quiet machine has room under them; its times stay, as the later runs at a load of 7 to 24 gave no lower result. The memory budgets are the highest median of the four runs of the same code on 2026-12-11 (`port/results/benchmark.md` and `port/notes.md` "Zed gate, peak memory"): the medians moved between runs by more than the 10% margin (peak footprint 199 to 228 MiB, footprint at 90 s 176 to 207, RSS at 90 s 270 to 326, bimodal by about 130 MiB within a run), so the lowest median as the budget would fail the others.
+The margins come from the spread of the samples in `port/results/project/benchmark.md`. Times vary with the load of the machine, memory does not. The time budgets come from the run against VS Code 1.148.0 (7f83fce8753, a load of 22 to 62, in the git history of `port/results/project/benchmark.md`), so a quiet machine has room under them; its times stay, as the later runs at a load of 7 to 24 gave no lower result. The memory budgets are the highest median of the four runs of the same code on 2026-12-11 (`port/results/project/benchmark.md` and `port/notes.md` "Zed gate, peak memory"): the medians moved between runs by more than the 10% margin (peak footprint 199 to 228 MiB, footprint at 90 s 176 to 207, RSS at 90 s 270 to 326, bimodal by about 130 MiB within a run), so the lowest median as the budget would fail the others.
 
 ### Frame times, measured inside tests
 
@@ -49,9 +49,9 @@ Terminal throughput, time to open a large file and search time have no number an
 
 ### Zed
 
-Zed is installed on the Studio (`/Applications/Zed.app`), and `port/tools/bench` runs it with its own arguments through `port/tools/bench-zed`. The first run, with the numbers, the definitions for Zed and the command, is in `port/notes.md` ("Benchmarks", Zed comparison). The latest run (`port/notes.md`, "Zed gate, peak memory") is ahead of Zed or within the margin on every metric but RSS at 90 s (326 against 271 MiB): the extension host is a second process (bun, about 135 MiB RSS) that Zed does not have. Artur, 2026-12-11: `against.zed.rss_mib` is 1.2 for that process, so RSS at 90 s may be up to 1.2 times Zed's. The run of 2026-12-11 with Zed 1.32.0 (`port/results/benchmark.md`) is ahead on every metric but RSS at 90 s (270 against 143 MiB at the medians), which is bimodal in both apps (RSCode 128 to 320, Zed 141 to 270), so its medians fall on either side.
+Zed is installed on the Studio (`/Applications/Zed.app`), and `port/tools/perf/bench` runs it with its own arguments through `port/tools/perf/bench-zed`. The first run, with the numbers, the definitions for Zed and the command, is in `port/notes.md` ("Benchmarks", Zed comparison). The latest run (`port/notes.md`, "Zed gate, peak memory") is ahead of Zed or within the margin on every metric but RSS at 90 s (326 against 271 MiB): the extension host is a second process (bun, about 135 MiB RSS) that Zed does not have. Artur, 2026-12-11: `against.zed.rss_mib` is 1.2 for that process, so RSS at 90 s may be up to 1.2 times Zed's. The run of 2026-12-11 with Zed 1.32.0 (`port/results/project/benchmark.md`) is ahead on every metric but RSS at 90 s (270 against 143 MiB at the medians), which is bimodal in both apps (RSCode 128 to 320, Zed 141 to 270), so its medians fall on either side.
 
-`bun port/tools/bench-check.ts <run.tsv> rscode zed` fails where the port is behind Zed in one run. The `against` object of `port/budgets.json` holds a ratio per reference and metric for a difference that is a decision. Frame times need a second method, because the headless tests of the port do not run Zed: the same scroll input in both windows and a sample of the main thread of each.
+`bun port/tools/perf/bench-check.ts <run.tsv> rscode zed` fails where the port is behind Zed in one run. The `against` object of `port/budgets.json` holds a ratio per reference and metric for a difference that is a decision. Frame times need a second method, because the headless tests of the port do not run Zed: the same scroll input in both windows and a sample of the main thread of each.
 
 ## Rules for hot paths
 
@@ -90,27 +90,27 @@ The tree-sitter work is off the main thread; TextMate's is on it, in slices. Tre
 
 Measure a release build. The debug profile builds the port's crates without optimization (`native/Cargo.toml`), so a debug build is much slower and points at the wrong places. The release profile links with fat LTO in one codegen unit: after an edit to `app`, a release build takes about 11 minutes on the Studio and the release test binary of the gates 16 to 21 (`port/notes.md`, "Build speed").
 
-- The whole app: `port/tools/bench`. Its header has the method. `port/results/benchmark.md` has the full command and how to read the numbers.
+- The whole app: `port/tools/perf/bench`. Its header has the method. `port/results/project/benchmark.md` has the full command and how to read the numbers.
 - Frame times without a window: the ignored tests of [Budgets](#frame-times-measured-inside-tests), with `cargo gc test --release -p app -- --ignored <name> --nocapture`. They draw a real workbench without a GPU.
 - A benchmark of one GPUI path with Criterion: the skill in `.agents/skills/gpui-bench` has the rules. The main one: no `test-support` feature in a benchmark, or it measures test code.
 - Where the time goes: `sample <pid>` or Instruments (Time Profiler, `xctrace record --template 'Time Profiler'`) on the release app. For "who caused this draw", add `#[track_caller]` logging to `notify` for the run.
 - Startup phases: `Developer: Startup Performance` in the app shows the `code/...` marks of `app/src/perf.rs`.
 
-The machine is shared, and its load changes a time by about 30%. Check the load before a timing run. `port/tools/bench-check.ts` prints a note when the load of the run was over 10: a time over its budget is then no result, and the run must be done again. A memory number is a result at any load.
+The machine is shared, and its load changes a time by about 30%. Check the load before a timing run. `port/tools/perf/bench-check.ts` prints a note when the load of the run was over 10: a time over its budget is then no result, and the run must be done again. A memory number is a result at any load.
 
 ## The gates
 
 | Gate | Command | Fails when |
 |---|---|---|
-| Whole-app budgets | `port/tools/bench > run.tsv`, then `bun port/tools/bench-check.ts run.tsv` | A median is over its budget by more than its margin |
+| Whole-app budgets | `port/tools/perf/bench > run.tsv`, then `bun port/tools/perf/bench-check.ts run.tsv` | A median is over its budget by more than its margin |
 | Typing | `cargo gc test --release -p app -- --ignored typing_latency_on_a_large_file --nocapture` (also runs the tree-sitter variant) | p95 per edit is 16 ms or more, on the main thread for tree-sitter |
 | Scroll frames | `cargo gc test --release -p app -- --ignored scroll_frame_time --nocapture --test-threads=1` | A median, p95, or p99 is 8 ms or more. The same filter runs `app/src/workbench/scroll_frame_time.rs::terminal_typing_frame_time`, which fails at p95 of 16 ms or more |
-| Render counts | `port/tools/cargo-test part_view` | A part draws that did not change |
+| Render counts | `port/tools/checks/cargo-test part_view` | A part draws that did not change |
 | Quick Open | `cargo gc test --release -p app -- --ignored quick_open_keystroke_time --nocapture` | Scoring 100,000 files takes 150 ms or more per keystroke |
 | Command Palette | `cargo gc test --release -p app -- --ignored command_palette_keystroke_time --nocapture` | Filtering the palette menu's commands while typing "toggle word wrap" takes 16 ms or more per keystroke |
-| Memory over a session | `port/tools/studio --lane 'port/tools/memory-soak'` with `MODE` browse, typing or all, after `port/tools/package-app` | The window process's footprint over the last 5 rounds is over 1.3 times that of rounds 3 to 7 (`port/notes.md`, issue 116) |
+| Memory over a session | `port/tools/infra/studio --lane 'port/tools/perf/memory-soak'` with `MODE` browse, typing or all, after `port/tools/macos/package-app` | The window process's footprint over the last 5 rounds is over 1.3 times that of rounds 3 to 7 (`port/notes.md`, issue 116) |
 
-`port/tools/bench-check.ts` reads the output of `port/tools/bench` and `port/budgets.json`. It prints each metric with its limit and exits 1 on a failure. `port/tools/bench-check.test.ts` shows it red on a planted regression.
+`port/tools/perf/bench-check.ts` reads the output of `port/tools/perf/bench` and `port/budgets.json`. It prints each metric with its limit and exits 1 on a failure. `port/tools/perf/bench-check.test.ts` shows it red on a planted regression.
 
 Where the gates run:
 
@@ -118,4 +118,4 @@ Where the gates run:
 - In a CI run only the render counts can run, with the other tests. They count draws, so they do not depend on the speed of the runner.
 - Timing gates do not run on GitHub runners. A shared runner varies by more than the margins. A gate that fails at random gets ignored.
 
-A budget changes only with a measurement. To lower one after an improvement, run the bench, put the new medians in `port/budgets.json` and in `port/results/benchmark.md`, in one commit. To raise one, the commit says what was bought with the cost.
+A budget changes only with a measurement. To lower one after an improvement, run the bench, put the new medians in `port/budgets.json` and in `port/results/project/benchmark.md`, in one commit. To raise one, the commit says what was bought with the cost.

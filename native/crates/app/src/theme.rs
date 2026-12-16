@@ -1997,7 +1997,7 @@ mod tests {
         }
     }
 
-    // Expected values: the reference workbench's --vscode-* variables per theme (port/results/pixels.md method).
+    // Expected values: the reference workbench's --vscode-* variables per theme (port/results/appearance/pixels.md method).
     #[test]
     fn resolves_like_the_reference_workbench() {
         let cases = [
@@ -2119,7 +2119,7 @@ mod tests {
         Some(Rgba { r: r / 255., g: g / 255., b: b / 255., a })
     }
 
-    // port/fixtures/theme-colors: the reference workbench's --vscode-* variables per theme (`port/tools/ref-dom colors:<key>`).
+    // port/fixtures/theme-colors: the reference workbench's --vscode-* variables per theme (`port/tools/reference/ref-dom colors:<key>`).
     // Each color the port resolves must equal the reference's; ids the port leaves unresolved are not painted by it.
     #[test]
     fn resolved_colors_match_the_reference_workbench_variables() {

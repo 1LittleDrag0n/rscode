@@ -1,5 +1,5 @@
 //! installActions.ts and nativeHostMainService.ts's macOS Shell Command: `/usr/local/bin/<applicationName>` links to
-//! the app's bin/code, which port/tools/package-app writes from code.sh; on Linux `~/.local/bin/<applicationName>`.
+//! the app's bin/code, which port/tools/macos/package-app writes from code.sh; on Linux `~/.local/bin/<applicationName>`.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Makes an AppImage of a port/tools/package-linux folder, which is its AppDir as it is: the .desktop file and its icon
+# Makes an AppImage of a port/tools/linux/package-linux folder, which is its AppDir as it is: the .desktop file and its icon
 # at the top, AppRun port/tools/linux/AppRun with the executable's name (added in the image only, the folder stays the
 # archive's). The folder goes in a squashfs behind AppImage's static type 2 runtime, which mounts it with FUSE and
 # starts AppRun; it needs no libfuse on the user's system, only fusermount or fusermount3. It bundles no library: the
@@ -42,8 +42,10 @@ awk -v version="$version" -v arch="$arch" -v homepage=https://github.com/rokartu
     print "X-AppImage-UpdateURL=" homepage
   }
 ' "$dir/$desktop" >"$entry"
+icon=$(awk -F= '/^Icon=/ { print $2 ".png"; exit }' "$entry")
+[[ -f $dir/$icon ]] || { echo "appimage: missing PNG for Icon in $desktop" >&2; exit 1; }
 mksquashfs "$dir" "$out.squashfs" -root-owned -noappend -comp zstd -quiet -no-progress \
-  -p "AppRun f 755 0 0 cat $apprun" -p "$desktop f 644 0 0 cat $entry" -e "$desktop"
+  -p ".DirIcon s 777 0 0 $icon" -p "AppRun f 755 0 0 cat $apprun" -p "$desktop f 644 0 0 cat $entry" -e "$desktop"
 cat "$runtime" "$out.squashfs" >"$out"
 chmod 755 "$out"
 zsyncmake -u "$(basename "$out")" -o "$out.zsync" "$out"

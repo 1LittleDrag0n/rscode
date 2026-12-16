@@ -1,8 +1,8 @@
 name: Windows
 
 # Builds the app on Windows x64 and arm64, runs the app and exthost tests there, the ones that need Windows included
-# (port/tools/windows-build only cross-compiles them), smoke-runs the build and its package, then packages the zip
-# (port/tools/package-windows) and the user setup (port/tools/windows/user-setup), installs the setup silently,
+# (port/tools/build/windows-build only cross-compiles them), smoke-runs the build and its package, then packages the zip
+# (port/tools/windows/package-windows) and the user setup (port/tools/windows/user-setup), installs the setup silently,
 # updates an installed lower release in place from a local feed and uploads both. Release tags also run the signed build; publishing a release stays a manual step (port/notes.md "Update feed").
 on:
   push:
@@ -71,7 +71,7 @@ jobs:
         run: APP=native/target/release/rscode.exe VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions FIXTURE=webview-tests port/tools/linux/smoke
       - name: package
         if: ${{ !cancelled() }}
-        run: bun port/tools/package-windows
+        run: bun port/tools/windows/package-windows
         env:
           PRERELEASE: ${{ ((github.ref_type == 'tag' && endsWith(github.ref, '-insider')) || (github.ref_type != 'tag' && inputs.prerelease)) && '1' || '' }}
       - name: packaged smoke
@@ -121,7 +121,7 @@ jobs:
           $entry.url = 'http://127.0.0.1:47321/setup.exe'
           $entry | ConvertTo-Json | Set-Content "$feed\latest\download\win32-$arch-user.json"
           $entry | ConvertTo-Json | Set-Content "$feed\download\pre-release\win32-$arch-user-prerelease.json"
-          $server = Start-Process bun -ArgumentList 'port/tools/update-feed', $feed, '47321' -PassThru -NoNewWindow
+          $server = Start-Process bun -ArgumentList 'port/tools/release/update-feed', $feed, '47321' -PassThru -NoNewWindow
           $lower = Get-Item "$env:RUNNER_TEMP\update-base\RSCodeUserSetup-$arch-*.exe"
           $setup = Start-Process $lower.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode' -PassThru
           if (-not $setup.WaitForExit(300000)) { throw 'the lower release setup did not finish in 5 minutes' }

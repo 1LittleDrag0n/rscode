@@ -28,7 +28,7 @@
 <details>
 <summary>All measurements and test conditions</summary>
 
-Median of {{runs}} runs after warm-up with `port/tools/bench` on {{machine}}, {{date}}. Build `{{commit}}` opened {{workspace}} with {{cache}} cache. One-minute load {{load}}, memory pressure {{pressure}}.
+Median of {{runs}} runs after warm-up with `port/tools/perf/bench` on {{machine}}, {{date}}. Build `{{commit}}` opened {{workspace}} with {{cache}} cache. One-minute load {{load}}, memory pressure {{pressure}}.
 
 | Metric | RSCode {{version}} | VS Code {{upstream}} | Zed {{zed}} |
 |---|---:|---:|---:|
