@@ -1604,3 +1604,7 @@ A separate GPUI trace compared the base and the Explorer and Settings fixes befo
 ## Website branding downloads
 
 - Bootstrap’s `site/content/docs/5.3/about/brand.md` pairs previews with downloads. Simple Icons builds its distribution from source assets in `scripts/build/package.js`. RSCode uses one list in `site/src/branding.ts` (`collections`) for the previews and the files that `site/branding-files.ts` (`brandingFiles`) copies and archives at build time. The page needs no archive code in the browser.
+
+## Website metadata
+
+- Jekyll SEO Tag (`lib/template.html`) shares page fields across social cards. VitePress (`src/node/build/render.ts`, `renderPage`) merges page metadata during static rendering. RSCode uses TanStack Start’s prerendered head with `site/src/seo.ts` (`pageHead`) so crawlers get the metadata without running JavaScript. Public URLs follow nginx directory paths.

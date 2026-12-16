@@ -2,13 +2,17 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 
 import mark from "../../../port/assets/icon.png";
+import { pageHead } from "../seo";
 
 import "../missing.css";
 
 export const Route = createFileRoute("/$")({
-  head: () => ({
-    meta: [{ title: "Page Not Found · RSCode" }, { name: "robots", content: "noindex" }],
-  }),
+  head: () =>
+    pageHead(
+      "/404",
+      "Page Not Found · RSCode",
+      "This page could not be found. Visit the RSCode home page or download branding assets.",
+    ),
   component: Missing,
 });
 
@@ -86,7 +90,7 @@ function Missing() {
           </a>
           <a
             className="rounded-xl px-5 py-3 ring-1 ring-fg/15 ring-inset hover:bg-hover"
-            href="/branding"
+            href="/branding/"
           >
             Branding
           </a>

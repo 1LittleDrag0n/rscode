@@ -3,7 +3,7 @@ const links = [
   ["Benchmark", `${repo}#benchmark`],
   ["Coverage", `${repo}#coverage`],
   ["Releases", `${repo}/releases`],
-  ["Branding", "/branding"],
+  ["Branding", "/branding/"],
   ["Feedback", `${repo}/issues`],
   ["GitHub", repo],
 ] as const;
