@@ -18,7 +18,6 @@ export const Route = createFileRoute("/")({
 
 const repo = "https://github.com/rokartur/rscode";
 const latest = `${repo}/releases/latest`;
-// Windows ships as a pre-release, which /releases/latest skips.
 // Each icon has its own move while the pointer is on its button.
 const platforms = [
   {
@@ -39,7 +38,7 @@ const platforms = [
     os: "windows",
     name: "Windows",
     icon: "windows",
-    href: `${repo}/releases`,
+    href: latest,
     hover: "group-hover/download:motion-safe:animate-pop",
   },
 ] as const;
@@ -97,7 +96,7 @@ function Page() {
           </p>
           <p>
             Same look, keyboard, mouse, settings and extension API, checked part by part against the
-            upstream source: 442 of 442 covered parts match VS Code 1:1. AI features, Microsoft
+            upstream source: 411 of 442 covered parts match VS Code 1:1. AI features, Microsoft
             services, telemetry and remote are left out on purpose.
           </p>
           <p>

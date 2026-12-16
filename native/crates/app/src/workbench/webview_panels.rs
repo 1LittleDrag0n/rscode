@@ -108,6 +108,11 @@ pub(super) struct WebviewPanel {
     unavailable: bool,
 }
 
+/// mainThreadWebviewPanels.ts `webviewPanel.extensionUnavailable`.
+fn unavailable_webview_message(extension: &str) -> String {
+    crate::nls::localize_args("vs/workbench/api/browser/mainThreadWebviewPanels#webviewPanel.extensionUnavailable", "This view can't be restored because the extension that created it ('{0}') is not installed or enabled.", &[extension])
+}
+
 impl Workbench {
     pub(crate) fn handle_webview_request(&mut self, method: &str, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let arg = |index: usize| args.get(index).cloned().unwrap_or(Value::Null);
@@ -381,7 +386,7 @@ impl Workbench {
         // mainThreadWebviewPanels.ts (1.151.0, #352573): once the installed extensions are registered, a restored
         // panel whose view type has no reviver and whose extension does not run fails instead of waiting forever.
         if let Some(extension) = self.unavailable_webview_extension(&self.webview_panels.panels[index]) {
-            let message = format!("This view can't be restored because the extension that created it ('{extension}') is not installed or enabled.");
+            let message = unavailable_webview_message(&extension);
             let panel = &mut self.webview_panels.panels[index];
             panel.revive = false;
             panel.unavailable = true;
@@ -1492,5 +1497,19 @@ mod tests {
         workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx));
         cx.run_until_parked();
         assert!(!workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted()));
+    }
+
+    /// mainThreadWebviewPanels.ts `webviewPanel.extensionUnavailable`.
+    #[test]
+    fn unavailable_webview_message_follows_the_display_language_pack() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/api/browser/mainThreadWebviewPanels": {
+                "webviewPanel.extensionUnavailable": "Diese Ansicht kann nicht wiederhergestellt werden, weil die Erweiterung, die sie erstellt hat ('{0}'), nicht installiert oder aktiviert ist.",
+            },
+        }));
+        assert_eq!(
+            unavailable_webview_message("pub.ext"),
+            "Diese Ansicht kann nicht wiederhergestellt werden, weil die Erweiterung, die sie erstellt hat ('pub.ext'), nicht installiert oder aktiviert ist."
+        );
     }
 }

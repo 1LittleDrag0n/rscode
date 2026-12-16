@@ -135,3 +135,25 @@ fn help_matches_upstream_text() {
     assert_eq!(build_help_message("RSCode", "rscode", "1.147.0", OPTIONS, false, 80), include_str!("help-80.txt"));
     assert_eq!(build_help_message("RSCode", "rscode", "1.147.0", CHAT_OPTIONS, true, 60), include_str!("help-chat-60.txt"));
 }
+
+/// argvHelper.ts `parseAndValidate` warnings and the `--goto` error.
+#[test]
+fn argv_warnings_follow_the_display_language_pack() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/platform/environment/node/argvHelper": {
+            "unknownOption": "Ostrzeżenie: '{0}' nie znajduje się na liście znanych opcji, ale nadal jest przekazywana do Electron/Chromium.",
+            "unknownSubCommandOption": "Ostrzeżenie: '{0}' nie znajduje się na liście znanych opcji podpolecenia '{1}'",
+            "gotoValidation": "Argumenty w trybie `--goto` powinny mieć format `FILE(:LINE(:CHARACTER))`.",
+            "emptyValue": "Opcja '{0}' wymaga wartości niepustej. Ignorowanie opcji.",
+            "multipleValues": "Opcja '{0}' jest zdefiniowana więcej niż raz. Używanie wartości '{1}'.",
+            "deprecatedArgument": "Opcja '{0}' jest przestarzała: {1}",
+        },
+        "vs/platform/environment/node/argv": { "deprecated.useInstead": "Użyj {0} zamiast tego." },
+    }));
+    assert_parse(&["--foo"], json!({ "_": [] }), &["Ostrzeżenie: 'foo' nie znajduje się na liście znanych opcji, ale nadal jest przekazywana do Electron/Chromium."]);
+    assert_parse(&["chat", "--foo"], json!({ "_": [], "chat": { "_": [] } }), &["Ostrzeżenie: 'foo' nie znajduje się na liście znanych opcji podpolecenia 'chat'"]);
+    assert_parse(&["--locale"], json!({ "_": [] }), &["Opcja 'locale' wymaga wartości niepustej. Ignorowanie opcji."]);
+    assert_parse(&["--profile", "p", "--profile", "q"], json!({ "_": [], "profile": "q" }), &["Opcja 'profile' jest zdefiniowana więcej niż raz. Używanie wartości 'q'."]);
+    assert_parse(&["--extensionHomePath", "/e"], json!({ "_": [], "extensions-dir": "/e" }), &["Opcja 'extensionHomePath' jest przestarzała: Użyj extensions-dir zamiast tego."]);
+    assert_eq!(parse_and_validate(&strings(&["-g", "a.txt:x"])).unwrap_err(), "Argumenty w trybie `--goto` powinny mieć format `FILE(:LINE(:CHARACTER))`.");
+}

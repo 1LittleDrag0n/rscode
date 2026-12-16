@@ -1180,7 +1180,8 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
         }
         let scope = format!("{:?}", item.menu);
         let translate = |title: &mut String| {
-            // Short titles and stable-only entries absent from the OSS reference's menu dump.
+            // Short titles and stable-only entries absent from the OSS reference's menu dump, and the menus it has
+            // no scope for (NamedLayoutsMenu, CommentGlyphContext).
             let value = match (item.menu, title.as_str()) {
                 (MenuId::MenubarAppearanceMenu, "&&Primary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#primary sidebar mnemonic"), title),
                 (MenuId::MenubarAppearanceMenu, "&&Secondary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions#miCloseSecondarySideBar"), title),
@@ -1192,6 +1193,17 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
                 (MenuId::GlobalActivity, "Show Update Release Notes") => crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update#showUpdateReleaseNotes"), title),
                 (MenuId::MenubarHelpMenu, "Show &&Release Notes") => crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update.contribution#mshowReleaseNotes"), title),
                 (MenuId::ExtensionContext, "Auto Update (Publisher)") => crate::nls::localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#toggleAutoUpdatesForPublisherLabel"), title),
+                (MenuId::NamedLayoutsMenu, "Primary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#primary sidebar"), title),
+                (MenuId::NamedLayoutsMenu, "Secondary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#secondarySideBar"), title),
+                (MenuId::NamedLayoutsMenu, "Panel") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#panel"), title),
+                (MenuId::NamedLayoutsMenu, "Layout Density") => crate::nls::localize_key(Some("vs/workbench/contrib/modernUI/browser/modernUI.contribution#layoutDensity"), title),
+                (MenuId::NamedLayoutsMenu, "New Layout...") => crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#newLayout"), title),
+                (MenuId::NamedLayoutsMenu, "Rename Layout...") => crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#renameLayout"), title),
+                (MenuId::NamedLayoutsMenu, "Customize Layout...") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#customizeLayout"), title),
+                (MenuId::NamedLayoutsMenu, "Delete Layout...") => crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#deleteLayout"), title),
+                (MenuId::CommentGlyphContext, "Collapse All Comments") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.collapseAll"), title),
+                (MenuId::CommentGlyphContext, "Expand All Comments") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.expandAll"), title),
+                (MenuId::CommentGlyphContext, "Toggle Editor Commenting") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.toggleCommenting"), title),
                 _ => crate::nls::localize_in(&scope, title),
             };
             if value != title.as_str() {
