@@ -4,8 +4,17 @@ import mark from "../../../port/assets/icon.png";
 import { Desktop } from "../desktop";
 import { Footer } from "../footer";
 import { Icon, RustMark } from "../icon";
+import { pageHead } from "../seo";
 
-export const Route = createFileRoute("/")({ component: Page });
+export const Route = createFileRoute("/")({
+  head: () =>
+    pageHead(
+      "/",
+      "RSCode: Visual Studio Code, Rebuilt in Rust",
+      "Download RSCode, a native Rust and GPUI code editor for macOS, Linux and Windows. Keep your VS Code settings, keyboard shortcuts and extensions.",
+    ),
+  component: Page,
+});
 
 const repo = "https://github.com/rokartur/rscode";
 const latest = `${repo}/releases/latest`;

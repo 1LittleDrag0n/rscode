@@ -4,18 +4,15 @@ import mark from "../../../port/assets/icon.png";
 import { archive, collections, downloadUrl } from "../branding";
 import { Footer } from "../footer";
 import { Icon } from "../icon";
+import { pageHead } from "../seo";
 
 export const Route = createFileRoute("/branding")({
-  head: () => ({
-    meta: [
-      { title: "Branding · RSCode" },
-      {
-        name: "description",
-        content:
-          "Download the RSCode app icon, 4K wallpaper, screenshots, banners and installer artwork.",
-      },
-    ],
-  }),
+  head: () =>
+    pageHead(
+      "/branding/",
+      "RSCode Branding Assets, Icons and Screenshots",
+      "Download the RSCode app icon, 4K wallpaper, screenshots, banners, installer artwork and project charts individually or in one ZIP file.",
+    ),
   component: Branding,
 });
 
@@ -55,7 +52,7 @@ function Branding() {
                   >
                     <img
                       src={downloadUrl(files[0][0])}
-                      alt=""
+                      alt={name}
                       loading="lazy"
                       className="size-full object-contain"
                     />
