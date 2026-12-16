@@ -12,7 +12,7 @@ TanStack Start, React, Tailwind, Vite, Bun (the owner's answer). The site lives 
 
 ## Users
 
-Two audiences, both confirmed by the owner. First, a VS Code user who finds VS Code heavy: slow to settle, hungry for memory. They want the same editor, extensions and keybindings without the weight, and their job on the site is to download RSCode for macOS or Linux. Second, a Rust or GPUI developer who wants to see how the port is built: their job is to reach the repository, read the code and star it.
+Two audiences, both confirmed by the owner. First, a VS Code user who finds VS Code heavy: slow to settle, hungry for memory. They want the same editor, extensions and keybindings without the weight, and their job on the site is to download RSCode for macOS, Windows or Linux. Second, a Rust or GPUI developer who wants to see how the port is built: their job is to reach the repository, read the code and star it.
 
 ## Product Purpose
 
@@ -20,7 +20,7 @@ RSCode is VS Code 1.151.0 rebuilt as a native app in Rust on GPUI. The workbench
 
 ## Positioning
 
-The only editor that is VS Code, part for part, and measures ahead of both VS Code and Zed on startup, memory and idle CPU. Not a fork: the repository holds the port only, and VS Code is a plain checkout of its release tag that the build reads and never edits.
+RSCode reached the ready state before VS Code and Zed in the 1.151.0.1 benchmark. Its peak memory footprint was about one fifth of VS Code’s and higher than Zed’s. The repository holds the port and reads a separate checkout of the VS Code release tag.
 
 ## Operating Context
 
@@ -34,7 +34,7 @@ Visitors arrive from GitHub, Hacker News or a shared link, on a desktop or lapto
 - 7162 of 7697 detected UI sites check the display language pack.
 - Use `README.md` for coverage and the release notes for benchmark figures.
 - Required legal line: "Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft."
-- Undecided: the site's domain and host.
+- The official site is https://rscode.app.
 
 ## Brand Commitments
 

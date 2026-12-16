@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/rokartur/rscode/releases/latest"><b>Download</b></a>
+  <a href="#download"><b>Download</b></a>
   &nbsp;·&nbsp;
   <a href="#benchmark">Benchmark</a>
   &nbsp;·&nbsp;
@@ -133,16 +133,79 @@ Available logs for Claude Code, Codex and Antigravity cover 149,399 model calls 
 
 ## Download
 
+**[Download the latest release](https://github.com/rokartur/rscode/releases/latest)** · [All releases and Insiders](https://github.com/rokartur/rscode/releases)
+
+| Platform | Choose a file | Architecture |
+| :--- | :--- | :--- |
+| **macOS** | ZIP · signed and notarized | Apple silicon (`darwin-arm64`) or Intel (`darwin-x64`) |
+| **Windows** | User Setup (`.exe`) or portable ZIP | x64 or ARM64 |
+| **Linux** · Preview | `.deb`, `.rpm`, AppImage or `.tar.gz` | x64 or ARM64 · glibc 2.39+ |
+
 > [!WARNING]
-> Download RSCode only from the [official releases](https://github.com/rokartur/rscode/releases) or [rscode.app](https://rscode.app). `rscode.dev` and `rscode.org` are not affiliated with this project in any way: do not download or run any files from those domains.
+> Only download RSCode from [GitHub Releases](https://github.com/rokartur/rscode/releases) or [rscode.app](https://rscode.app). Avoid `rscode.dev` and `rscode.org`. Neither domain is affiliated with this project.
 
-[Releases](https://github.com/rokartur/rscode/releases):
+### Install from the terminal
 
-- macOS: `darwin-arm64` for Apple silicon, `darwin-x64` for Intel. Signed, notarized, updates itself. Or install with [Homebrew](https://brew.sh): `brew install --cask rscode`.
-- Linux: `linux-x64` and `linux-arm64` Debian packages (`.deb`), RPM packages (`.rpm`), archives (`.tar.gz`) and AppImages (`.AppImage`), glibc 2.39 or newer: Ubuntu 24.04, Debian 13. The `.deb` and the `.rpm` install what they need and put `rscode` on PATH (`sudo apt install ./RSCode-<version>-linux-x64.deb`, `sudo dnf install ./RSCode-<version>-linux-x64.rpm`); the archive and the AppImage need WebKitGTK 4.1, GTK 3 and OpenSSL 3 installed (Ubuntu, Debian: `sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0t64 libssl3t64`; Fedora: `sudo dnf install webkit2gtk4.1 gtk3 'libssl.so.3()(64bit)'`). A preview: webviews in X11 sessions only (WebKitGTK 4.1), no self-update, the rest in the "M23 Linux" rows of [port/ledger.md](port/ledger.md).
-- Windows: `win32-x64` and `win32-arm64` user setups (`RSCodeUserSetup-<arch>-<version>.exe`) and zips. The release workflow signs the installer and the copy of `rscode.exe` in both packages. Earlier downloads are unsigned. SmartScreen may still warn on a new release. The user setup adds `rscode` to PATH and updates itself; the zip links to the download.
-- Flatpak and Snap previews are available as build targets in the [Linux workflow](.github/workflows/linux.yml). See [local installation and permissions](docs/packaging.md#flatpak-and-snap-previews). Store publication is pending.
-- Nix: [flake.nix](flake.nix) packages the Linux archives and moves to each release once that release builds ([update-flake.yml](.github/workflows/update-flake.yml)). Run it with `nix run github:rokartur/rscode`, or install `packages.<system>.default` from a NixOS or Home Manager configuration.
+**macOS · [Homebrew](https://formulae.brew.sh/cask/rscode)**
+
+```sh
+brew install --cask rscode
+```
+
+**Windows · [Scoop](https://scoop.sh/)**
+
+```powershell
+scoop bucket add extras
+scoop install extras/rscode
+```
+
+**Linux · Run with [Nix](flake.nix)**
+
+```sh
+nix run github:rokartur/rscode
+```
+
+<details>
+<summary><b>Linux</b> · Debian, Ubuntu, Fedora and other packages</summary>
+
+Download the package for your architecture. In the download directory, run the matching command with your filename in place of the x64 example. Both installers resolve dependencies and add `rscode` to your PATH.
+
+**Debian 13 / Ubuntu 24.04 or newer**
+
+```sh
+sudo apt install ./RSCode-1.151.0.1-linux-x64.deb
+```
+
+**Fedora**
+
+```sh
+sudo dnf install ./RSCode-1.151.0.1-linux-x64.rpm
+```
+
+For AppImage and `.tar.gz`, install WebKitGTK 4.1, GTK 3 and OpenSSL 3 first.
+
+```sh
+# Debian / Ubuntu
+sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0t64 libssl3t64
+```
+
+```sh
+# Fedora
+sudo dnf install webkit2gtk4.1 gtk3 'libssl.so.3()(64bit)'
+```
+
+Linux webviews require X11. The preview has no built-in updater. See [Flatpak and Snap installation](docs/packaging.md#flatpak-and-snap-previews) or use `packages.<system>.default` from the [flake](flake.nix) with NixOS or Home Manager.
+
+</details>
+
+<details>
+<summary><b>Windows and macOS</b> · Updates and signature checks</summary>
+
+The macOS app and Windows User Setup update automatically. User Setup also adds `rscode` to your PATH. The portable Windows ZIP links to the latest download.
+
+The Windows release workflow signs the installer and `rscode.exe` in both packages. Earlier builds are unsigned. SmartScreen may warn about a new release. [Verify a Windows download](SECURITY.md#verify-a-windows-download).
+
+</details>
 
 ## Build
 

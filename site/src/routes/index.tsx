@@ -73,7 +73,7 @@ function Page() {
           >
             Your VS Code extensions, settings and shortcuts, in a native app that opens in{" "}
             <b className="font-medium text-fg">under a second</b> and uses{" "}
-            <b className="font-medium text-fg">a sixth of the memory</b>.
+            <b className="font-medium text-fg">a fifth of the peak memory</b>.
           </p>
           <p className={`${rise} mt-8 flex flex-wrap gap-2.5 [animation-delay:180ms]`}>
             {platforms.map((platform) => (
@@ -83,7 +83,10 @@ function Page() {
           <p
             className={`${rise} mt-4 text-xs/[1.35] tracking-[0.005em] text-subtle [animation-delay:240ms]`}
           >
-            Free and open source, Apache-2.0. Extensions from Open VSX.
+            <a href={`${repo}#download`} className="text-fg/70 underline-offset-3 hover:underline">
+              Terminal commands
+            </a>{" "}
+            · Free and open source, Apache-2.0. Extensions from Open VSX.
           </p>
         </section>
 
