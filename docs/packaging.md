@@ -65,6 +65,14 @@ The macOS Release workflow in `.github/workflows/macos.yml` runs on a version ta
 
 To provision or rotate the environment, export the Developer ID Application certificate with its private key from Keychain Access as a password-protected PKCS#12 file outside the checkout. Run `port/tools/macos-signing-secrets /path/to/DeveloperID.p12` from an interactive terminal with GitHub CLI access to the repository. It prompts for the export password, Apple Account email and an app-specific password, reads the team from the certificate and replaces the environment secrets `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_TEAM_ID`, `APPLE_ID` and `APPLE_APP_SPECIFIC_PASSWORD`. Use the same team as the installed app so existing releases can update.
 
+### Microsoft Store
+
+Reserve RSCode as an MSIX app in Partner Center. From Product identity copy `Package/Identity/Name`, `Package/Identity/Publisher` and `Package/Properties/PublisherDisplayName` into GitHub Actions repository variables `STORE_IDENTITY_NAME`, `STORE_PUBLISHER` and `STORE_PUBLISHER_DISPLAY_NAME`. These fields go into the public manifest. Set the name last to enable packaging on stable releases.
+
+Run Microsoft Store on `main` to package the latest stable release. The workflow verifies the portable archives against the release digests and creates `store-x64` and `store-arm64`. Extract the two MSIX files from the workflow artifacts and submit both in one Partner Center submission. Microsoft signs them. The editor runs desktop processes for terminals, language servers and extensions, which is why the manifest requests `runFullTrust`. Check the packaged app, terminal, extension host and opening a folder from the command line on Windows before publishing. The workflow does not submit or publish to the Store.
+
+### Windows releases
+
 For Windows, pushing a version tag such as `v1.151.0.2` or `v1.151.0.2-insider` starts the release build in `.github/workflows/windows.yml`. To stage packages before tagging, run Windows on `main` with `release` selected and choose `prerelease` for Insiders. A tag determines the channel and must match the packaged version. Ordinary branch checks stay unsigned. Publishing remains manual.
 
 Review the commit before approving the `windows-signing` environment. Only the two signing steps read its `CERTUM_EMAIL` and `CERTUM_OTP` secrets. Rotate any exposed TOTP seed with Certum before approving. The `sign` job uses the pinned ssign archive, checks the timestamp and Authenticode trust, and matches the SHA-256 certificate fingerprint in `port/tools/windows/sign.ps1`. Update the fingerprint when renewing the certificate. Publish only the final `win32-x64` and `win32-arm64` artifacts from a successful signing job. The one-day `unsigned-win32-*` artifacts are intermediate inputs.
