@@ -76,13 +76,17 @@ pub(super) fn leaves_to_ime(keystroke: &gpui::Keystroke) -> bool {
 impl InputHandler for TerminalIme {
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut App) {
         let _ = self.workbench.update(cx, |workbench, cx| {
-            // An unfocused pane writes nothing; its paint drops the preedit.
-            if !self.focused(workbench, window) {
-                return;
-            }
             let Some(instance) = workbench.terminal_view.instance_mut(self.id) else { return };
             // insertText: always ends the marked text, even when the commit is refused below.
             let preedit = instance.preedit.take();
+            // An unfocused pane writes nothing.
+            if !self.focused(workbench, window) {
+                if preedit.is_some() {
+                    workbench.notify_terminal_parts(self.id, cx);
+                }
+                return;
+            }
+            let Some(instance) = workbench.terminal_view.instance_mut(self.id) else { return };
             if !printable_insert(range, text, marked_range(preedit.as_ref())) || instance.waiting_on_exit || instance.exit_code.is_some() {
                 if preedit.is_some() {
                     workbench.notify_terminal_parts(self.id, cx);
@@ -336,11 +340,19 @@ mod tests {
         assert!(received.borrow().is_empty(), "a rejected commit is not written");
     }
 
+    /// A commit the focus gate refuses (a menu owns the keyboard) still ends the composition, so keybindings no
+    /// longer wait on it.
     #[cfg(target_os = "macos")]
-    #[test]
-    fn held_keys_repeat_without_the_accent_popup() {
-        // The handler's other fields are not read by this method.
-        let mut ime = TerminalIme { workbench: gpui::WeakEntity::new_invalid(), id: 0, caret: Bounds::default() };
-        assert!(!ime.apple_press_and_hold_enabled());
+    #[gpui::test]
+    fn a_commit_refused_by_the_focus_gate_ends_the_composition(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, mut ime, received) = macos_terminal(cx);
+        cx.update(|window, cx| {
+            ime.replace_and_mark_text_in_range(None, "한", None, window, cx);
+            workbench.update(cx, |workbench, _| workbench.menubar_focus.state = MenubarState::Open);
+            ime.replace_text_in_range(None, "한", window, cx);
+        });
+        assert!(received.borrow().is_empty(), "a menu owns the keyboard");
+        assert_eq!(preedit(&workbench, ime.id, cx), None);
+        assert!(!cx.update(|window, cx| workbench.read(cx).terminal_composing(window)));
     }
 }

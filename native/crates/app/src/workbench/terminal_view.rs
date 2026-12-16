@@ -1412,10 +1412,11 @@ impl Workbench {
         }
         let mac_option_is_meta = self.setting("terminal.integrated.macOptionIsMeta") == true;
         let Some(instance) = self.terminal_view.active_instance_mut() else { return false };
-        // xterm.js types text from its textarea's input event, after the input method: on macOS a key that only
-        // types text goes on to it and comes back through `ime::TerminalIme`.
+        // xterm.js types text from its textarea's input event, after the input method: on macOS an unbound key that
+        // only types text goes on to it and comes back through `ime::TerminalIme`. A bound one is typed here, as
+        // xterm's `_keyDown` cancels the event of a key the workbench leaves to the shell.
         #[cfg(target_os = "macos")]
-        if !instance.waiting_on_exit && ime::leaves_to_ime(keystroke) {
+        if !instance.waiting_on_exit && matches!(resolution, Resolution::NoMatchingKb) && ime::leaves_to_ime(keystroke) {
             return false;
         }
         let application_cursor = instance.term.mode().contains(TermMode::APP_CURSOR);

@@ -511,6 +511,20 @@ fn macos_printable_keys_are_left_to_the_ime(cx: &mut gpui::TestAppContext) {
     for (key, text, modifiers) in [("c", Some("c"), Modifiers::control()), ("enter", None, Modifiers::none()), ("backspace", None, Modifiers::none()), ("up", None, Modifiers::none()), ("escape", None, Modifiers::none()), ("e", Some("´"), Modifiers::alt())] {
         assert!(!key_down(cx, key, text, modifiers), "the terminal keeps {key}");
     }
-    workbench.update(cx, |workbench, _| workbench.terminal_view.instances[0].waiting_on_exit = true);
+    // A plain key bound to a command the shell does not skip is typed, as before, not left to the input method.
+    let received = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let sink = received.clone();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let bound = crate::keybindings::Item::new(crate::keybindings::parse_keybinding("shift+a"), "x", None, None, false);
+        workbench.set_user_keybindings(vec![bound]);
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        let id = workbench.add_terminal(launch, None, window, cx);
+        workbench.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |text| sink.borrow_mut().push_str(text)));
+        workbench.show_terminal_tab(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!key_down(cx, "a", Some("A"), Modifiers::shift()));
+    assert_eq!(*received.borrow(), "A", "the terminal types a bound plain key");
+    workbench.update(cx, |workbench, _| workbench.terminal_view.active_instance_mut().unwrap().waiting_on_exit = true);
     assert!(!key_down(cx, "a", Some("a"), Modifiers::none()), "any key closes a task terminal that waits on exit");
 }
