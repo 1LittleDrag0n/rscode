@@ -69,6 +69,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Stored UI state | `storage/src/lib.rs::Storage`, under upstream's key and scope |
 | Localized string | `app/src/nls.rs::localize_in` |
 | Call the extension host | `app/src/host_sync.rs::HostSync` ([extension-host.md](extension-host.md)) |
+| Start a background worker with no console children | `exthost/src/lib.rs::BackgroundJob::spawn_leaf` ([platform.md](platform.md)) |
 | Search, look up or download an extension | `exthost/src/stores/mod.rs::Stores`, never one store's client ([extensions.md](extensions.md), "Stores") |
 | Edit text and tell the host | `app/src/editor/edit.rs::execute_edits`, then `app/src/workbench/model_events.rs::model_content_changed` |
 | Screen reader announcement, sound signal | `app/src/workbench/accessibility.rs::aria_alert`, `app/src/workbench/accessibility.rs::aria_status`, `app/src/workbench/accessibility.rs::play_signal` |
