@@ -132,6 +132,20 @@ A release is made by hand; `port/notes.md` has the steps ("Update feed", "Publis
 - The release notes carry the `port/tools/bench` table of this build against VS Code and Zed (AGENTS.md, "Benchmarks by release"); the README links to the latest release's notes for them.
 - `.github/workflows/linux.yml` builds the Linux packages (`.tar.gz`, AppImage, `.AppImage.zsync`, `.deb`, `.rpm`, `.flatpak`, `.snap`) as artifacts. Upload each AppImage and its matching `.zsync` to the same GitHub release without renaming either file. Publishing a release starts `.github/workflows/update-flake.yml` and `.github/workflows/update-issue-release-options.yml`, which commit to the default branch.
 
+### Release notes
+
+Copy [the release template](../.github/RELEASE_TEMPLATE.md) to a local draft. Lead with the change users will notice, keep upgrade warnings visible and remove empty sections and links to packages that did not ship. Check the names against the actual artifacts. The release page lists all assets and their SHA-256 digests.
+
+Fill in the prose, Zed version and test conditions. Enter the ten rows of medians from `port/tools/bench` for the packaged build using the default 90-second measurement window. Keep raw samples in `port/results/benchmark.md`. Leave `{{channel}}`, `{{version}}`, `{{upstream}}`, `{{compare}}`, `{{assets}}`, `{{release}}` and `{{chart}}` for `port/tools/release-notes.ts` (`render`).
+
+Run the generator from the repository root with the new and previous tags in that order. Use the actual tags, including any `-insider` suffix. Write the output to a different file from the draft.
+
+```sh
+bun port/tools/release-notes.ts draft.md v1.151.0.1 v1.150.0.1 > notes.md
+```
+
+Review the generated Markdown and [versioned SVG](../port/results/releases/v1.151.0.1.svg). Merge `port/results/releases/<tag>.svg` into `main` before publishing so the absolute image URL works on GitHub and in the editor. Keep earlier charts intact. Paste `notes.md` into the release draft or supply it with `--notes-file` when creating the release. GitHub does not apply the template automatically.
+
 ## Check a change
 
 - `port/tools/linux-build 'bun test port/tools/linux/appimage.test.ts'` builds small stable and Insiders images with the pinned runtime from GitHub. It reads the embedded update information, extracts the desktop entry without FUSE and checks the zsync filename, URL and checksum.
