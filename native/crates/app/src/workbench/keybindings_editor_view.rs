@@ -138,6 +138,8 @@ pub struct KeybindingsEditor {
     /// Record Keys is checked: keys pressed in the search are typed as their user settings labels.
     recording: bool,
     recorded: Vec<Chord>,
+    /// The modifiers held at the last modifiers change, to tell a modifier going down from one going up.
+    held: gpui::Modifiers,
     define: Option<Define>,
     pub when: Option<WhenEdit>,
     /// The command whose row is revealed and selected once the model has it bound (`unAssignedKeybindingItemToRevealAndFocus`).
@@ -198,6 +200,7 @@ impl KeybindingsEditor {
             sort_by_precedence: false,
             recording: false,
             recorded: Vec::new(),
+            held: gpui::Modifiers::default(),
             define: None,
             when: None,
             reveal_command: None,
@@ -227,9 +230,13 @@ impl KeybindingsEditor {
     }
 }
 
-/// `printKeybinding` of `KeybindingsSearchWidget`: a third chord starts over. GPUI reports no key down for a lone
-/// modifier, so the incomplete chord upstream replaces never shows.
+/// `printKeybinding` of `KeybindingsSearchWidget`: a third chord starts over.
 pub fn record_chord(chords: &mut Vec<Chord>, chord: Chord) {
+    // A chord with no dispatch string (a lone modifier) is incomplete: the next key replaces it.
+    if let Some(last) = chords.last_mut().filter(|last| last.dispatch().is_none()) {
+        *last = chord;
+        return;
+    }
     if chords.len() == 2 {
         chords.clear();
     }
@@ -626,6 +633,22 @@ impl Workbench {
             return true;
         }
         false
+    }
+
+    /// `KeybindingsSearchWidget._onKeyDown` of a modifier key going down: GPUI reports it as a modifiers change, not a
+    /// keystroke, so the recorders see it here. The modifiers held so far make an incomplete chord (`ctrl`,
+    /// `ctrl+shift`) that the next key replaces; a modifier going up records nothing, as upstream listens to keydown only.
+    pub(super) fn keybindings_editor_modifiers_changed(&mut self, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        let held = std::mem::replace(&mut self.keybindings_editor.held, modifiers);
+        // Only the recorders take a modifier: a press anywhere else returns before building a chord.
+        let editor = &self.keybindings_editor;
+        if !editor.define_focus.is_focused(window) && !editor.search_focus.is_focused(window) {
+            return;
+        }
+        let pressed = [(modifiers.control && !held.control, "control"), (modifiers.shift && !held.shift, "shift"), (modifiers.alt && !held.alt, "alt"), (modifiers.platform && !held.platform, "platform")];
+        let Some((_, key)) = pressed.into_iter().find(|(down, _)| *down) else { return };
+        let chord = Chord::from_keystroke(&gpui::Keystroke { modifiers, key: key.to_string(), key_char: None });
+        self.keybindings_editor_record_key(chord, &Resolution::NoMatchingKb, window, cx);
     }
 
     /// The modal's key handler: a key bound to a `workbench.*` command the modal does not allow does nothing while
