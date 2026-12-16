@@ -1,10 +1,15 @@
 #!/bin/bash
-# Reads a pull request's changed paths on stdin and prints `rust`, `deps` and `macos` outputs (`true|false`) for
+# Reads changed paths from two Git revisions or from stdin and prints `rust`, `deps` and `macos` outputs (`true|false`) for
 # ci.yml's `changes` job:
 # - `rust`: false only when every path is a document, an agent file or a picture no build reads. Any other path, and no path at all, is true.
 # - `deps`: true when a Cargo manifest/lockfile, deny.toml, license check or ci.yml changes (or no path at all).
 # - `macos`: true when macOS-specific code, Apple GPUI, build/icon/product config, Cargo files or CI setup changes (or no path at all).
 set -euo pipefail
+if [[ $# -eq 2 ]]; then
+  # A rename can remove a build input even when its destination is under docs/.
+  git diff --no-renames --name-only "$1" "$2" -- | "$0"
+  exit
+fi
 rust=false
 deps=false
 macos=false

@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 function changes(paths: string[]) {
@@ -35,4 +37,37 @@ test('macOS-specific files and CI workflow changes trigger macOS jobs', () => {
 
 test('no path at all runs everything', () => {
 	expect(changes([])).toEqual({ rust: 'true', deps: 'true', macos: 'true' });
+});
+
+test('moving a manifest to docs still runs the checks for the deleted manifest', () => {
+	const cwd = mkdtempSync(join(tmpdir(), 'rscode-ci-changes-'));
+	const git = (...args: string[]) => {
+		const run = Bun.spawnSync(['git', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null',
+			'-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd });
+		expect(run.exitCode).toBe(0);
+	};
+	const classifyHead = () => {
+		const run = Bun.spawnSync(['bash', join(import.meta.dir, 'ci-changes'), 'HEAD^1', 'HEAD'], { cwd, stdin: 'ignore' });
+		expect(run.exitCode).toBe(0);
+		return run.stdout.toString();
+	};
+	try {
+		git('init', '-q');
+		git('config', 'diff.renames', 'true');
+		mkdirSync(join(cwd, 'native'));
+		mkdirSync(join(cwd, 'docs'));
+		writeFileSync(join(cwd, 'native/Cargo.toml'), '[package]\nname = "example"\n');
+		git('add', 'native/Cargo.toml');
+		git('commit', '-qm', 'Add the manifest');
+		git('mv', 'native/Cargo.toml', 'docs/example.md');
+		git('commit', '-qm', 'Move the manifest');
+
+		expect(classifyHead()).toBe('rust=true\ndeps=true\nmacos=true\n');
+
+		git('mv', 'docs/example.md', 'docs/renamed.md');
+		git('commit', '-qm', 'Rename a document');
+		expect(classifyHead()).toBe('rust=false\ndeps=false\nmacos=false\n');
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
 });
