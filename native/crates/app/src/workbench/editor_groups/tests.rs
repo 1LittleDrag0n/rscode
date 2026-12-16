@@ -67,6 +67,28 @@ fn groups(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (V
 }
 
 #[gpui::test]
+fn closing_an_already_closed_tab_in_an_empty_group_is_a_no_op(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("close-twice", &["a.txt"], cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.close_editors(vec![0], window, cx));
+        assert!(workbench.editors.editors.is_empty());
+        drop(workbench.close_editors(vec![0], window, cx));
+        assert!(workbench.editors.editors.is_empty());
+    });
+}
+
+#[gpui::test]
+fn closing_tabs_skips_missing_indices_and_closes_each_editor_once(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("close-missing", &["a.txt", "b.txt", "c.txt"], cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.close_editors(vec![2], window, cx));
+        drop(workbench.close_editors(vec![0, 2, 0], window, cx));
+        assert_eq!(workbench.editors.editors.len(), 1);
+        assert_eq!(workbench.editors.editors[0].document().name(), "b.txt");
+    });
+}
+
+#[gpui::test]
 fn split_editor_shows_the_same_model_in_a_new_group_to_the_right(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("split", &["a.txt"], cx);
     workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().move_to(Position::new(1, 3), false));
