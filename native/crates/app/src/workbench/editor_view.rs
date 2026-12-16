@@ -2146,8 +2146,9 @@ impl Workbench {
             pixel_ratio: window.scale_factor(),
         };
         let cursor_look = if focused { self.focused_cursor_look(editor, layout, window, cx) } else { None };
-        if !range.is_empty() {
-            editor.document().tokens.tokenize_viewport(&editor.document().lines, editor.segment(range.start).line, editor.segment(range.end - 1).line);
+        let visible_model_lines = (!range.is_empty()).then(|| (editor.model_line(range.start), editor.model_line(range.end - 1)));
+        if let Some((start, end)) = visible_model_lines {
+            editor.document().tokens.tokenize_viewport(&editor.document().lines, start, end);
         }
         let scroll_left = editor.scroll.left;
         let selections = &editor.selections;
@@ -2238,7 +2239,11 @@ impl Workbench {
                 fold_starts.insert(range.start - 1, decoration == FoldDecoration::Collapsed);
             }
         }
-        let decorations = if range.is_empty() { Vec::new() } else { Self::decorations_on(editor, editor.segment(range.start).line..=editor.segment(range.end - 1).line) };
+        let decorations = visible_model_lines.map_or_else(Vec::new, |(start, end)| Self::decorations_on(editor, start..=end));
+        // wordHighlighter.ts stops on blur: a notebook cell or playground snippet without the focus has none.
+        let word_highlights: Vec<_> = visible_model_lines.filter(|_| !stacked || focused).map_or_else(Vec::new, |(start, end)| {
+            editor.highlights.iter().filter(|(line, _)| (start..=end).contains(line)).collect()
+        });
         let drawn = range
             .map(|view_line| {
                 let segment = editor.segment(view_line);
@@ -2401,8 +2406,7 @@ impl Workbench {
                     }
                     content = content.child(highlight);
                 }
-                // wordHighlighter.ts stops on blur: a notebook cell or playground snippet without the focus has none.
-                for (_, columns) in editor.highlights.iter().filter(|(line, _)| *line == index && (!stacked || focused)) {
+                for (_, columns) in word_highlights.iter().copied().filter(|(line, _)| *line == index) {
                     let (start, end) = layout.range(columns.start, columns.end);
                     let (start, end) = (start * char_width, end * char_width);
                     let mut highlight = div().absolute().top_0().h_full().left(px(start)).w(px(end - start));
