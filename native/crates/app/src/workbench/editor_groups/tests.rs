@@ -313,8 +313,7 @@ fn files_dropped_from_outside_open_in_the_group_the_overlay_shows(cx: &mut TestA
     workbench.update_in(cx, |workbench, window, cx| {
         let group = workbench.editor_group_id();
         workbench.editor_groups.drop_target = Some((group, Some(crate::editor_grid::Direction::Right)));
-        let target = workbench.drop_target_group(group).unwrap();
-        workbench.drop_external_paths(vec![dropped.clone()], target, window, cx);
+        workbench.drop_external_paths(vec![dropped.clone()], group, window, cx);
     });
     cx.run_until_parked();
     assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_owned()], vec!["b.txt".to_owned()]], 1));
