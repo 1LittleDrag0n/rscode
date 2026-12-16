@@ -4018,6 +4018,38 @@ mod tests {
         (dir, workbench, cx)
     }
 
+    /// #886: a click on the right half of the letter before a zero-width non-joiner puts the caret before the joiner, so
+    /// typed text lands there and Backspace deletes the letter, not the invisible character.
+    #[gpui::test]
+    fn a_click_before_a_zero_width_character_edits_before_it(cx: &mut TestAppContext) {
+        let (dir, workbench, cx) = workbench_in("zero-width-click", "{}", cx);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "می\u{200C}روم\n").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let (model_id, offset) = workbench.update_in(cx, |workbench, window, _| {
+            let editor = workbench.editors.active().expect("the file is open");
+            let metrics = workbench.editor_metrics(editor, window);
+            // The second letter spans columns 1 to 2.
+            (editor.model_id, gpui::point(gpui::px(metrics.content_left() + 1.6 * metrics.char_width), gpui::px(metrics.line_height / 2.)))
+        });
+        let area = cx.debug_bounds(format!("text-area-{model_id}").leak()).expect("the text area is drawn");
+        cx.simulate_click(area.origin + offset, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let line = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines[0].clone());
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        assert_eq!(line(cx), "میx\u{200C}روم", "typed text lands before the character");
+        for expected in ["می\u{200C}روم", "م\u{200C}روم"] {
+            workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("deleteLeft", Vec::new(), window, cx));
+            cx.run_until_parked();
+            assert_eq!(line(cx), expected);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// mouseHandler.ts: a trackpad pinch supplies Ctrl itself, but still honors mouseWheelZoom, Shift and Alt.
     #[gpui::test]
     fn pinch_zooms_editor_text_only_with_mouse_wheel_zoom(cx: &mut TestAppContext) {

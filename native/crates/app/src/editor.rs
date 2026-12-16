@@ -650,6 +650,12 @@ pub fn is_bidi_format_character(c: char) -> bool {
     matches!(c as u32, 0x202A..=0x202E | 0x2066..=0x2069 | 0x200E..=0x200F | 0x061C)
 }
 
+/// The format characters a font draws without an advance: the zero width space, non-joiner and joiner, and the word
+/// joiner. `_renderLine` counts each as a column for the tab stops; the caret's x is the drawn one, as in the DOM.
+fn is_zero_width_character(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}')
+}
+
 /// The visible columns char `c` takes at visible column `visible` (`charWidth` of `_renderLine`): a full-width
 /// char two, a char past U+FFFF two (upstream counts its two UTF-16 units).
 pub fn char_columns(c: char, visible: usize, tab_size: usize) -> usize {
@@ -662,8 +668,11 @@ pub fn char_columns(c: char, visible: usize, tab_size: usize) -> usize {
 }
 
 /// The drawn width of char `c` in typical half-width columns: a full-width char is as wide as the font draws
-/// it (`typicalFullwidthCharacterWidth`), the rest their `char_columns`.
+/// it (`typicalFullwidthCharacterWidth`), a zero-width one takes no room, the rest their `char_columns`.
 pub fn char_advance(c: char, visible: usize, tab_size: usize) -> f32 {
+    if is_zero_width_character(c) {
+        return 0.;
+    }
     if minimap::is_full_width_character(c as u32) { full_width_columns() } else { char_columns(c, visible, tab_size) as f32 }
 }
 
@@ -682,12 +691,13 @@ pub fn set_full_width_columns(columns: f32) {
     FULL_WIDTH_COLUMNS.set(columns);
 }
 
-/// The char index nearest to x `target` in columns, for a click on the text.
+/// The char index nearest to x `target` in columns, for a click on the text. The left one on a tie, as
+/// `LineLayout::position_at`: a zero-width char starts and ends at one x, and the caret goes before it.
 pub fn column_at_visible(line: &str, target: f32, tab_size: usize) -> usize {
     let (mut visible, mut x) = (0, 0.);
     for (index, c) in line.chars().enumerate() {
         let width = char_advance(c, visible, tab_size);
-        if target < x + width / 2. {
+        if target <= x + width / 2. {
             return index;
         }
         x += width;
