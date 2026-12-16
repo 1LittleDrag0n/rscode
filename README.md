@@ -135,12 +135,6 @@ Available logs for Claude Code, Codex and Antigravity cover 149,399 model calls 
 
 **[Download the latest release](https://github.com/rokartur/rscode/releases/latest)** · [All releases and Insiders](https://github.com/rokartur/rscode/releases)
 
-| Platform | Choose a file | Architecture |
-| :--- | :--- | :--- |
-| **macOS** | ZIP · signed and notarized | Apple silicon (`darwin-arm64`) or Intel (`darwin-x64`) |
-| **Windows** | User Setup (`.exe`) or portable ZIP | x64 or ARM64 |
-| **Linux** · Preview | `.deb`, `.rpm`, AppImage or `.tar.gz` | x64 or ARM64 · glibc 2.39+ |
-
 > [!WARNING]
 > Only download RSCode from [GitHub Releases](https://github.com/rokartur/rscode/releases) or [rscode.app](https://rscode.app). Avoid `rscode.dev` and `rscode.org`. Neither domain is affiliated with this project.
 
