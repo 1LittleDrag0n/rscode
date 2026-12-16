@@ -138,9 +138,9 @@ The [offline inventory](port/tools/readme-translation.ts) compares the core UI w
 
 ## Cost
 
-AI agents made 145,096 model calls across 1,997 sessions from November 23 to December 11, 2026. The [estimated cost by model](port/results/cost.md) totals **$10,434** at OpenRouter list prices.
+Available logs for Claude Code, Codex and Antigravity cover 149,399 model calls across 2,027 sessions from November 23 to December 16, 2026. The [estimated cost by tool and model](port/results/cost.md) totals **$10,726** at OpenRouter list prices.
 
-![Reading 17.4 billion cached tokens cost $3,452. At the full input price the same tokens would cost $70,000.](port/assets/cost.svg)
+![Reading 18.1 billion cached tokens cost $3,653. At the full input price the same tokens would cost $74,018.](port/assets/cost.svg)
 
 ## Download
 
