@@ -137,6 +137,8 @@ pub struct TerminalInstance {
     pub statuses: Vec<TerminalStatus>,
     /// xterm `isCursorInitialized`: set by a focus, a key or a screen switch; the cursor draws only after it.
     pub cursor_initialized: bool,
+    /// xterm.js `CompositionHelper`: the text an input method is composing, shown at the cursor and not yet sent.
+    pub preedit: Option<String>,
 }
 
 /// `ITerminalStatus`; `severity` counts as `Severity` does: 0 ignore, 1 info, 2 warning, 3 error.
@@ -233,6 +235,7 @@ impl TerminalInstance {
             navigation_highlight: None,
             statuses: Vec::new(),
             cursor_initialized: false,
+            preedit: None,
         };
         let receiver = instance.spawn(cols, rows, false);
         (instance, receiver)

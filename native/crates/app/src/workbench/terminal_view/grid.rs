@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use ghostty_vt::{Cell, Color, ColorOverrides, Column, CursorShape, Flags, Line, Point, Side};
-use gpui::{BoxShadow, Corners, Bounds, Font, FontStyle, FontWeight, Hsla, Pixels, Rgba, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, Window, fill, font, outline, point, px, size};
+use gpui::{BoxShadow, ContentMask, Corners, Bounds, Font, FontStyle, FontWeight, Hsla, Pixels, Rgba, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, Window, fill, font, outline, point, px, size};
 
 use crate::editor::Scrollbar;
 use crate::terminal::TerminalInstance;
@@ -161,7 +161,7 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
     let cursor_shape = term.cursor_style().shape;
     let selection = term.selection_range();
     let cursor_row = cursor_point.line.0 + offset;
-    let cursor_shown = look.cursor_initialized && cursor_shape != CursorShape::Hidden && !(look.focused && look.cursor_blink_off);
+    let cursor_shown = look.cursor_initialized && cursor_shape != CursorShape::Hidden && !(look.focused && look.cursor_blink_off) && instance.preedit.is_none();
     let block_cursor = look.focused && cursor_shown && cursor_shape == CursorShape::Block;
     let mut contrast_cache: HashMap<([u32; 4], [u32; 4]), Option<Rgba>> = HashMap::new();
     let mut rows_text: Vec<RowText> = (0..rows).map(|_| RowText::default()).collect();
@@ -261,6 +261,51 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
         let canvas = Bounds::new(point(bounds.right() - px(look.scrollbar_width), origin.y), size(px(look.scrollbar_width), px(rows as f32 * metrics.cell_height)));
         paint_overview_ruler(canvas, history + rows, ruler, window);
     }
+}
+
+/// xterm.css `.composition-view` (VS Code's media/xterm.css copy overrides nothing) as CompositionHelper.ts
+/// `updateCompositionElements` places it: #FFF on #000 at the cursor cell, one cell high with the text centered in that
+/// line height, in the terminal's font family and size, and no wider than the space from the cursor to the grid's
+/// right edge (`maxWidth`). `direction: rtl` with `overflow: hidden` keeps the end of a longer composition in view.
+pub fn paint_composition(bounds: Bounds<Pixels>, instance: &TerminalInstance, text: &str, look: &Look, window: &mut Window) {
+    let term = &instance.term;
+    let cursor = term.cursor().point;
+    let row = cursor.line.0 + term.display_offset() as i32;
+    if text.is_empty() || !(0..term.screen_lines() as i32).contains(&row) {
+        return;
+    }
+    let metrics = look.metrics;
+    let columns = term.columns();
+    let column = cursor.column.0.min(columns.saturating_sub(1));
+    let origin = grid_origin(bounds, instance) + point(px(column as f32 * metrics.cell_width), px(row as f32 * metrics.cell_height));
+    let font_size = px(metrics.font_size);
+    let runs = [TextRun { len: text.len(), font: metrics.font(false, false), color: Hsla::default(), background_color: None, underline: None, strikethrough: None }];
+    let shaped = window.text_system().layout_line(text, font_size, &runs, None);
+    let (width, hidden) = composition_extent(shaped.width, px((columns - column) as f32 * metrics.cell_width));
+    let area = Bounds::new(origin, size(width, px(metrics.cell_height)));
+    window.paint_quad(fill(area, gpui::black()));
+    let left = origin.x - hidden;
+    let (ascent, descent) = (f32::from(shaped.ascent), f32::from(shaped.descent).abs());
+    let baseline = f32::from(origin.y) + (metrics.cell_height - ascent - descent) / 2. + ascent;
+    let baseline = px((baseline * metrics.scale).round() / metrics.scale);
+    window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+        for run in &shaped.runs {
+            for glyph in &run.glyphs {
+                let at = point(left + glyph.position.x, baseline);
+                let result = if glyph.is_emoji { window.paint_emoji(at, run.font_id, glyph.id, font_size) } else { window.paint_glyph(at, run.font_id, glyph.id, font_size, gpui::white()) };
+                if let Err(error) = result {
+                    eprintln!("[terminal] painting the composition: {error}");
+                }
+            }
+        }
+    });
+}
+
+/// The composition view's width for text `text_width` wide under `maxWidth`, and how much of the text's start
+/// `direction: rtl` with `overflow: hidden` pushes out of it on the left.
+pub fn composition_extent(text_width: Pixels, max_width: Pixels) -> (Pixels, Pixels) {
+    let width = text_width.min(max_width);
+    (width, text_width - width)
 }
 
 /// terminalStickyScroll.css `.terminal-sticky-scroll`: its colors, the hover one while the pointer is over it.

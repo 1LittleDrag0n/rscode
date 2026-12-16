@@ -565,9 +565,20 @@ fn the_answered_paste_focuses_its_own_terminal(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
     cx.run_until_parked();
     assert_eq!(heard_at_input.borrow().as_deref(), Some([serde_json::json!(target)].as_slice()), "the host hears the paste's terminal is active before the paste's input");
-    cx.simulate_keystrokes("x");
-    cx.run_until_parked();
-    assert_eq!(to_target.borrow().as_str(), "a\rbx", "the paste and the next key reach the paste's terminal");
+    #[cfg(not(target_os = "macos"))]
+    {
+        cx.simulate_keystrokes("x");
+        cx.run_until_parked();
+        assert_eq!(to_target.borrow().as_str(), "a\rbx", "the paste and the next key reach the paste's terminal");
+    }
+    // On macOS a printable key goes to the input method of the painted pane, and this test never paints the panel
+    // holding the paste's terminal, so no input handler takes typed text: a key the terminal keeps itself.
+    #[cfg(target_os = "macos")]
+    {
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(to_target.borrow().as_str(), "a\rb\r", "the paste and the next key reach the paste's terminal");
+    }
     assert_eq!(to_other.borrow().as_str(), "", "the terminal that became active meanwhile gets nothing");
     assert_eq!(pasted(), "", "nor does the terminal editor");
     std::fs::remove_dir_all(&dir).unwrap();

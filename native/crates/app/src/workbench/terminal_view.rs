@@ -2,7 +2,7 @@
 //! side by side when split, with the tabs list at their right once there are two terminals.
 
 pub(super) mod grid;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod ime;
 mod pty_turn;
 #[cfg(test)]
@@ -1385,6 +1385,12 @@ impl Workbench {
         }
     }
 
+    /// The focused terminal holds an input method's composition (`isKeyInComposition`).
+    pub(super) fn terminal_composing(&self, window: &Window) -> bool {
+        self.terminal_view.focus.is_focused(window)
+            && self.terminal_view.active_instance_id().and_then(|id| self.terminal_view.instance(id)).is_some_and(|instance| instance.preedit.is_some())
+    }
+
     /// terminalInstance.ts `attachCustomKeyEventHandler` and xterm.js `_keyDown`: a chord in progress and the
     /// commands to skip the shell go to the workbench, every other key the terminal turns into input. Returns
     /// whether the terminal took the key.
@@ -1406,6 +1412,12 @@ impl Workbench {
         }
         let mac_option_is_meta = self.setting("terminal.integrated.macOptionIsMeta") == true;
         let Some(instance) = self.terminal_view.active_instance_mut() else { return false };
+        // xterm.js types text from its textarea's input event, after the input method: on macOS a key that only
+        // types text goes on to it and comes back through `ime::TerminalIme`.
+        #[cfg(target_os = "macos")]
+        if !instance.waiting_on_exit && ime::leaves_to_ime(keystroke) {
+            return false;
+        }
         let application_cursor = instance.term.mode().contains(TermMode::APP_CURSOR);
         let shown = instance.id;
         match keys::evaluate(keystroke, application_cursor, mac_option_is_meta) {
@@ -1822,9 +1834,14 @@ impl Workbench {
         let cursor_inactive_style = self.setting("terminal.integrated.cursorStyleInactive");
         let find_matches = if self.terminal_view.active_instance_id() == Some(id) { self.terminal_view.find.matches.clone() } else { Vec::new() };
         let focused = self.terminal_view.focus.is_focused(window) && self.terminal_view.active_instance_id() == Some(id);
+        let detached = self.terminal_view.detached.iter().any(|instance| instance.id == id);
         // xterm `isCursorInitialized`: no cursor until the terminal was focused, typed into or switched screens.
         let cursor_initialized = self.terminal_view.instance_mut(id).is_some_and(|instance| {
             instance.cursor_initialized |= focused || instance.term.mode().contains(TermMode::ALT_SCREEN);
+            // A detached pane installs no input handler and draws no composition, so a stale one must not hide its cursor.
+            if !focused || detached {
+                instance.preedit = None;
+            }
             instance.cursor_initialized
         });
         if focused {
@@ -1856,7 +1873,6 @@ impl Workbench {
         let fixed_cols = self.terminal_view.instance(id).and_then(|instance| instance.fixed_cols);
         // `_evaluateColsAndRows`: a fixed width leaves 5px for its horizontal scroll bar.
         let scroll_bar_height = if fixed_cols.is_some() { 5. } else { 0. };
-        let detached = self.terminal_view.detached.iter().any(|instance| instance.id == id);
         let padded = self.setting("workbench.experimental.modernUI") == true && !self.terminal_view.editor_instances.contains(&id) && !detached;
         let padding_block = if padded { grid::PADDING_BLOCK } else { 0. };
         let pane_height = f32::from(bounds.size.height);
@@ -1884,13 +1900,16 @@ impl Workbench {
         self.terminal_view.pane_bounds.insert(id, xterm_bounds);
         let sticky = self.terminal_sticky_scroll(id);
         let instance = self.terminal_view.instance(id).expect("resized above");
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if focused && !detached {
             let handler = ime::TerminalIme::new(cx.weak_entity(), instance, xterm_bounds);
             window.handle_input(&self.terminal_view.focus, handler, cx);
         }
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             grid::paint(xterm_bounds, instance, &look, window);
+            if focused && !detached && let Some(text) = &instance.preedit {
+                grid::paint_composition(xterm_bounds, instance, text, &look, window);
+            }
             if let Some(sticky) = &sticky {
                 grid::paint_sticky_scroll(xterm_bounds, instance, sticky, &sticky_look, &look, window);
             }

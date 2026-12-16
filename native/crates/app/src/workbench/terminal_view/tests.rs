@@ -24,6 +24,15 @@ fn terminal_grid_skips_only_blanks_without_overlays_or_styling() {
 }
 
 #[test]
+fn terminal_composition_view_shows_the_end_of_a_composition_wider_than_the_grid() {
+    use super::grid::composition_extent;
+
+    assert_eq!(composition_extent(px(14.), px(70.)), (px(14.), px(0.)), "as wide as its text");
+    assert_eq!(composition_extent(px(70.), px(70.)), (px(70.), px(0.)));
+    assert_eq!(composition_extent(px(100.), px(70.)), (px(70.), px(30.)), "maxWidth, the start pushed out");
+}
+
+#[test]
 fn terminal_grid_tracks_original_match_indices_across_wrapped_rows() {
     use super::grid::match_at;
     use ghostty_vt::{Column, Line, Point};
@@ -480,4 +489,28 @@ fn localized_terminal_actions_keep_the_terminal_title(cx: &mut gpui::TestAppCont
         assert_eq!(input.prompt.as_deref(), Some("Podaj nazwę terminala"));
         assert_eq!(input.input_box.value, title);
     });
+}
+
+/// macOS: the input method gets every key that only types text (Vietnamese Telex, OpenKey, Korean), as xterm.js's
+/// textarea does; the terminal keeps control keys, keys with Ctrl, Option or Cmd, and a finished task's any-key close.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn macos_printable_keys_are_left_to_the_ime(cx: &mut gpui::TestAppContext) {
+    use gpui::{KeyDownEvent, Keystroke, Modifiers, PlatformInput};
+
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    cx.update(|window, _| window.activate_window());
+    let key_down = |cx: &mut gpui::VisualTestContext, key: &str, text: Option<&str>, modifiers: Modifiers| {
+        let keystroke = Keystroke { key: key.into(), key_char: text.map(Into::into), modifiers };
+        let event = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+        cx.update(|window, cx| window.dispatch_event(PlatformInput::KeyDown(event), cx).propagate)
+    };
+    for (key, text, modifiers) in [("a", Some("a"), Modifiers::none()), ("a", Some("A"), Modifiers::shift()), ("space", Some(" "), Modifiers::none()), ("aacute", Some("á"), Modifiers::none())] {
+        assert!(key_down(cx, key, text, modifiers), "{key} goes on to the input method");
+    }
+    for (key, text, modifiers) in [("c", Some("c"), Modifiers::control()), ("enter", None, Modifiers::none()), ("backspace", None, Modifiers::none()), ("up", None, Modifiers::none()), ("escape", None, Modifiers::none()), ("e", Some("´"), Modifiers::alt())] {
+        assert!(!key_down(cx, key, text, modifiers), "the terminal keeps {key}");
+    }
+    workbench.update(cx, |workbench, _| workbench.terminal_view.instances[0].waiting_on_exit = true);
+    assert!(!key_down(cx, "a", Some("a"), Modifiers::none()), "any key closes a task terminal that waits on exit");
 }

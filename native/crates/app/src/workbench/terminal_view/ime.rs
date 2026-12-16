@@ -1,5 +1,8 @@
-//! Linux XIM/IBus commits can arrive without a KeyDown. Ordinary keys consumed by
-//! dispatch_key stop propagation, so GPUI doesn't also deliver their text here.
+//! The terminal's platform text input: xterm.js `CompositionHelper` (src/browser/input/CompositionHelper.ts).
+//! Linux XIM/IBus commits can arrive without a KeyDown; ordinary keys consumed by dispatch_key stop propagation,
+//! so GPUI doesn't also deliver their text here. On macOS `terminal_key` leaves text-only keys to the input
+//! method (`leaves_to_ime`), so typed text arrives here, and a composition is kept as the instance's preedit,
+//! drawn at the cursor and written to the shell only when committed.
 
 use std::ops::Range;
 
@@ -50,17 +53,55 @@ impl TerminalIme {
 
 // Reject the whole commit rather than joining fragments across a line break.
 // Only the key and explicit paste paths may send controls to the shell.
-fn printable_insert(range: Option<Range<usize>>, text: &str) -> bool {
-    range.is_none_or(|range| range == (0..0))
+// A commit replaces nothing, or exactly the text being composed (insertText: over the marked range).
+fn printable_insert(range: Option<Range<usize>>, text: &str, marked: Option<Range<usize>>) -> bool {
+    range.is_none_or(|range| range == (0..0) || Some(&range) == marked.as_ref())
         && !text.is_empty()
         && !text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
+fn marked_range(preedit: Option<&String>) -> Option<Range<usize>> {
+    preedit.map(|text| 0..text.encode_utf16().count())
+}
+
+/// macOS: a key that only types text, which the input method turns into `insertText:` or `setMarkedText:`, as
+/// xterm.js takes typed text from its textarea's input events rather than from keydown.
+#[cfg(target_os = "macos")]
+pub(super) fn leaves_to_ime(keystroke: &gpui::Keystroke) -> bool {
+    let m = &keystroke.modifiers;
+    !m.control && !m.alt && !m.platform && !m.function
+        && keystroke.key_char.as_deref().is_some_and(|text| !text.is_empty() && !text.chars().any(char::is_control))
+}
+
 impl InputHandler for TerminalIme {
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut App) {
-        if !printable_insert(range, text) {
-            return;
-        }
+        let _ = self.workbench.update(cx, |workbench, cx| {
+            // An unfocused pane writes nothing; its paint drops the preedit.
+            if !self.focused(workbench, window) {
+                return;
+            }
+            let Some(instance) = workbench.terminal_view.instance_mut(self.id) else { return };
+            // insertText: always ends the marked text, even when the commit is refused below.
+            let preedit = instance.preedit.take();
+            if !printable_insert(range, text, marked_range(preedit.as_ref())) || instance.waiting_on_exit || instance.exit_code.is_some() {
+                if preedit.is_some() {
+                    workbench.notify_terminal_parts(self.id, cx);
+                }
+                return;
+            }
+            instance.input(text);
+            workbench.terminal_view.cursor_blink_off = false;
+            workbench.terminal_did_type(self.id, text);
+            workbench.sync_terminals_to_host();
+            workbench.notify_terminal_parts(self.id, cx);
+        });
+    }
+
+    // Preedit can be changed or cancelled; bytes already written to the PTY cannot. So on macOS it stays on the
+    // instance until a commit. Linux keeps commit-only input.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables, reason = "Linux keeps commit-only input: the marked text is not stored"))]
+    fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: Option<Range<usize>>, window: &mut Window, cx: &mut App) {
+        #[cfg(target_os = "macos")]
         let _ = self.workbench.update(cx, |workbench, cx| {
             if !self.focused(workbench, window) {
                 return;
@@ -69,29 +110,36 @@ impl InputHandler for TerminalIme {
             if instance.waiting_on_exit || instance.exit_code.is_some() {
                 return;
             }
-            instance.input(text);
-            workbench.terminal_view.cursor_blink_off = false;
-            workbench.terminal_did_type(self.id, text);
-            workbench.sync_terminals_to_host();
-            cx.notify();
+            instance.preedit = (!text.is_empty()).then(|| text.to_owned());
+            workbench.notify_terminal_parts(self.id, cx);
         });
     }
 
-    // Preedit can be changed or cancelled; bytes already written to the PTY cannot.
-    fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, _: &str, _: Option<Range<usize>>, _: &mut Window, _: &mut App) {}
+    /// NSTextInputClient `unmarkText`: the marked text is accepted as if inserted.
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut App) {
+        let preedit = self.workbench.update(cx, |workbench, _| workbench.terminal_view.instance_mut(self.id).and_then(|instance| instance.preedit.take()));
+        if let Ok(Some(text)) = preedit {
+            self.replace_text_in_range(None, &text, window, cx);
+        }
+    }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+    fn marked_text_range(&mut self, _: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+        self.workbench.upgrade()?.read(cx).terminal_view.instance(self.id).and_then(|instance| marked_range(instance.preedit.as_ref()))
+    }
 
-    fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
-        None
+    /// A held key repeats in a terminal (vim, less) rather than opening the accent menu.
+    fn apple_press_and_hold_enabled(&mut self) -> bool {
+        false
     }
 
     fn text_for_range(&mut self, _: Range<usize>, _: &mut Option<Range<usize>>, _: &mut Window, _: &mut App) -> Option<String> {
         None
     }
 
-    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut App) -> Option<UTF16Selection> {
-        Some(UTF16Selection { range: 0..0, reversed: false })
+    /// The caret sits at the end of the text being composed, as in xterm.js's textarea.
+    fn selected_text_range(&mut self, _: bool, window: &mut Window, cx: &mut App) -> Option<UTF16Selection> {
+        let end = self.marked_text_range(window, cx).map_or(0, |range| range.end);
+        Some(UTF16Selection { range: end..end, reversed: false })
     }
 
     fn bounds_for_range(&mut self, _: Range<usize>, _: &mut Window, _: &mut App) -> Option<Bounds<Pixels>> {
@@ -111,21 +159,25 @@ mod tests {
 
     use super::*;
     use crate::terminal::ShellLaunchConfig;
+    #[cfg(target_os = "linux")]
     use crate::workbench::terminal_editor::EditorTarget;
 
     #[test]
     fn committed_text_is_a_single_printable_insertion() {
         for text in ["Привет, Ёж!", "ёЁ №", "abc", "е\u{308}", "こんにちは", "🙂"] {
-            assert!(printable_insert(None, text));
-            assert!(printable_insert(Some(0..0), text));
+            assert!(printable_insert(None, text, None));
+            assert!(printable_insert(Some(0..0), text, None));
         }
         for text in ["", "\r", "\n", "команда\r\n", "a\tb", "x\0", "\x1b[A", "\u{85}", "\u{2028}", "\u{2029}"] {
-            assert!(!printable_insert(None, text));
+            assert!(!printable_insert(None, text, None));
         }
-        assert!(!printable_insert(Some(0..1), "ё"));
-        assert!(!printable_insert(Some(1..1), "ё"));
+        assert!(!printable_insert(Some(0..1), "ё", None));
+        assert!(!printable_insert(Some(1..1), "ё", None));
+        assert!(printable_insert(Some(0..1), "ấ", Some(0..1)), "AppKit commits over the marked range");
+        assert!(!printable_insert(Some(0..2), "ấ", Some(0..1)));
     }
 
+    #[cfg(target_os = "linux")]
     #[gpui::test]
     fn linux_terminal_ime_commits_only_to_its_focused_pane(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -184,5 +236,111 @@ mod tests {
             first.replace_text_in_range(None, "late commit", window, cx);
             assert!(received.borrow().is_empty(), "late commit after focus loss");
         });
+    }
+
+    /// A focused terminal whose input goes to the returned sink, and its input handler.
+    #[cfg(target_os = "macos")]
+    fn macos_terminal(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, TerminalIme, Rc<RefCell<Vec<String>>>) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(size(px(1024.), px(768.)));
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let sink = received.clone();
+        let ime = workbench.update_in(cx, |workbench, window, cx| {
+            let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+            let id = workbench.add_terminal(launch, None, window, cx);
+            let instance = workbench.terminal_view.instance_mut(id).unwrap();
+            instance.process_input = Some(Box::new(move |text| sink.borrow_mut().push(text.to_owned())));
+            let ime = TerminalIme::new(cx.weak_entity(), instance, Bounds::default());
+            workbench.show_terminal_tab(window, cx);
+            ime
+        });
+        cx.run_until_parked();
+        (workbench, cx, ime, received)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn preedit(workbench: &gpui::Entity<Workbench>, id: u32, cx: &mut gpui::VisualTestContext) -> Option<String> {
+        workbench.read_with(cx, |workbench, _| workbench.terminal_view.instance(id).unwrap().preedit.clone())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn marked_text_is_shown_and_not_written_until_commit(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, mut ime, received) = macos_terminal(cx);
+        cx.update(|window, cx| ime.replace_and_mark_text_in_range(None, "tiế", None, window, cx));
+        assert!(received.borrow().is_empty(), "a preedit never reaches the shell");
+        assert_eq!(preedit(&workbench, ime.id, cx).as_deref(), Some("tiế"));
+        assert_eq!(cx.update(|window, cx| ime.marked_text_range(window, cx)), Some(0..3));
+        assert_eq!(cx.update(|window, cx| ime.selected_text_range(false, window, cx)).map(|selection| selection.range), Some(3..3), "the caret is at the end of the preedit");
+        cx.update(|window, cx| ime.replace_text_in_range(None, "tiếng", window, cx));
+        assert_eq!(*received.borrow(), ["tiếng"]);
+        assert_eq!(preedit(&workbench, ime.id, cx), None);
+        assert_eq!(cx.update(|window, cx| ime.marked_text_range(window, cx)), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn unmark_commits_and_blur_drops_the_preedit(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, mut ime, received) = macos_terminal(cx);
+        cx.update(|window, cx| {
+            ime.replace_and_mark_text_in_range(None, "Việt", None, window, cx);
+            ime.unmark_text(window, cx);
+        });
+        assert_eq!(*received.borrow(), ["Việt"], "unmarkText accepts the marked text");
+        assert_eq!(preedit(&workbench, ime.id, cx), None);
+        received.borrow_mut().clear();
+        cx.update(|window, cx| {
+            ime.replace_and_mark_text_in_range(None, "한", None, window, cx);
+            window.blur(cx);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_eq!(preedit(&workbench, ime.id, cx), None, "the unfocused repaint dropped the composition");
+        cx.update(|window, cx| ime.unmark_text(window, cx));
+        assert!(received.borrow().is_empty(), "a composition the focus left is dropped");
+        assert_eq!(preedit(&workbench, ime.id, cx), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn insert_replacing_the_marked_range_commits(cx: &mut gpui::TestAppContext) {
+        let (_, cx, mut ime, received) = macos_terminal(cx);
+        cx.update(|window, cx| {
+            ime.replace_and_mark_text_in_range(None, "â", None, window, cx);
+            ime.replace_text_in_range(Some(0..1), "ấ", window, cx);
+            ime.replace_text_in_range(Some(0..1), "x", window, cx);
+        });
+        assert_eq!(*received.borrow(), ["ấ"], "only the marked range may be replaced");
+    }
+
+    /// AppKit's insertText: always ends the marked text, even when the port refuses to write the commit.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn a_rejected_commit_still_ends_the_composition(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, mut ime, received) = macos_terminal(cx);
+        cx.update(|window, cx| {
+            ime.replace_and_mark_text_in_range(None, "한", None, window, cx);
+            ime.replace_text_in_range(None, "", window, cx);
+        });
+        assert_eq!(preedit(&workbench, ime.id, cx), None, "an empty commit ends the composition");
+        assert_eq!(cx.update(|window, cx| ime.marked_text_range(window, cx)), None);
+        cx.update(|window, cx| {
+            ime.replace_and_mark_text_in_range(None, "â", None, window, cx);
+            ime.replace_text_in_range(Some(0..2), "ấ", window, cx);
+        });
+        assert_eq!(preedit(&workbench, ime.id, cx), None, "a commit over another range ends the composition");
+        assert!(received.borrow().is_empty(), "a rejected commit is not written");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn held_keys_repeat_without_the_accent_popup() {
+        // The handler's other fields are not read by this method.
+        let mut ime = TerminalIme { workbench: gpui::WeakEntity::new_invalid(), id: 0, caret: Bounds::default() };
+        assert!(!ime.apple_press_and_hold_enabled());
     }
 }
