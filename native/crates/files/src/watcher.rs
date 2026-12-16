@@ -1157,11 +1157,12 @@ mod tests {
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.on_error(Arc::new(move |error: &notify::Error| errors.send(is_unexpected(error)).unwrap()));
         watcher.watch(1, &dir, true, &[]).unwrap();
-        // The folder appears without read permission at once, before the poller can see it readable.
+        // The folder appears without read permission at once, before the poller can see it readable. It keeps write
+        // permission: macOS renames a folder only with write permission on the folder itself.
         let staged = dir.with_extension("staged");
         let _ = std::fs::remove_dir(&staged);
         std::fs::create_dir(&staged).unwrap();
-        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o300)).unwrap();
         std::fs::rename(&staged, &dir).unwrap();
         let unexpected = seen.recv_timeout(Duration::from_secs(3));
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
