@@ -572,7 +572,7 @@ impl Workbench {
             return;
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select a command".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/editor/contrib/codelens/browser/codelensController#placeHolder"), "Select a command").into_owned());
         self.show_status_picker(input, rows, window, cx);
     }
 

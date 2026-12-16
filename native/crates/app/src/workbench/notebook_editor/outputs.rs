@@ -125,7 +125,7 @@ impl Workbench {
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
-                .child(self.hover_target(gpui::SharedString::from(format!("notebook-output-more-hover-{output_id}")), HoverContent::Text("More Actions...".into()), HoverOptions::mouse()))
+                .child(self.hover_target(gpui::SharedString::from(format!("notebook-output-more-hover-{output_id}")), HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()), HoverOptions::mouse()))
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.show_output_menu(tab, handle, &output_id, bounds.get(), window, cx)));
             toolbars.push(toolbar);
         }
@@ -165,7 +165,7 @@ impl Workbench {
             .filter(|action| copy || !matches!(action, MenuAction::Command { id, .. } if id == COPY_OUTPUT))
             .collect();
         if presentations.len() > 1 {
-            actions.insert(0, MenuAction::Command { id: PICK_MIMETYPE.into(), title: "Change Presentation".into(), enabled: true, checked: false, alt: None });
+            actions.insert(0, MenuAction::Command { id: PICK_MIMETYPE.into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/view/cellParts/cellOutput#pickMimeType"), "Change Presentation").into_owned(), enabled: true, checked: false, alt: None });
         }
         actions
     }
@@ -197,7 +197,7 @@ impl Workbench {
             let Some(data) = output.items.iter().find(|item| item.mime == mime).map(|item| item.data.clone()) else { return Outcome::done() };
             let extension = image_extension(&mime);
             let default_path = super::super::host_requests::uri_parts(&model.uri).ok().filter(|(scheme, _)| *scheme == "file").and_then(|(_, path)| path.parent().map(|folder| folder.join(format!("image.{extension}"))));
-            let dialog = FileDialog { filters: vec![("Image Files".into(), vec![extension.into()])], default_path, ..FileDialog::default() };
+            let dialog = FileDialog { filters: vec![(crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/cellOutputActions#imageFiles"), "Image Files").into_owned(), vec![extension.into()])], default_path, ..FileDialog::default() };
             let picked = workbench.show_save_dialog(dialog, cx);
             cx.spawn(async move |_, _| {
                 let Ok(Some(file)) = picked.await else { return };
@@ -252,9 +252,9 @@ impl Workbench {
         for (position, (mime, renderer)) in presentations.iter().enumerate() {
             let detail = match renderer {
                 Some(renderer) => format!("{} ({})", if renderer.display_name.is_empty() { &renderer.id } else { &renderer.display_name }, renderer.extension_id),
-                None => "renderer not available".into(),
+                None => crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/view/cellParts/cellOutput#unavailableRenderInfo"), "renderer not available").into_owned(),
             };
-            let item = Item { handle: position as i64, label: mime.clone(), detail: Some(detail), picked: position == active, description: (position == active).then(|| "Currently Active".into()), ..Default::default() };
+            let item = Item { handle: position as i64, label: mime.clone(), detail: Some(detail), picked: position == active, description: (position == active).then(|| crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/view/cellParts/cellOutput#curruentActiveMimeType"), "Currently Active").into_owned()), ..Default::default() };
             match renderer {
                 Some(_) => items.push(Entry::Item(item)),
                 None => unsupported.push(Entry::Item(item)),
@@ -262,12 +262,17 @@ impl Workbench {
         }
         let install = presentations.len() as i64;
         if presentations.iter().any(|(mime, renderer)| renderer.is_none() && JUPYTER_RENDERER_MIMETYPES.contains(&mime.as_str())) {
-            unsupported.push(Entry::Item(Item { handle: install, label: "Install additional renderers from the marketplace".into(), ..Default::default() }));
+            unsupported.push(Entry::Item(Item { handle: install, label: crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/view/cellParts/cellOutput#installJupyterPrompt"), "Install additional renderers from the marketplace").into_owned(), ..Default::default() }));
         }
+        let missing_renderer = !unsupported.is_empty();
         items.push(Entry::Separator(None));
         items.extend(unsupported);
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select mimetype to render for current output".into());
+        input.placeholder = Some(if missing_renderer {
+            crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/view/cellParts/cellOutput#promptChooseMimeTypeInSecure.placeHolder"), "Select mimetype to render for current output")
+        } else {
+            crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/view/cellParts/cellOutput#promptChooseMimeType.placeHolder"), "Select mimetype to render for current output")
+        }.into_owned());
         input.set_items(items);
         input.set_active_items(&[active as i64]);
         let picked = self.choose(input, window, cx);

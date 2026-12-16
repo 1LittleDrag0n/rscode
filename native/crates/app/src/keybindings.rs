@@ -379,7 +379,13 @@ fn parse_chord(input: &str) -> (Option<Chord>, String) {
     if let Some(scan_code) = key.strip_prefix('[').and_then(|key| key.strip_suffix(']')) {
         let key = SCAN_CODES.iter().find(|(name, _)| *name == scan_code).map(|(_, key)| *key);
         let scan_code = SCAN_CODE_INFO.iter().position(|(name, _)| name.to_lowercase() == scan_code);
-        return (key.map(|key| Chord { key, scan_code, ..chord }), remains);
+        // keybindingParser.ts: any scan code makes a `ScanCodeChord`, those with no US key code too (IntlRo, IntlYen).
+        let chord = match (key, scan_code) {
+            (key, Some(scan_code)) => Some(Chord { key: key.unwrap_or(0), scan_code: Some(scan_code), ..chord }),
+            (Some(key), None) => Some(Chord { key, scan_code: None, ..chord }),
+            (None, None) => None,
+        };
+        return (chord, remains);
     }
     chord.key = key_from_user_settings(&key);
     (Some(chord), remains)
@@ -1018,7 +1024,7 @@ fn extension_keybindings(os: Os, extension: &ScannedExtension, enablements: &Has
     let mut items = Vec::new();
     for (index, rule) in rules.into_iter().enumerate() {
         if let Some(reject) = contributed_keybinding_reject(rule) {
-            crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, format!("Invalid `contributes.keybindings`: {reject}"));
+            crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, crate::nls::localize_args("vs/workbench/services/keybinding/browser/keybindingService#invalid.keybindings", "Invalid `contributes.{0}`: {1}", &["keybindings", &reject]));
             continue;
         }
         let platform = rule.get(platform_key).and_then(Value::as_str).filter(|key| !key.is_empty());
@@ -1038,13 +1044,13 @@ fn extension_keybindings(os: Os, extension: &ScannedExtension, enablements: &Has
 /// keybindingService.ts `isValidContributedKeyBinding`: why the rule is rejected.
 fn contributed_keybinding_reject(rule: &Value) -> Option<String> {
     if !crate::contextkey::truthy(Some(rule)) {
-        return Some("expected non-empty value.".into());
+        return Some(crate::nls::localize_key(Some("vs/workbench/services/keybinding/browser/keybindingService#nonempty"), "expected non-empty value.").into_owned());
     }
     if !rule["command"].is_string() {
-        return Some("property `command` is mandatory and must be of type `string`".into());
+        return Some(crate::nls::localize_args("vs/workbench/services/keybinding/browser/keybindingService#requirestring", "property `{0}` is mandatory and must be of type `string`", &["command"]));
     }
     let wrong = ["key", "when", "mac", "linux", "win"].into_iter().find(|key| crate::contextkey::truthy(rule.get(key)) && !rule[key].is_string())?;
-    Some(format!("property `{wrong}` can be omitted or must be of type `string`"))
+    Some(crate::nls::localize_args("vs/workbench/services/keybinding/browser/keybindingService#optstring", "property `{0}` can be omitted or must be of type `string`", &[wrong]))
 }
 
 /// The `enablement` of every contributed command, the precondition `MenuRegistry.getCommand` gives.

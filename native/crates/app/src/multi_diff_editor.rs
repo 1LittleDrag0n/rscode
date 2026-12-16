@@ -179,10 +179,10 @@ impl MultiDiffInput {
 
     /// `MultiDiffEditorInput` name: the label, else "Multi Diff Editor", with the file count.
     pub fn name(&self) -> String {
-        let label = self.label.as_deref().unwrap_or("Multi Diff Editor");
+        let label = self.label.as_deref().map(std::borrow::Cow::Borrowed).unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/multiDiffEditor/browser/multiDiffEditorInput#name"), "Multi Diff Editor"));
         match self.files.len() {
-            1 => format!("{label} (1 file)"),
-            count => format!("{label} ({count} files)"),
+            1 => crate::nls::localize_args("vs/workbench/contrib/multiDiffEditor/browser/multiDiffEditorInput#nameWithOneFile", "{0} (1 file)", &[&label]),
+            count => crate::nls::localize_args("vs/workbench/contrib/multiDiffEditor/browser/multiDiffEditorInput#nameWithFiles", "{0} ({1} files)", &[&label, &count.to_string()]),
         }
     }
 

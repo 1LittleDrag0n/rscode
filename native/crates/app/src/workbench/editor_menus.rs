@@ -76,7 +76,7 @@ impl Workbench {
                 workbench.show_editor_title_menu(bounds.get(), in_title_bar, window, cx);
             }))
             .child(canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
-            .child(self.hover_target("editor-title-more-hover", super::hover::HoverContent::Text("More Actions...".into()), super::hover::HoverOptions::mouse()))
+            .child(self.hover_target("editor-title-more-hover", super::hover::HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()), super::hover::HoverOptions::mouse()))
     }
 
     pub(super) fn show_editor_title_menu(&mut self, anchor: Bounds<Pixels>, in_title_bar: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -94,7 +94,7 @@ impl Workbench {
             if !actions.is_empty() {
                 actions.push(MenuAction::Separator);
             }
-            actions.push(MenuAction::Command { id: "workbench.action.customizeLayout".into(), title: "Customize Layout...".into(), enabled: true, checked: false, alt: None });
+            actions.push(MenuAction::Command { id: "workbench.action.customizeLayout".into(), title: crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#customizeLayout"), "Customize Layout...").into_owned(), enabled: true, checked: false, alt: None });
         }
         if in_title_bar {
             let global = self.title_bar_global_secondary_actions(&context);
@@ -125,7 +125,7 @@ impl Workbench {
                 actions.push(MenuAction::Separator);
             }
             let reopen_with = self.editor_type_actions(types);
-            actions.push(MenuAction::Submenu { title: "Reopen Editor With".into(), actions: reopen_with, checked: false });
+            actions.push(MenuAction::Submenu { title: crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorGroupView#reopenWith"), "Reopen Editor With").into_owned(), actions: reopen_with, checked: false });
         }
         actions
     }
@@ -268,14 +268,14 @@ impl Workbench {
         let slider = if settings.slider_always { "always" } else { "mouseover" };
         let side = if settings.layout.side == MinimapSide::Left { "left" } else { "right" };
         let mut actions = vec![
-            self.setting_action("Minimap", "editor.minimap.enabled", json!(!enabled), true, enabled),
+            self.setting_action(&crate::nls::localize_key(Some("vs/editor/contrib/contextmenu/browser/contextmenu#context.minimap.minimap"), "Minimap"), "editor.minimap.enabled", json!(!enabled), true, enabled),
             MenuAction::Separator,
-            self.setting_action("Render Characters", "editor.minimap.renderCharacters", json!(!render_characters), enabled, render_characters),
+            self.setting_action(&crate::nls::localize_key(Some("vs/editor/contrib/contextmenu/browser/contextmenu#context.minimap.renderCharacters"), "Render Characters"), "editor.minimap.renderCharacters", json!(!render_characters), enabled, render_characters),
         ];
         let choices: [(&str, &'static str, &str, &[(&str, &str)]); 3] = [
-            ("Vertical size", "editor.minimap.size", size, &[("Proportional", "proportional"), ("Fill", "fill"), ("Fit", "fit")]),
-            ("Slider", "editor.minimap.showSlider", slider, &[("Mouse Over", "mouseover"), ("Always", "always")]),
-            ("Side", "editor.minimap.side", side, &[("Right", "right"), ("Left", "left")]),
+            (&crate::nls::localize_key(Some("vs/editor/contrib/contextmenu/browser/contextmenu#context.minimap.size"), "Vertical size"), "editor.minimap.size", size, &[(&crate::nls::localize_key(Some("vs/editor/contrib/contextmenu/browser/contextmenu#context.minimap.size.proportional"), "Proportional"), "proportional"), (&crate::nls::localize_key(Some("vs/editor/contrib/contextmenu/browser/contextmenu#context.minimap.size.fill"), "Fill"), "fill"), (&crate::nls::localize_key(Some("vs/editor/contrib/contextmenu/browser/contextmenu#context.minimap.size.fit"), "Fit"), "fit")]),
+            (&crate::nls::localize_key(Some("vs/editor/contrib/contextmenu/browser/contextmenu#context.minimap.slider"), "Slider"), "editor.minimap.showSlider", slider, &[(&crate::nls::localize_key(Some("vs/editor/contrib/contextmenu/browser/contextmenu#context.minimap.slider.mouseover"), "Mouse Over"), "mouseover"), (&crate::nls::localize_key(Some("vs/editor/contrib/contextmenu/browser/contextmenu#context.minimap.slider.always"), "Always"), "always")]),
+            (&crate::nls::localize_key(Some("vs/editor/contrib/contextmenu/browser/contextmenu#context.minimap.side"), "Side"), "editor.minimap.side", side, &[(&crate::nls::localize_key(Some("vs/editor/contrib/contextmenu/browser/contextmenu#context.minimap.side.right"), "Right"), "right"), (&crate::nls::localize_key(Some("vs/editor/contrib/contextmenu/browser/contextmenu#context.minimap.side.left"), "Left"), "left")]),
         ];
         for (label, key, current, options) in choices {
             if !enabled {

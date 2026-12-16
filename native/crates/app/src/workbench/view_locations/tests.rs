@@ -55,6 +55,20 @@ fn view_customizations_reuse_the_parsed_maps_until_profile_storage_changes(cx: &
     assert_eq!(*customizations(cx), *initial);
 }
 
+/// `visibleViewDescriptors`: the Graph moved into another side bar container is not drawn while no repository has a history
+/// provider, as in the panel. Drawing it ran `movable_view_pane`'s "Graph shows with a history provider" and aborted.
+#[gpui::test]
+fn a_graph_moved_into_another_container_is_not_drawn_without_a_history_provider(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.move_view_to_container(SCM_HISTORY_VIEW, EXPLORER_CONTAINER, cx);
+        assert!(workbench.views_in(EXPLORER_CONTAINER).iter().any(|view| view.id == SCM_HISTORY_VIEW), "the Graph is in the Explorer");
+        assert!(workbench.active_scm_provider().is_none());
+        workbench.prepare_moved_view_panes(window, cx);
+        assert!(workbench.moved_view_panes.borrow().iter().all(|pane| pane.id != SCM_HISTORY_VIEW));
+    });
+}
+
 #[gpui::test]
 fn move_view_lists_only_the_visible_views(cx: &mut TestAppContext) {
     let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
@@ -168,9 +182,9 @@ fn a_view_alone_in_a_new_side_bar_entry_is_not_offered_another_one(cx: &mut Test
         let view = workbench.movable_view(TIMELINE_VIEW).unwrap();
         workbench.move_destinations(&view, container).into_iter().map(|(separator, label, _)| (separator, label)).collect::<Vec<_>>()
     });
-    assert_eq!(labels[..3], [(None, "New Panel Entry".to_string()), (None, "New Secondary Side Bar Entry".to_string()), (Some("Side Bar"), "Explorer".to_string())]);
+    assert_eq!(labels[..3], [(None, "New Panel Entry".to_string()), (None, "New Secondary Side Bar Entry".to_string()), (Some("Side Bar".to_string()), "Explorer".to_string())]);
     assert_eq!(labels[3..6], [(None, "Search".to_string()), (None, "Source Control".to_string()), (None, "Run and Debug".to_string())]);
-    assert!(labels.contains(&(Some("Panel"), "Problems".to_string())));
+    assert!(labels.contains(&(Some("Panel".to_string()), "Problems".to_string())));
     assert!(labels.iter().all(|(_, label)| label != "Testing"));
 }
 

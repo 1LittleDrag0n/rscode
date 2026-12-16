@@ -364,7 +364,7 @@ impl Workbench {
         };
         let size = (replay["cols"].as_u64().unwrap_or(80) as u16, replay["rows"].as_u64().unwrap_or(30) as u16);
         // `initialText` goes out with `writeln`.
-        let initial_text = format!("{}{}\r\n", replay["data"].as_str().unwrap_or_default(), format_loud_message_for_terminal("History restored"));
+        let initial_text = format!("{}{}\r\n", replay["data"].as_str().unwrap_or_default(), format_loud_message_for_terminal(&crate::nls::localize_key(Some("vs/platform/terminal/node/ptyService#terminal-history-restored"), "History restored")));
         Some(TerminalRevive { id: self.terminal_view.reserve_id(), launch, size, initial_text })
     }
 

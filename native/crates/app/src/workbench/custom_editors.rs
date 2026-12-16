@@ -276,8 +276,8 @@ impl Workbench {
         let editors = self.resource_editors(scheme, &path, false);
         let label = editors.iter().find(|(id, ..)| id == view_type).map(|(_, label, ..)| label.clone()).unwrap_or_default();
         let ids: Vec<String> = editors.into_iter().map(|(id, ..)| id).collect();
-        let keep = format!("Keep {label}");
-        let answer = self.prompt_notification(crate::notifications::Severity::Warning, "There are multiple default editors available for the resource.", &["Configure Default", &keep]);
+        let keep = crate::nls::localize_args("vs/workbench/services/editor/browser/editorResolverService#editorResolver.keepDefault", "Keep {0}", &[&label]);
+        let answer = self.prompt_notification(crate::notifications::Severity::Warning, crate::nls::localize_key(Some("vs/workbench/services/editor/browser/editorResolverService#editorResolver.conflictingDefaults"), "There are multiple default editors available for the resource."), &[&crate::nls::localize_key(Some("vs/workbench/services/editor/browser/editorResolverService#editorResolver.configureDefault"), "Configure Default"), &keep]);
         let (resource, current) = (resource.clone(), view_type.to_owned());
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(answer) = answer.await else { return };
@@ -316,7 +316,7 @@ impl Workbench {
         for extension in &self.extensions {
             let is_builtin = extension.description["isBuiltin"] == true;
             let provider = match is_builtin {
-                true => "Built-in".to_owned(),
+                true => crate::nls::localize_key(Some("vs/workbench/contrib/customEditor/common/contributedCustomEditors#builtinProviderDisplayName"), "Built-in").into_owned(),
                 false => extension.description["displayName"].as_str().map_or(extension.id.clone(), str::to_owned),
             };
             for contribution in extension.description["contributes"]["customEditors"].as_array().into_iter().flatten() {
@@ -438,7 +438,7 @@ impl Workbench {
             return false;
         }
         let size = super::media_preview::format_size(max_file_size);
-        let message = format!("Opened this file in the Text Editor because it is larger than {size}, the limit for the {label}. Use Reopen Editor With to open it in the {label} anyway.");
+        let message = crate::nls::localize_args("vs/workbench/services/editor/browser/editorResolverService#editorResolver.largeFileFallback", "Opened this file in the Text Editor because it is larger than {0}, the limit for the {1}. Use Reopen Editor With to open it in the {1} anyway.", &[&size, &label]);
         let mut notification = crate::notifications::Notification::new(crate::notifications::Severity::Info, message);
         notification.priority = crate::notifications::Priority::Silent;
         self.notify(notification);
@@ -607,7 +607,7 @@ impl Workbench {
     /// (`isUnconfiguredUniversalOptionalEditorMatch`).
     pub(super) fn resource_editors(&self, scheme: &str, path: &Path, diff: bool) -> Vec<(String, String, String, u8, bool)> {
         let path = &self.pattern_resource(scheme, path);
-        let mut editors = vec![(RANK_BUILTIN, 1, (TEXT_EDITOR_ID.to_owned(), "Text Editor".to_owned(), "Built-in".to_owned(), RANK_BUILTIN, false))];
+        let mut editors = vec![(RANK_BUILTIN, 1, (TEXT_EDITOR_ID.to_owned(), crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editor.contribution#textEditor"), "Text Editor").into_owned(), crate::nls::localize_key(Some("vs/workbench/contrib/customEditor/common/contributedCustomEditors#builtinProviderDisplayName"), "Built-in").into_owned(), RANK_BUILTIN, false))];
         if let Some(matches) = resource_matcher(scheme, path) {
             let associated: Vec<String> = self.matching_associations(&matches, diff).into_iter().map(|(_, view_type)| view_type).collect();
             for contribution in self.editor_contributions() {
@@ -722,9 +722,9 @@ impl Workbench {
         editors.sort_by_key(|(id, ..)| id != TEXT_EDITOR_ID);
         for (id, label, detail, _, _) in editors {
             let description = match (id == current, id == default_id) {
-                (true, true) => Some("Active and Default".to_owned()),
-                (true, false) => Some("Active".to_owned()),
-                (false, true) => Some("Default".to_owned()),
+                (true, true) => Some(crate::nls::localize_key(Some("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.currentDefaultAndActive"), "Active and Default").into_owned()),
+                (true, false) => Some(crate::nls::localize_key(Some("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.currentlyActive"), "Active").into_owned()),
+                (false, true) => Some(crate::nls::localize_key(Some("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.currentDefault"), "Default").into_owned()),
                 (false, false) => None,
             };
             entries.push(Entry::Item(Item { handle: ids.len() as i64, label, description, detail: Some(detail), ..Item::default() }));
@@ -732,15 +732,15 @@ impl Workbench {
         }
         if !configure_default && path.extension().is_some() {
             entries.push(Entry::Separator(None));
-            let label = format!("Configure default editor for '{pattern}'...");
+            let label = crate::nls::localize_args("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.configureDefault", "Configure default editor for '{0}'...", &[&pattern]);
             entries.push(Entry::Item(Item { handle: ids.len() as i64, label, ..Item::default() }));
             ids.push(CONFIGURE_DEFAULT_ID.to_owned());
         }
         let basename = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(match configure_default {
-            true => format!("Select new default editor for '{pattern}'"),
-            false => format!("Select editor for '{basename}'"),
+            true => crate::nls::localize_args("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.updateDefaultPlaceHolder", "Select new default editor for '{0}'", &[&pattern]),
+            false => crate::nls::localize_args("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.placeHolder", "Select editor for '{0}'", &[&basename]),
         });
         input.can_accept_in_background = true;
         input.set_items(entries);
@@ -1284,16 +1284,6 @@ impl Workbench {
         Some(self.host.call("ExtHostCustomEditors", "$revealCustomTextEditorRange", vec![json!(handle), range, json!(selection), json!(preserve_focus)]))
     }
 
-    /// mainThreadWebviews.ts `getWebviewResolvedFailedContent`.
-    fn show_resolve_failure(&mut self, handle: &str, view_type: &str) {
-        let Some(panel) = self.webview_panel_mut(handle) else { return };
-        let escaped = view_type.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;");
-        panel.html = format!(
-            "<!DOCTYPE html>\n\t\t<html>\n\t\t\t<head>\n\t\t\t\t<meta http-equiv=\"Content-type\" content=\"text/html;charset=UTF-8\">\n\t\t\t\t<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';\">\n\t\t\t</head>\n\t\t\t<body>An error occurred while loading view: {escaped}</body>\n\t\t</html>"
-        );
-        panel.update_content();
-    }
-
     /// Custom text editors whose resource `move_models` moved: with `moveCustomTextEditor` the provider follows it
     /// (`$onMoveCustomEditor`), else the editor reopens at the target (`CustomEditorInput.rename`) in a new webview,
     /// which `resolve_custom_editors` resolves once the host has the moved document.
@@ -1434,7 +1424,7 @@ fn custom_editor_contributions(extensions: &[exthost::scan::ScannedExtension]) -
     for extension in extensions {
         let is_builtin = extension.description["isBuiltin"] == true;
         let provider = match is_builtin {
-            true => "Built-in".to_owned(),
+            true => crate::nls::localize_key(Some("vs/workbench/contrib/customEditor/common/contributedCustomEditors#builtinProviderDisplayName"), "Built-in").into_owned(),
             false => extension.description["displayName"].as_str().map_or(extension.id.clone(), str::to_owned),
         };
         for contribution in extension.description["contributes"]["customEditors"].as_array().into_iter().flatten() {
@@ -1469,7 +1459,7 @@ fn notebook_contributions(extensions: &[exthost::scan::ScannedExtension]) -> Vec
     let mut contributions = Vec::new();
     for extension in extensions {
         let provider = match extension.description["isBuiltin"] == true {
-            true => "Built-in".to_owned(),
+            true => crate::nls::localize_key(Some("vs/workbench/contrib/customEditor/common/contributedCustomEditors#builtinProviderDisplayName"), "Built-in").into_owned(),
             false => extension.description["displayName"].as_str().map_or(extension.id.clone(), str::to_owned),
         };
         for contribution in extension.description["contributes"]["notebooks"].as_array().into_iter().flatten() {
@@ -1499,6 +1489,29 @@ fn notebook_contribution(view_type: Option<&str>, entry: &Value, selectors: &Val
 mod tests {
     use super::*;
     use exthost::scan::ScannedExtension;
+
+    #[gpui::test]
+    fn webview_content_and_title_stay_verbatim_and_the_error_escapes_the_view_type(cx: &mut gpui::TestAppContext) {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/api/browser/mainThreadWebviews": { "errorMessage": "Nie udało się wczytać {0}." },
+            "vs/workbench/services/editor/browser/openWithEditorPicker": { "promptOpenWith.currentlyActive": "Aktywny" }
+        }));
+        let root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let view = "Active<&{0}";
+            workbench.webview_panels.panels.push(WebviewPanel::new("h".into(), "file".into(), "a.md".into(), view, "Active".into(), &json!({}), json!({}), false, None));
+            let html = "<h1>Active</h1>";
+            drop(workbench.handle_webview_request("$setHtml", &[json!("h"), json!(html)], window, cx));
+            assert_eq!(workbench.webview_panels.panels[0].html, html);
+            workbench.show_resolve_failure("h", view);
+            let panel = &workbench.webview_panels.panels[0];
+            assert_eq!(panel.title, "Active");
+            assert!(panel.html.contains("<body>Nie udało się wczytać Active&lt;&amp;{0}.</body>"));
+        });
+    }
 
     fn extension(builtin: bool, custom_editors: Value) -> ScannedExtension {
         let description = json!({ "isBuiltin": builtin, "displayName": "Hex", "contributes": { "customEditors": custom_editors } });

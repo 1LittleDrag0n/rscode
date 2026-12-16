@@ -112,7 +112,7 @@ impl Workbench {
             }
             let uri = crate::editor::uri_value(LAYOUT_SETTINGS_SCHEME, &path);
             if let Err(error) = workbench.try_show_text_document(&uri, &json!({ "pinned": true }), window, cx) {
-                return Outcome::error(error["message"].as_str().unwrap_or("The layout does not exist."));
+                return Outcome::error(error["message"].as_str().map(str::to_owned).unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/layoutSettingsFileSystemProvider#layoutSettingsNotFound"), "The layout does not exist.").into_owned()));
             }
             if let Some((key, edit)) = options.reveal_setting {
                 workbench.reveal_setting(&key, edit, cx);
@@ -126,7 +126,7 @@ impl Workbench {
         });
         self.commands.register("workbench.action.openWorkspaceSettingsFile", |workbench, args, window, cx| {
             if workbench.settings.lock().unwrap().workspace.is_none() {
-                workbench.notify(Notification::new(Severity::Info, "Open a folder or workspace first to create workspace or folder settings."));
+                workbench.notify(Notification::new(Severity::Info, crate::nls::localize_key(Some("vs/workbench/services/preferences/browser/preferencesService#openFolderFirst"), "Open a folder or workspace first to create workspace or folder settings.").into_owned()));
                 return Outcome::done();
             }
             workbench.open_settings_json(Target::Workspace, None, OpenSettingsOptions::sanitize(&args), window, cx)
@@ -400,7 +400,7 @@ impl Workbench {
             })
             .collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some(options["placeHolder"].as_str().unwrap_or("Select workspace folder").to_string());
+        input.placeholder = Some(options["placeHolder"].as_str().map(str::to_owned).unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/browser/actions/workspaceCommands#workspaceFolderPickerPlaceholder"), "Select workspace folder").into_owned()));
         input.match_on_description = options["matchOnDescription"].as_bool().unwrap_or(true);
         input.match_on_detail = options["matchOnDetail"].as_bool().unwrap_or(false);
         input.ignore_focus_out = options["ignoreFocusOut"].as_bool().unwrap_or(false);
@@ -411,7 +411,7 @@ impl Workbench {
 
 /// The label `openDefaultKeybindingsFile` opens its resource with.
 pub(super) fn editor_label(document: &TextDocument) -> Option<String> {
-    document.is("vscode", Path::new(DEFAULT_KEYBINDINGS)).then(|| "Default Keybindings".to_string())
+    document.is("vscode", Path::new(DEFAULT_KEYBINDINGS)).then(|| crate::nls::localize_key(Some("vs/workbench/services/preferences/browser/preferencesService#defaultKeybindings"), "Default Keybindings").into_owned())
 }
 
 /// `KeybindingIO.writeKeybindingItem` of a default keybinding; an item without a keybinding writes nothing.

@@ -81,8 +81,6 @@ impl Row<'_> {
     }
 }
 
-const NO_EDITOR_MESSAGE: &str = "The active editor cannot provide outline information.";
-
 impl Workbench {
     /// outlinePane.ts listens to `IOutlineService.onDidChange`: a provider registered after the editor opened
     /// builds the outline again.
@@ -163,13 +161,14 @@ impl Workbench {
     /// outlinePane.ts `_showMessage`: the text shown in place of the tree, which it hides.
     pub(super) fn outline_message(&self) -> Option<String> {
         // `EditorResourceAccessor.getOriginalUri` has no uri for a diff input; the breadcrumbs still use the outline.
+        let no_editor = || crate::nls::localize_key(Some("vs/workbench/contrib/outline/browser/outlinePane#no-editor"), "The active editor cannot provide outline information.").into_owned();
         if self.editors.active_diff().is_some() {
-            return Some(NO_EDITOR_MESSAGE.into());
+            return Some(no_editor());
         }
         match &self.outline_pane.status {
-            Status::NoProvider => Some(NO_EDITOR_MESSAGE.into()),
-            Status::Loading(name) => Some(format!("Loading document symbols for '{name}'...")),
-            Status::Ready { name, outline, .. } if outline.groups.is_empty() => Some(format!("No symbols found in document '{name}'")),
+            Status::NoProvider => Some(no_editor()),
+            Status::Loading(name) => Some(crate::nls::localize_args("vs/workbench/contrib/outline/browser/outlinePane#loading", "Loading document symbols for '{0}'...", &[name])),
+            Status::Ready { name, outline, .. } if outline.groups.is_empty() => Some(crate::nls::localize_args("vs/workbench/contrib/outline/browser/outlinePane#no-symbols", "No symbols found in document '{0}'", &[name])),
             Status::Ready { .. } => None,
         }
     }
@@ -691,7 +690,8 @@ impl Workbench {
 
 /// documentSymbolsTree.ts `title.template`: "{name} ({kind})", `undefined` for a kind without a name.
 fn outline_element_title(element: &OutlineElement) -> String {
-    format!("{} ({})", element.symbol.name, crate::symbol_icons::kind_name(element.symbol.kind).unwrap_or("undefined"))
+    let kind = crate::symbol_icons::kind_name(element.symbol.kind);
+    crate::nls::localize_args("vs/workbench/contrib/codeEditor/browser/outline/documentSymbolsTree#title.template", "{0} ({1})", &[&element.symbol.name, kind.as_deref().unwrap_or("undefined")])
 }
 
 pub(super) fn push_elements<'a>(rows: &mut Vec<Row<'a>>, elements: &'a [OutlineElement], depth: usize, sort_by: SortOrder, expanded: &impl Fn(&str) -> bool, shown: &impl Fn(&OutlineElement) -> bool) {

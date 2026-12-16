@@ -24,7 +24,10 @@ files = { path = "../files" }
 futures = "0.3"
 getrandom = "0.4"
 icu_collator = "2"
+icu_datetime = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_locale_core = "2"
+# Share the Local History formatter across threads.
+icu_provider = { version = "2.4", default-features = false, features = ["sync"] }
 icu_segmenter = "2"
 ttf-parser = "0.25"
 wuff = "0.2"

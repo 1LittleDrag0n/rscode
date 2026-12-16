@@ -448,3 +448,18 @@ fn a_row_hover_draws_the_quick_input_without_notifying_the_workbench(cx: &mut Te
     assert_eq!(notified.get(), 0, "the hover notifies the Workbench's root alone");
     assert_eq!(cx.update(|window, cx| window.retained_frame_difference(cx)), None, "the hovered row equals a full redraw");
 }
+
+#[test]
+fn quick_pick_accessible_name_preserves_translated_and_user_supplied_text() {
+    use crate::quick_input::{Entry, Item, Kind, QuickInput};
+    let mut input = QuickInput::new(0, Kind::QuickPick);
+    input.set_items(vec![Entry::Item(Item {
+        label: "$(file) Otwórz".into(),
+        description: Some("Copy Path".into()),
+        detail: Some("folder/{0}.txt".into()),
+        ..Item::default()
+    })]);
+    input.show();
+    let row = input.rows.first().expect("the visible picker has a row");
+    assert_eq!(super::quick_pick_aria_label(row), "file  Otwórz, Copy Path, folder/{0}.txt");
+}

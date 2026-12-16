@@ -318,7 +318,7 @@ impl Workbench {
             .relative()
             .cursor_pointer()
             .child(gpui::canvas(move |bounds, _, _| tracked.set(bounds), |_, _, _, _| {}).absolute().size_full())
-            .child(self.hover_target("debug-toolbar-stop-dropdown-hover", HoverContent::Text("More...".into()), HoverOptions::mouse()))
+            .child(self.hover_target("debug-toolbar-stop-dropdown-hover", HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugToolBar#notebook.moreRunActionsLabel"), "More...").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 let context = workbench.key_context(window);
@@ -376,9 +376,9 @@ impl Workbench {
             entry_id: DEBUG_STATUS_ID.into(),
             extension_id: None,
             id: DEBUG_STATUS_ID.into(),
-            name: "Debug".into(),
+            name: crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugStatus#status.debug"), "Debug").into_owned(),
             text: format!("$(debug-alt-small) {text}"),
-            tooltip: Some("Select and Start Debug Configuration".into()),
+            tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugStatus#selectAndStartDebug"), "Select and Start Debug Configuration").into_owned()),
             command: Some(serde_json::json!("workbench.action.debug.selectandstart")),
             color: None,
             background_color: None,

@@ -42,7 +42,7 @@ jobs:
       - id: paths
         run: |
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
-            git diff --name-only HEAD^1 HEAD | port/tools/ci-changes
+            port/tools/ci-changes HEAD^1 HEAD
           else
             printf 'rust=true\ndeps=true\nmacos=true\n'
           fi | tee -a "$GITHUB_OUTPUT"

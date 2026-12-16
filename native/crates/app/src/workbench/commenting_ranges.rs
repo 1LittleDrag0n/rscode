@@ -218,7 +218,7 @@ impl Workbench {
             }
         }
         let Some((start, end)) = lines else {
-            return self.notify_error("File comments are not allowed on this file.");
+            return self.notify_error(crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsController#comments.addFileCommentCommand.error"), "File comments are not allowed on this file."));
         };
         let matched: Vec<(u64, (usize, usize))> = self
             .commenting_ranges_of(editor)
@@ -226,7 +226,7 @@ impl Workbench {
             .filter(|(_, (range_start, range_end))| *range_start <= end && start <= *range_end)
             .collect();
         if matched.is_empty() {
-            return self.notify_error("The cursor must be within a commenting range to add a comment.");
+            return self.notify_error(crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsController#comments.addCommand.error"), "The cursor must be within a commenting range to add a comment."));
         }
         let document = editor.document();
         // `clipUserRangeToCommentRange`, then a one-line range at column 1 or the dragged lines in full.

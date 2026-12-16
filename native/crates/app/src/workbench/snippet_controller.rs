@@ -84,7 +84,7 @@ impl Workbench {
         if insert.undo_stop_after {
             editor.push_undo_stop();
         }
-        self.model_content_changed(change, Cursor { moved: true, source: "snippet", reveal: Reveal::All }, cx);
+        self.editor_content_changed(change, Cursor { moved: true, source: "snippet", reveal: Reveal::All }, cx);
     }
 
     fn move_snippet(&mut self, forward: bool, cx: &mut Context<Self>) {

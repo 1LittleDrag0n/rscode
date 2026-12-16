@@ -444,7 +444,10 @@ impl Workbench {
         let input_border = if search_focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_default() };
         // A bare `.monaco-inputbox`: 4px padding around a 15px normal line and its 1px border, with 4px corners.
         let search = div()
+            .id("icon-select-search")
+            .role(gpui::Role::SearchInput)
             .debug_selector(|| "icon-select-search".into())
+            .aria_label(crate::nls::localize_key(Some("vs/base/browser/ui/icons/iconSelectBox#iconSelect.search"), "Search icons").into_owned())
             .h(px(25.))
             .rounded(px(4.))
             .flex()
@@ -453,7 +456,7 @@ impl Workbench {
             .border_1()
             .border_color(input_border)
             .bg(self.color("input.background"))
-            .child(self.input_text(InputId::IconSelectSearch, InputLook { password: false, placeholder: Some("Search icons".into()), focused: search_focused }, cx));
+            .child(self.input_text(InputId::IconSelectSearch, InputLook { password: false, placeholder: Some(crate::nls::localize_key(Some("vs/base/browser/ui/icons/iconSelectBox#iconSelect.placeholder"), "Search icons").into_owned()), focused: search_focused }, cx));
         div().pb(px(10.)).child(search)
     }
 
@@ -512,10 +515,10 @@ impl Workbench {
             .cursor_pointer()
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .child(super::output_view::bounds_tracker(bounds))
-            .child(self.hover_target("profile-icon-hover", super::hover::HoverContent::Text("Click to change icon".into()), HoverOptions::element()))
+            .child(self.hover_target("profile-icon-hover", super::hover::HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#changeIcon"), "Click to change icon").into_owned()), HoverOptions::element()))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |workbench, _, window, cx| workbench.show_icon_select_box(target.clone(), window, cx)));
-        div().flex().items_center().line_height(px(22.)).child(button).child(div().mt(px(-1.)).opacity(0.9).child("Profile icon to be shown in the activity bar"))
+        div().flex().items_center().line_height(px(22.)).child(button).child(div().mt(px(-1.)).opacity(0.9).child(crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#icon-description"), "Profile icon to be shown in the activity bar").into_owned()))
     }
 }
 

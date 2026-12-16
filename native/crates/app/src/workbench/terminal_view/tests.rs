@@ -462,3 +462,22 @@ fn a_key_without_a_key_code_types_its_character(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(typed(cx), "aacute reached the terminal");
 }
+
+#[gpui::test]
+fn localized_terminal_actions_keep_the_terminal_title(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let _pack = crate::nls::test_pack::set(serde_json::json!({
+            "vs/workbench/contrib/terminal/browser/terminalActions": {
+                "workbench.action.terminal.rename.prompt": "Podaj nazwę terminala"
+            }
+        }));
+        let terminal = workbench.terminal_view.active_instance_id().unwrap();
+        let title = workbench.terminal_view.instance(terminal).unwrap().title();
+        workbench.execute_command("workbench.action.terminal.rename", Vec::new(), window, cx);
+        let id = workbench.quick_inputs.find_id(|owner| matches!(owner, super::Owner::Terminal(super::TerminalInput::Rename(_)))).unwrap();
+        let input = workbench.quick_inputs.get(id).unwrap();
+        assert_eq!(input.prompt.as_deref(), Some("Podaj nazwę terminala"));
+        assert_eq!(input.input_box.value, title);
+    });
+}

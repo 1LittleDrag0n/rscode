@@ -27,6 +27,8 @@ pub enum MenuId {
     MenubarSelectionMenu,
     MenubarViewMenu,
     MenubarGoMenu,
+    MenubarDebugMenu,
+    MenubarNewBreakpointMenu,
     /// `MenuId.MenubarTerminalMenu`: the Terminal menu, terminalMenus.ts and task.contribution.ts.
     MenubarTerminalMenu,
     MenubarLayoutMenu,
@@ -284,9 +286,32 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarSelectionMenu), "", "&&Selection", "", 3., None, None),
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarViewMenu), "", "&&View", "", 4., None, None),
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarGoMenu), "", "&&Go", "", 5., None, None),
+    (MenuId::MenubarMainMenu, Some(MenuId::MenubarDebugMenu), "", "&&Run", "", 6., Some("!isSessionsWindow"), None),
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarTerminalMenu), "", "&&Terminal", "", 7., None, None),
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarHelpMenu), "", "&&Help", "", 8., None, None),
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarPreferencesMenu), "", "&&Preferences", "", 9., Some("isMacNative"), None),
+    // debug.contribution.ts, debugViewlet.ts, debugEditorActions.ts and breakpointsView.ts: supported Run commands.
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.start", "&&Start Debugging", "1_debug", 1., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.run", "Run &&Without Debugging", "1_debug", 2., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.stop", "&&Stop Debugging", "1_debug", 3., Some("debuggersAvailable"), Some("inDebugMode")),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.restart", "&&Restart Debugging", "1_debug", 4., Some("debuggersAvailable"), Some("inDebugMode")),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.configure", "Open &&Configurations", "2_configuration", 1., Some("debuggersAvailable"), Some("debugUx != 'simple'")),
+    (MenuId::MenubarDebugMenu, None, "debug.addConfiguration", "A&&dd Configuration...", "2_configuration", 2., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.stepOver", "Step &&Over", "3_step", 1., Some("debuggersAvailable"), Some("debugState == 'stopped'")),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.stepInto", "Step &&Into", "3_step", 2., Some("debuggersAvailable"), Some("debugState == 'stopped'")),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.stepOut", "Step O&&ut", "3_step", 3., Some("debuggersAvailable"), Some("debugState == 'stopped' && threadHasMultipleStackFrames")),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.continue", "&&Continue", "3_step", 4., Some("debuggersAvailable"), Some("debugState == 'stopped'")),
+    (MenuId::MenubarDebugMenu, None, "editor.debug.action.toggleBreakpoint", "Toggle &&Breakpoint", "4_new_breakpoint", 1., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, Some(MenuId::MenubarNewBreakpointMenu), "", "&&New Breakpoint", "4_new_breakpoint", 2., Some("debuggersAvailable"), None),
+    (MenuId::MenubarNewBreakpointMenu, None, "editor.debug.action.conditionalBreakpoint", "&&Conditional Breakpoint...", "1_breakpoints", 1., Some("debuggersAvailable"), None),
+    (MenuId::MenubarNewBreakpointMenu, None, "editor.debug.action.editBreakpoint", "&&Edit Breakpoint", "1_breakpoints", 1., Some("debuggersAvailable"), None),
+    (MenuId::MenubarNewBreakpointMenu, None, "editor.debug.action.toggleInlineBreakpoint", "Inline Breakp&&oint", "1_breakpoints", 2., Some("debuggersAvailable"), None),
+    (MenuId::MenubarNewBreakpointMenu, None, "workbench.debug.viewlet.action.addFunctionBreakpointAction", "&&Function Breakpoint...", "1_breakpoints", 3., Some("debuggersAvailable"), None),
+    (MenuId::MenubarNewBreakpointMenu, None, "editor.debug.action.addLogPoint", "&&Logpoint...", "1_breakpoints", 4., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "workbench.debug.viewlet.action.enableAllBreakpoints", "&&Enable All Breakpoints", "5_breakpoints", 1., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "workbench.debug.viewlet.action.disableAllBreakpoints", "Disable A&&ll Breakpoints", "5_breakpoints", 2., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "workbench.debug.viewlet.action.removeAllBreakpoints", "Remove &&All Breakpoints", "5_breakpoints", 3., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "debug.installAdditionalDebuggers", "&&Install Additional Debuggers...", "z_install", 1., None, None),
     (MenuId::MenubarTerminalMenu, None, "workbench.action.terminal.new", "&&New Terminal", "1_create", 1., None, None),
     (MenuId::MenubarTerminalMenu, None, "workbench.action.terminal.split", "&&Split Terminal", "1_create", 2., Some("terminalProcessSupported"), Some("terminalIsOpen")),
     (MenuId::MenubarTerminalMenu, None, "workbench.action.terminal.newInNewWindow", "New Terminal &&Window", "1_create", 2., Some("terminalProcessSupported"), Some("terminalIsOpen")),
@@ -954,6 +979,10 @@ pub const TITLE_BAR_TOGGLES: [(&str, &str, f64, &str); 3] = [
 
 /// `MenuRegistry` with the workbench's items.
 pub fn workbench_menus() -> Vec<MenuItem> {
+    // A test pack belongs to its thread. Production selects the pack once, before the first window.
+    if cfg!(test) {
+        return build_workbench_menus(crate::product::is_stable());
+    }
     static OSS: std::sync::LazyLock<Vec<MenuItem>> = std::sync::LazyLock::new(|| build_workbench_menus(false));
     static STABLE: std::sync::LazyLock<Vec<MenuItem>> = std::sync::LazyLock::new(|| build_workbench_menus(true));
     if crate::product::is_stable() { STABLE.clone() } else { OSS.clone() }
@@ -1167,6 +1196,55 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
         items.push(MenuItem { menu, entry, title: "Editor Actions".into(), group: "2_config".into(), order: 3., when });
     }
     items.extend(crate::workbench::scm_actions::menu_items());
+    // actions.ts MenuItemAction reads the localized title, including the toggled and alternate titles.
+    // Resolve only the built-in registry, before sorting or adding already-localized extension contributions.
+    // The main menu's English titles identify native menus in electron-main/menubar.ts.
+    for item in &mut items {
+        if item.menu == MenuId::MenubarMainMenu {
+            continue;
+        }
+        let scope = format!("{:?}", item.menu);
+        let translate = |title: &mut String| {
+            // Short titles and stable-only entries absent from the OSS reference's menu dump, and the menus it has
+            // no scope for (NamedLayoutsMenu, CommentGlyphContext).
+            let value = match (item.menu, title.as_str()) {
+                (MenuId::MenubarAppearanceMenu, "&&Primary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#primary sidebar mnemonic"), title),
+                (MenuId::MenubarAppearanceMenu, "&&Secondary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions#miCloseSecondarySideBar"), title),
+                (MenuId::MenubarAppearanceMenu, "&&Panel") => crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelActions#miTogglePanelMnemonic"), title),
+                (MenuId::MenubarAppearanceMenu, "&&Breadcrumbs") => crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/breadcrumbsControl#miBreadcrumbs2"), title),
+                (MenuId::MenubarAppearanceMenu, "&&Sticky Scroll") => crate::nls::localize_key(Some("vs/editor/contrib/stickyScroll/browser/stickyScrollActions#miStickyScroll"), title),
+                (MenuId::GlobalActivity, "Keyboard Shortcuts") => crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferences.contribution#keyboardShortcuts"), title),
+                (MenuId::GlobalActivity, "Snippets") => crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/commands/configureSnippets#userSnippets"), title),
+                (MenuId::GlobalActivity, "Show Update Release Notes") => crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update#showUpdateReleaseNotes"), title),
+                (MenuId::MenubarHelpMenu, "Show &&Release Notes") => crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update.contribution#mshowReleaseNotes"), title),
+                (MenuId::ExtensionContext, "Auto Update (Publisher)") => crate::nls::localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#toggleAutoUpdatesForPublisherLabel"), title),
+                (MenuId::NamedLayoutsMenu, "Primary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#primary sidebar"), title),
+                (MenuId::NamedLayoutsMenu, "Secondary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#secondarySideBar"), title),
+                (MenuId::NamedLayoutsMenu, "Panel") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#panel"), title),
+                (MenuId::NamedLayoutsMenu, "Layout Density") => crate::nls::localize_key(Some("vs/workbench/contrib/modernUI/browser/modernUI.contribution#layoutDensity"), title),
+                (MenuId::NamedLayoutsMenu, "New Layout...") => crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#newLayout"), title),
+                (MenuId::NamedLayoutsMenu, "Rename Layout...") => crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#renameLayout"), title),
+                (MenuId::NamedLayoutsMenu, "Customize Layout...") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#customizeLayout"), title),
+                (MenuId::NamedLayoutsMenu, "Delete Layout...") => crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#deleteLayout"), title),
+                (MenuId::CommentGlyphContext, "Collapse All Comments") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.collapseAll"), title),
+                (MenuId::CommentGlyphContext, "Expand All Comments") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.expandAll"), title),
+                (MenuId::CommentGlyphContext, "Toggle Editor Commenting") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.toggleCommenting"), title),
+                _ => crate::nls::localize_in(&scope, title),
+            };
+            if value != title.as_str() {
+                *title = value.into_owned();
+            }
+        };
+        translate(&mut item.title);
+        if let Entry::Command { toggled, alt, .. } = &mut item.entry {
+            if let Some(title) = toggled.as_mut().and_then(|toggle| toggle.title.as_mut()) {
+                translate(title);
+            }
+            if let Some(alt) = alt {
+                translate(&mut alt.title);
+            }
+        }
+    }
     items
 }
 
@@ -1337,7 +1415,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         let message = |severity, text: String| crate::perf::extension_point_message(&extension.id, severity, text);
         for (key, entries) in menus {
             let Some(entries) = entries.as_array() else {
-                message(Severity::Error, "submenu items must be an array".into());
+                message(Severity::Error, crate::nls::localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#requirearray"), "submenu items must be an array").into_owned());
                 continue;
             };
             if let Some(reject) = entries.iter().find_map(menu_item_reject) {
@@ -1363,7 +1441,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 _ => None,
             };
             if let Some(proposal) = proposal.filter(|proposal| !extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|enabled| enabled == proposal))) {
-                message(Severity::Error, format!("{key} is a proposed menu identifier. It requires 'package.json#enabledApiProposals: [\"{proposal}\"]' and is only available when running out of dev or with the following command line switch: --enable-proposed-api {}", extension.id));
+                message(Severity::Error, crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#proposedAPI.invalid", "{0} is a proposed menu identifier. It requires 'package.json#enabledApiProposals: [\"{1}\"]' and is only available when running out of dev or with the following command line switch: --enable-proposed-api {2}", &[key, proposal, &extension.id]));
                 continue;
             }
             let Some(menu) = api_menu.or_else(|| submenus.iter().find(|(id, ..)| id == key).map(|(_, menu, ..)| *menu)) else { continue };
@@ -1373,22 +1451,22 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                         let Some(command) = find_command(id) else { continue };
                         let alt = entry["alt"].as_str().and_then(find_command).map(|alt| Alt { id: alt.id.clone(), title: alt.title.clone(), precondition: alt.precondition.clone() });
                         if entry["alt"] == id {
-                            message(Severity::Info, "Menu item references the same command as default and alt-command".into());
+                            message(Severity::Info, crate::nls::localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#dupe.command"), "Menu item references the same command as default and alt-command").into_owned());
                         }
                         (Entry::Command { id: command.id.clone(), precondition: command.precondition.clone(), toggled: None, alt }, command.title.clone())
                     }
                     None => {
                         if ["file/newFile", "comments/commentThread/context", "comments/comment/context"].contains(&key.as_str()) {
-                            message(Severity::Error, "Menu item references a submenu for a menu which doesn't have submenu support.".into());
+                            message(Severity::Error, crate::nls::localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#unsupported.submenureference"), "Menu item references a submenu for a menu which doesn't have submenu support.").into_owned());
                             continue;
                         }
                         let submenu_id = entry["submenu"].as_str().expect("checked by menu_item_reject");
                         let Some((_, submenu, label, _)) = submenus.iter().find(|(id, ..)| id == submenu_id) else {
-                            message(Severity::Error, format!("Menu item references a submenu `{submenu_id}` which is not defined in the 'submenus' section."));
+                            message(Severity::Error, crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#missing.submenu", "Menu item references a submenu `{0}` which is not defined in the 'submenus' section.", &[submenu_id]));
                             continue;
                         };
                         if submenu_items.contains(&(menu, *submenu)) {
-                            message(Severity::Warning, format!("The `{submenu_id}` submenu was already contributed to the `{key}` menu."));
+                            message(Severity::Warning, crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#submenuItem.duplicate", "The `{0}` submenu was already contributed to the `{1}` menu.", &[submenu_id, key]));
                             continue;
                         }
                         submenu_items.push((menu, *submenu));
@@ -1397,7 +1475,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 };
                 let (group, order) = group_and_order(entry["group"].as_str().unwrap_or_default());
                 if menu == MenuId::ViewContainerTitle && !entry["when"].as_str().is_some_and(|when| when.contains("viewContainer == workbench.view.debug")) {
-                    message(Severity::Error, "The `viewContainer/title` menu contribution must check `viewContainer == workbench.view.debug` in its \"when\" clause.".into());
+                    message(Severity::Error, crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#viewContainerTitle.when", "The {0} menu contribution must check {1} in its {2} clause.", &["`viewContainer/title`", "`viewContainer == workbench.view.debug`", "\"when\""]));
                     continue;
                 }
                 let when = entry["when"].as_str().and_then(Expr::deserialize);
@@ -1415,27 +1493,27 @@ fn contributed_submenus(extensions: &[ScannedExtension]) -> Vec<(String, MenuId,
         let message = |severity, text: String| crate::perf::extension_point_message(&extension.id, severity, text);
         for submenu in extension.description["contributes"]["submenus"].as_array().into_iter().flatten() {
             if matches!(submenu, Value::Bool(_) | Value::Number(_) | Value::String(_)) {
-                message(Severity::Error, "submenu items must be an object".into());
+                message(Severity::Error, crate::nls::localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#require"), "submenu items must be an object").into_owned());
                 continue;
             }
             let Some(id) = submenu["id"].as_str() else {
-                message(Severity::Error, "property `id` is mandatory and must be of type `string`".into());
+                message(Severity::Error, crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#requirestring", "property `{0}` is mandatory and must be of type `string`", &["id"]));
                 continue;
             };
             let Some(label) = submenu["label"].as_str() else {
-                message(Severity::Error, "property `label` is mandatory and must be of type `string`".into());
+                message(Severity::Error, crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#requirestring", "property `{0}` is mandatory and must be of type `string`", &["label"]));
                 continue;
             };
             if id.is_empty() {
-                message(Severity::Warning, "`` is not a valid submenu identifier".into());
+                message(Severity::Warning, crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#submenuId.invalid.id", "`{0}` is not a valid submenu identifier", &[id]));
                 continue;
             }
             if submenus.iter().any(|(known, ..)| known == id) {
-                message(Severity::Info, format!("The `{id}` submenu was already previously registered."));
+                message(Severity::Info, crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#submenuId.duplicate.id", "The `{0}` submenu was already previously registered.", &[id]));
                 continue;
             }
             if label.is_empty() {
-                message(Severity::Warning, "`` is not a valid submenu label".into());
+                message(Severity::Warning, crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#submenuId.invalid.label", "`{0}` is not a valid submenu label", &[label]));
                 continue;
             }
             submenus.push((id.to_string(), MenuId::Api(submenus.len()), label.to_string(), contributed_icon(extension, &submenu["icon"])));
@@ -1452,10 +1530,10 @@ fn menu_item_reject(item: &Value) -> Option<String> {
         false => ("submenu", &["when", "group"][..]),
     };
     if !item[required].is_string() {
-        return Some(format!("property `{required}` is mandatory and must be of type `string`"));
+        return Some(crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#requirestring", "property `{0}` is mandatory and must be of type `string`", &[required]));
     }
     let wrong = optional.iter().find(|key| crate::contextkey::truthy(item.get(**key)) && !item[**key].is_string())?;
-    Some(format!("property `{wrong}` can be omitted or must be of type `string`"))
+    Some(crate::nls::localize_args("vs/workbench/services/actions/common/menusExtensionPoint#optstring", "property `{0}` can be omitted or must be of type `string`", &[wrong]))
 }
 
 /// `group@order`: the order after the last `@` (0 when it is not a number), the group alone otherwise.
@@ -1477,11 +1555,6 @@ pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Con
     let holds = |expr: &Option<Expr>| expr.as_ref().is_none_or(|expr| expr.evaluate(context));
     let mut items: Vec<&MenuItem> = registry.iter().filter(|item| item.menu == menu && keep(&item.group) && holds(&item.when)).collect();
     items.sort_by(|a, b| compare_menu_items(a, b));
-    // The main menu's titles name its menus: electron-main/menubar.ts labels them with its own `localize` calls.
-    let localize = |title: String| match menu {
-        MenuId::MenubarMainMenu => title,
-        _ => crate::nls::localize_in(&format!("{menu:?}"), &title).into_owned(),
-    };
     let mut actions = Vec::new();
     let mut group: Option<&str> = None;
     for item in items {
@@ -1490,7 +1563,7 @@ pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Con
                 let toggled = toggled.as_ref().filter(|toggled| toggled.condition.evaluate(context));
                 let title = toggled.and_then(|toggled| toggled.title.clone()).unwrap_or_else(|| item.title.clone());
                 let alt = alt.as_ref().filter(|alt| holds(&alt.precondition)).map(|alt| (alt.id.clone(), alt.title.clone()));
-                MenuAction::Command { id: id.clone(), title: localize(title), enabled: holds(precondition), checked: toggled.is_some(), alt }
+                MenuAction::Command { id: id.clone(), title, enabled: holds(precondition), checked: toggled.is_some(), alt }
             }
             Entry::Submenu { submenu, toggled } => {
                 let submenu_actions = menu_actions(registry, *submenu, context);
@@ -1498,7 +1571,7 @@ pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Con
                     continue;
                 }
                 let checked = toggled.as_ref().is_some_and(|toggled| toggled.evaluate(context));
-                MenuAction::Submenu { title: localize(item.title.clone()), actions: submenu_actions, checked }
+                MenuAction::Submenu { title: item.title.clone(), actions: submenu_actions, checked }
             }
         };
         if group.is_some_and(|group| group != item.group) {

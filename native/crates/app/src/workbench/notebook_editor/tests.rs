@@ -78,6 +78,38 @@ fn sources(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> V
     })
 }
 
+#[gpui::test]
+fn notebook_controls_use_the_pack_without_translating_cells_or_markdown(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench_with_cells(json!([
+        { "cellKind": 2, "language": "python", "source": "Select Kernel", "outputs": [], "metadata": {} },
+        { "cellKind": 1, "language": "markdown", "source": "# Auto Detect", "outputs": [], "metadata": {} }
+    ]), cx);
+    let pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy": { "select": "Wybierz jądro" },
+        "vs/workbench/contrib/notebook/browser/controller/editActions": { "autoDetect": "Wykryj automatycznie" },
+        "vs/workbench/contrib/notebook/browser/view/renderers/backLayerWebView": { "notebook.error.rendererNotFound": "Brak modułu dla '$0'" }
+    }));
+    run(&workbench, "_notebook.selectKernel", cx);
+    workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().unwrap();
+        assert_eq!(input.title.as_deref(), Some("Wybierz jądro"));
+        assert_eq!(input.placeholder.as_deref(), Some("Type to choose a kernel source"));
+        assert_eq!(workbench.notebook_webview_options()["styles"]["notebook-cell-renderer-not-found-error"], "Brak modułu dla '$0'");
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let handle = workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells[0].handle);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("notebook.cell.changeLanguage", vec![json!({ "$mid": 13, "cell": { "handle": handle, "index": 0 } })], window, cx)));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().unwrap();
+        assert_eq!(input.rows[input.order[0]].item.label, "Wykryj automatycznie");
+    });
+    assert_eq!(sources(&workbench, cx), ["Select Kernel", "# Auto Detect"]);
+    drop(pack);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.notebook_webview_options()["styles"]["notebook-cell-renderer-not-found-error"].clone()), "No renderer found for '$0'");
+}
+
 /// notebook.contribution.ts: with `notebook.undoRedoPerCell` off a cell's text edits go on the notebook's stack, so
 /// undo in a cell editor takes cell edits and text edits in the order they happened.
 #[gpui::test]
@@ -290,6 +322,26 @@ fn the_focused_cell_is_the_code_editor_the_workbench_edits(cx: &mut TestAppConte
     run(&workbench, "notebook.cell.insertCodeCellBelow", cx);
     run(&workbench, "type", cx);
     assert_eq!(sources(&workbench, cx), ["x", "1"]);
+}
+
+#[gpui::test]
+fn a_pinch_over_an_inactive_cell_zooms_without_moving_focus(cx: &mut TestAppContext) {
+    let cells = json!([
+        { "cellKind": 2, "language": "python", "source": "a = 1", "outputs": [], "metadata": {} },
+        { "cellKind": 2, "language": "python", "source": "b = 2", "outputs": [], "metadata": {} },
+    ]);
+    let (workbench, cx, _) = workbench_with_cells(cells, cx);
+    let handle = workbench.update(cx, |workbench, _| {
+        workbench.update_setting("editor.mouseWheelZoom", json!(true));
+        assert_eq!(workbench.active_notebook_editor().unwrap().focus, 0);
+        workbench.host.notebooks.models[0].cells[1].handle
+    });
+    let position = cx.debug_bounds(format!("notebook-cell-editor-{handle}").leak()).unwrap().center();
+    cx.simulate_event(gpui::PinchEvent { position, delta: 0.1, ..Default::default() });
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.editor_zoom.level() > 0.);
+        assert_eq!(workbench.active_notebook_editor().unwrap().focus, 0);
+    });
 }
 
 #[gpui::test]

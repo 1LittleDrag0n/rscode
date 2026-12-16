@@ -412,9 +412,11 @@ impl Workbench {
         let mut context = self.key_context(window);
         let reply = self.comment_form(controller, thread.handle, None);
         context.insert("commentIsEmpty".into(), json!(reply.is_none_or(|form| self.form_text(form).is_empty())));
-        let controller = self.comments.controllers.iter().find(|candidate| candidate.handle == controller);
-        if let Some(value) = controller.and_then(|controller| controller.context_value.as_ref()) {
-            context.insert("commentController".into(), json!(value));
+        // mainThreadComments.ts: MainThreadCommentController.contextValue returns the registered id.
+        if let Some(controller) = self.comments.controllers.iter().find(|candidate| candidate.handle == controller)
+            && !controller.id.is_empty()
+        {
+            context.insert("commentController".into(), json!(controller.id));
         }
         if let Some(value) = &thread.context_value {
             context.insert("commentThread".into(), json!(value));
@@ -588,14 +590,14 @@ impl Workbench {
         for action in menu_actions(&self.menus, MenuId::CommentThreadTitle, &context) {
             let MenuAction::Command { id, title, enabled: true, .. } = action else { continue };
             let marshalled = json!({ "$mid": 7, "commentControlHandle": controller, "commentThreadHandle": thread_handle });
-            actions.push(self.command_button(&id, title, vec![marshalled], icon_color, cx).ml(px(4.)).into_any_element());
+            actions.push(self.command_button(&id, title, vec![marshalled], icon_color, cx).debug_selector(move || format!("comment-thread-action-{id}")).ml(px(4.)).into_any_element());
         }
         let empty = thread.comments.is_empty();
-        let (collapse_icon, collapse_title) = match (empty, floating) {
-            (true, false) => ("trash", "Delete"),
-            (true, true) => ("trash", "Close"),
-            (false, false) => ("chevron-up", "Collapse"),
-            (false, true) => ("close", "Close"),
+        let collapse_icon = if empty { "trash" } else if floating { "close" } else { "chevron-up" };
+        let collapse_title = if floating {
+            crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentThreadFloatingWidget#label.close"), "Close")
+        } else {
+            crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentThreadHeader#label.collapse"), "Collapse")
         };
         let collapse = self
             .icon(collapse_icon, 22., 16., icon_color)
@@ -703,7 +705,7 @@ impl Workbench {
         let (controller, thread_handle) = (widget.controller, widget.thread);
         let reply = self.comment_form(controller, thread_handle, None);
         let replying = reply.is_some();
-        let prompt = if thread.comments.is_empty() { "Type a new comment" } else { "Reply..." };
+        let prompt = comment_prompt(thread);
         let floating = matches!(widget.place, Place::Floating(_));
         // review.css: a floating widget's reply fills its width, `margin: 8px 12px 12px`.
         let form = match floating {
@@ -735,10 +737,10 @@ impl Workbench {
                 .text_color(color)
                 .cursor_text()
                 .on_click(cx.listener(move |workbench, _, window, cx| workbench.expand_comment_reply(controller, thread_handle, window, cx)))
-                .child(prompt);
+                .child(prompt.into_owned());
             return form.child(button).into_any_element();
         }
-        let input = self.comment_editor_box(reply, Some(prompt), floating, window, cx);
+        let input = self.comment_editor_box(reply, Some(&prompt), floating, window, cx);
         // review.css `.comment-form-progress`: the busy form's progress overlays the input's bottom edge.
         let progress = reply.filter(|reply| reply.progress_shown).map(|_| self.progress_bar(CompositeProgress::Infinite { after_discrete: false }, "comment-form-progress").top(px(-2.)).debug_selector(|| "comment-form-progress".into()));
         let context = self.comment_thread_context(controller, thread, window);
@@ -841,7 +843,7 @@ impl Workbench {
             .cursor_pointer()
             .hover(|button| button.bg(self.color("button.secondaryHoverBackground")))
             .child(self.icon("drop-down-button", 16., 16., self.color("button.secondaryForeground")))
-            .child(self.hover_target("comment-additional-dropdown-hover", HoverContent::Text("More Actions...".into()), HoverOptions::mouse()))
+            .child(self.hover_target("comment-additional-dropdown-hover", HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()), HoverOptions::mouse()))
             .child(canvas(move |element, _, _| measured.set(element), |_, _, _, _| ()).absolute().inset_0())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |workbench, _, window, cx| workbench.show_context_menu_actions(actions.clone(), &context, bounds.get(), vec![argument.clone()], window, cx)));
@@ -1108,13 +1110,22 @@ fn arrow_position(range: &Value) -> Position {
     Position::new(end_line.max(1) - 1, column - 1)
 }
 
+/// commentReply.ts: measurement and painting must use the same placeholder.
+pub(super) fn comment_prompt(thread: &Thread) -> std::borrow::Cow<'static, str> {
+    if thread.comments.is_empty() {
+        crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentReply#newComment"), "Type a new comment")
+    } else {
+        crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentReply#reply"), "Reply...")
+    }
+}
+
 /// commentThreadHeader.ts `createThreadLabel`: the thread's label, else "Start discussion" for a thread without
 /// comments, else a floating widget's `defaultTitle`.
 pub(super) fn comment_thread_label(thread: &Thread, floating: bool) -> String {
     match thread.label.as_deref() {
         Some(label) if !label.is_empty() => label.to_owned(),
-        _ if thread.comments.is_empty() => "Start discussion".to_owned(),
-        _ if floating => "Discussion".to_owned(),
+        _ if thread.comments.is_empty() => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentThreadHeader#startThread"), "Start discussion").into_owned(),
+        _ if floating => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentThreadFloatingWidget#commentThreadDefaultTitle"), "Discussion").into_owned(),
         _ => String::new(),
     }
 }

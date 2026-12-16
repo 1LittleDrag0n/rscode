@@ -63,7 +63,11 @@ impl Workbench {
                 workbench.clear_history();
                 return Outcome::done();
             }
-            let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, "Do you want to clear the history of recently opened editors?", Some("This action is irreversible!"), &["Clear", "Cancel"], None, cx);
+            let message = crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorActions#confirmClearEditorHistoryMessage"), "Do you want to clear the history of recently opened editors?");
+            let detail = crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorActions#confirmClearDetail"), "This action is irreversible!");
+            let clear = crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorActions#clearButtonLabel"), "&&Clear");
+            let cancel = crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel");
+            let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &[&clear, &cancel], None, cx);
             cx.spawn(async move |workbench, cx| {
                 if matches!(answer.await, Ok((0, _))) {
                     let _ = workbench.update(cx, |workbench, _| workbench.clear_history());

@@ -1651,7 +1651,7 @@ impl Workbench {
                 .bg(self.color("button.secondaryBackground"))
                 .text_color(self.color("button.secondaryForeground"))
                 .hover(|button| button.bg(self.color("button.secondaryHoverBackground")))
-                .child("Open Diff")
+                .child(crate::nls::localize_key(Some("vs/editor/browser/widget/multiDiffEditor/diffEditorItemTemplate#openBinaryDiff"), "Open Diff").into_owned())
                 .on_click(cx.listener(move |workbench, _, window, cx| {
                     drop(workbench.execute_command("_workbench.diff", vec![original.clone(), modified.clone(), Value::Null, json!([null, { "pinned": true }])], window, cx));
                 }))
@@ -1666,7 +1666,7 @@ impl Workbench {
             .text_size(px(13.))
             .bg(self.color("editor.background"))
             .text_color(self.color("descriptionForeground"))
-            .child("Binary file changed")
+            .child(crate::nls::localize_key(Some("vs/editor/browser/widget/multiDiffEditor/diffEditorItemTemplate#binaryFileChanged"), "Binary file changed").into_owned())
             .children(open_diff)
     }
 
@@ -1809,7 +1809,7 @@ impl Workbench {
         let unchanged = file.unchanged[region];
         let compact = self.multi_diff_variant().cards;
         let bar = |top: bool| {
-            let title = if top { "Click or drag to show more above" } else { "Click or drag to show more below" };
+            let title = if top { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.top"), "Click or drag to show more above") } else { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.bottom"), "Click or drag to show more below") };
             let group = format!("multi-diff-bar-{index}-{region}-{top}");
             let fill = match compact {
                 true => div().absolute().inset_0(),
@@ -1857,8 +1857,8 @@ impl Workbench {
                 *separator = div().child("\u{a0}\u{b7}\u{a0}").into_any_element();
             }
             let revealed = unchanged.is_fully_revealed();
-            let text = if revealed { "Collapse unchanged lines".to_string() } else { format!("{hidden_count} hidden lines") };
-            let action = if revealed { "Collapse unchanged lines".to_string() } else { format!("Show {hidden_count} hidden lines") };
+            let text = if revealed { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.collapse"), "Collapse unchanged lines").into_owned() } else { crate::nls::localize_args("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#hiddenLines", "{0} hidden lines", &[&hidden_count.to_string()]) };
+            let action = if revealed { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.collapse"), "Collapse unchanged lines").into_owned() } else { crate::nls::localize_args("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.expand", "Show {0} hidden lines", &[&hidden_count.to_string()]) };
             let border = self.theme.color("widget.border").or_else(|| self.theme.color("contrastBorder"));
             let line = || div().flex_1().min_w(px(12.)).h(px(1.)).when_some(border, |line, color| line.bg(color));
             let center = div()
@@ -1889,13 +1889,13 @@ impl Workbench {
             .id(element_id("unfold"))
             .cursor_pointer()
             .child(self.icon("unfold", 16., 16., self.color("diffEditor.unchangedRegionForeground")))
-            .child(self.hover_target(element_id("unfold-hover"), HoverContent::Text("Show Unchanged Region".into()), HoverOptions::mouse()))
+            .child(self.hover_target(element_id("unfold-hover"), HoverContent::Text(crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#showUnchangedRegion"), "Show Unchanged Region").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, _, _, cx| change(workbench, cx, &|region, _| region.show_all())));
         let label = div()
             .id(element_id("label"))
             .cursor_pointer()
-            .child(format!("{hidden_count} hidden lines"))
-            .child(self.hover_target(element_id("label-hover"), HoverContent::Text("Double click to unfold".into()), HoverOptions::mouse()))
+            .child(crate::nls::localize_args("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#hiddenLines", "{0} hidden lines", &[&hidden_count.to_string()]))
+            .child(self.hover_target(element_id("label-hover"), HoverContent::Text(crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.expandAll"), "Double click to unfold").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, _, cx| {
                 if event.click_count() == 2 {
                     change(workbench, cx, &|region, _| region.show_all());

@@ -22,6 +22,7 @@ use super::Workbench;
 use super::actions::when_saved;
 use super::auto_save::SaveReason;
 use super::host_requests::uri_parts;
+use super::modal_editor_group::PREFERENCES_EDITOR_SCHEME;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
 use super::text_input::SavePhase;
 use crate::commands::Outcome;
@@ -172,7 +173,7 @@ impl Workbench {
     /// subsequent reads by the extension host or the conflict editor.
     pub(super) fn read_layout_text(&mut self, path: &Path) -> Result<String, String> {
         let mut settings = self.settings.lock().unwrap();
-        let file = settings.layout_file(&path.to_string_lossy()).ok_or("The layout does not exist.")?;
+        let file = settings.layout_file(&path.to_string_lossy()).ok_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/layoutSettingsFileSystemProvider#layoutSettingsNotFound"), "The layout does not exist.").into_owned())?;
         self.text_files.stats.insert((LAYOUT_SETTINGS_SCHEME.into(), path.to_path_buf()), file.stat());
         Ok(file.content.clone())
     }
@@ -228,6 +229,14 @@ impl Workbench {
     /// clean one is written only with `force`; save participants run first unless skipped. The receiver answers
     /// whether the model was saved.
     pub(super) fn save_model_with(&mut self, scheme: String, path: PathBuf, reason: SaveReason, options: SaveOptions, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
+        // preferencesEditorInput.ts `SettingsEditor2Input` and the other preferences editors are not working
+        // copies: their placeholder model has no file system provider, so a save (Ctrl+S, force) is a no-op
+        // instead of an ENOPRO write to `vscode-settings:/settingseditor` (#850).
+        if scheme == PREFERENCES_EDITOR_SCHEME {
+            let (sender, receiver) = oneshot::channel();
+            let _ = sender.send(true);
+            return receiver;
+        }
         if scheme == SEARCH_EDITOR_SCHEME {
             return self.save_search_editor(path, cx);
         }
@@ -402,41 +411,41 @@ impl Workbench {
             None => json!({ "$mid": 1, "scheme": scheme, "authority": "", "path": path, "query": "", "fragment": "" }),
         };
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-        let action = |id: &str, label: &str| Action { id: id.into(), label: label.into(), run: Run::Command(id.into(), vec![uri_value.clone()]) };
+        let action = |id: &str, label: String| Action { id: id.into(), label, run: Run::Command(id.into(), vec![uri_value.clone()]) };
         let mut notification = match error {
             // A save from the opened conflict editor shows its help again (`activeConflictResolutionResource`).
             SaveError::ModifiedSince if self.active_conflict_resolution_path().is_some_and(|conflict| conflict == path) => {
                 return self.show_conflict_editor_help(&uri, true);
             }
             SaveError::ModifiedSince => {
-                let message = format!("Failed to save '{name}': The content of the file is newer. Please compare your version with the file contents or overwrite the content of the file with your changes.");
+                let message = crate::nls::localize_args("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#staleSaveError", "Failed to save '{0}': The content of the file is newer. Please compare your version with the file contents or overwrite the content of the file with your changes.", &[&name]);
                 let mut notification = Notification::new(Severity::Error, message);
-                notification.primary = vec![action("workbench.files.action.resolveConflict", "Compare"), action("workbench.files.action.saveIgnoreModifiedSince", "Overwrite")];
+                notification.primary = vec![action("workbench.files.action.resolveConflict", crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#compareChanges"), "Compare").into_owned()), action("workbench.files.action.saveIgnoreModifiedSince", crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#overwrite"), "Overwrite").into_owned())];
                 let configure = Run::Command("workbench.action.openSettings".into(), vec![json!("files.saveConflictResolution")]);
-                notification.secondary = vec![Action { id: "workbench.files.action.configureSaveConflict".into(), label: "Configure".into(), run: configure }];
+                notification.secondary = vec![Action { id: "workbench.files.action.configureSaveConflict".into(), label: crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#configure"), "Configure").into_owned(), run: configure }];
                 notification
             }
             error => {
-                let elevated = |label: &str, unlock: bool| Action {
+                let elevated = |label: String, unlock: bool| Action {
                     id: "workbench.files.action.saveModelElevated".into(),
-                    label: label.into(),
+                    label,
                     run: Run::Command("workbench.files.action.saveModelElevated".into(), vec![uri_value.clone(), json!(unlock)]),
                 };
                 let (message, first) = match error {
                     SaveError::WriteLocked { tried_unlock: true } => {
-                        (format!("Failed to save '{name}': File is read-only. Select 'Overwrite as Sudo' to retry as superuser."), elevated("Overwrite as Sudo...", true))
+                        (crate::nls::localize_args("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#readonlySaveErrorSudo", "Failed to save '{0}': File is read-only. Select 'Overwrite as Sudo' to retry as superuser.", &[&name]), elevated(crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#overwriteElevatedSudo"), "Overwrite as Sudo...").into_owned(), true))
                     }
                     SaveError::WriteLocked { tried_unlock: false } => {
-                        (format!("Failed to save '{name}': File is read-only. Select 'Overwrite' to attempt to make it writeable."), action("workbench.files.action.unlock", "Overwrite"))
+                        (crate::nls::localize_args("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#readonlySaveError", "Failed to save '{0}': File is read-only. Select 'Overwrite' to attempt to make it writeable.", &[&name]), action("workbench.files.action.unlock", crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#overwrite"), "Overwrite").into_owned()))
                     }
                     SaveError::PermissionDenied => {
-                        (format!("Failed to save '{name}': Insufficient permissions. Select 'Retry as Sudo' to retry as superuser."), elevated("Retry as Sudo...", false))
+                        (crate::nls::localize_args("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#permissionDeniedSaveErrorSudo", "Failed to save '{0}': Insufficient permissions. Select 'Retry as Sudo' to retry as superuser.", &[&name]), elevated(crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#saveElevatedSudo"), "Retry as Sudo...").into_owned(), false))
                     }
-                    SaveError::Other(message) => (format!("Failed to save '{name}': {message}"), action("workbench.files.action.saveModel", "Retry")),
+                    SaveError::Other(message) => (crate::nls::localize_args("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#genericSaveError", "Failed to save '{0}': {1}", &[&name, &message]), action("workbench.files.action.saveModel", crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#retry"), "Retry").into_owned())),
                     SaveError::ModifiedSince => unreachable!("matched above"),
                 };
                 let mut notification = Notification::new(Severity::Error, message);
-                notification.primary = vec![first, action("workbench.files.action.saveModelAs", "Save As..."), action("workbench.files.action.revertModel", "Revert")];
+                notification.primary = vec![first, action("workbench.files.action.saveModelAs", crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/fileConstants#saveAs"), "Save As...").into_owned()), action("workbench.files.action.revertModel", crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#revert"), "Revert").into_owned())];
                 notification
             }
         };
@@ -512,16 +521,16 @@ impl Workbench {
         let skip_dialogs = self.skip_dialogs;
         let this = cx.entity().downgrade();
         self.in_window(cx, move |_, window, cx| {
-            let readonly_message = (readonly && !skip_dialogs).then(|| (format!("'{name}' is marked as read-only. Do you want to save anyway?"), "Paths can be configured as read-only via settings.".to_owned(), "Save Anyway"));
+            let readonly_message = (readonly && !skip_dialogs).then(|| (crate::nls::localize_args("vs/workbench/services/textfile/browser/textFileService#confirmMakeWriteable", "'{0}' is marked as read-only. Do you want to save anyway?", &[&name]), crate::nls::localize_key(Some("vs/workbench/services/textfile/browser/textFileService#confirmMakeWriteableDetail"), "Paths can be configured as read-only via settings.").into_owned(), crate::nls::localize_key(Some("vs/workbench/services/textfile/browser/textFileService#makeWriteableButtonLabel"), "&&Save Anyway")));
             let replace_message = (replace && !skip_dialogs).then(|| {
-                let detail = format!("A file or folder with the name '{name}' already exists in the folder '{folder}'. Replacing it will overwrite its current contents.");
-                (format!("'{name}' already exists. Do you want to replace it?"), detail, "Replace")
+                let detail = crate::nls::localize_args("vs/workbench/services/textfile/browser/textFileService#overwriteIrreversible", "A file or folder with the name '{0}' already exists in the folder '{1}'. Replacing it will overwrite its current contents.", &[&name, &folder]);
+                (crate::nls::localize_args("vs/workbench/services/textfile/browser/textFileService#confirmOverwrite", "'{0}' already exists. Do you want to replace it?", &[&name]), detail, crate::nls::localize_key(Some("vs/workbench/services/textfile/browser/textFileService#replaceButtonLabel"), "&&Replace"))
             });
             window
                 .spawn(cx, async move |cx| {
                     // textFileService.ts `saveAs`: `confirmMakeWriteable` is answered before `confirmOverwrite` asks.
                     for (message, detail, primary) in [readonly_message, replace_message].into_iter().flatten() {
-                        let answer = cx.update(|window, cx| crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &[primary, "Cancel"], None, cx));
+                        let answer = cx.update(|window, cx| crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &[&primary, &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], None, cx));
                         let confirmed = match answer {
                             Ok(answer) => matches!(answer.await, Ok((0, _))),
                             Err(_) => false,
@@ -700,7 +709,7 @@ impl Workbench {
                 sent
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(format!("Unable to read file '{}' ({error})", path.display())),
+            Err(error) => return Err(crate::nls::localize_args("vs/platform/files/common/fileService#err.read", "Unable to read file '{0}' ({1})", &[&path.to_string_lossy(), &error.to_string()])),
         };
         let model = self.editors.model_mut(scheme, path).expect("found above");
         model.mark_saved();

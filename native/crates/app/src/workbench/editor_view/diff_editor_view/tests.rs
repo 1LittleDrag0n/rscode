@@ -566,3 +566,31 @@ fn a_press_on_a_fill_zone_places_the_cursor_around_it(cx: &mut TestAppContext) {
     assert_eq!(press(3.75), ("a.txt".to_string(), crate::editor::Position::new(3, 0), true));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn editor_localization_keeps_diff_navigation_and_shortcuts(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-localization", cx);
+    let args = vec![file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt"))];
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", args, window, cx)));
+    cx.run_until_parked();
+    let navigate = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.editors.active_diff_modified_mut().unwrap().move_to(crate::editor::Position::new(0, 0), false);
+            let mut steps = Vec::new();
+            for id in ["workbench.action.compareEditor.nextChange", "workbench.action.compareEditor.nextChange", "workbench.action.compareEditor.previousChange"] {
+                let shortcut = workbench.keybindings.resolver.append_keybinding("", id, &workbench.key_context(window));
+                drop(workbench.execute_command(id, Vec::new(), window, cx));
+                let editor = workbench.editors.active_diff_modified_mut().unwrap();
+                steps.push((editor.selection().head.line, shortcut, editor.document().lines.join("\n")));
+            }
+            steps
+        })
+    };
+    let english = navigate(cx);
+    assert_eq!(english.iter().map(|step| step.0).collect::<Vec<_>>(), [1, 3, 1]);
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/browser/parts/editor/editor.contribution": {"navigate.next.label": "Następna zmiana", "navigate.prev.label": "Poprzednia zmiana"}
+    }));
+    assert_eq!(navigate(cx), english);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -27,6 +27,13 @@ pub struct DialogButton {
     pub detail: Option<String>,
 }
 
+#[cfg(test)]
+impl DialogButton {
+    pub(super) fn shown_label(&self) -> String {
+        parse_button_mnemonic(&self.label, cfg!(target_os = "macos")).label
+    }
+}
+
 /// dialog.ts `IButtonMnemonic`: the label without `&&` markers, and outside macOS its lowercase access key and where
 /// the key sits in the label.
 pub(super) struct ButtonMnemonic {
@@ -349,14 +356,18 @@ impl Workbench {
             self.icon("close", 22., 16., foreground)
                 .id("dialog.close")
                 .role(gpui::Role::Button)
-                .aria_label("Close Dialog")
+                .aria_label(crate::nls::localize_key(Some("vs/base/browser/ui/dialog/dialog#dialogClose"), "Close Dialog").into_owned())
                 .absolute()
                 .top(px(8.))
                 .right(px(8.))
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
-                .child(self.hover_target("dialog.close", HoverContent::Text("Close Dialog".into()), HoverOptions::mouse()))
+                .child(self.hover_target(
+                    "dialog.close",
+                    HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/dialog/dialog#dialogClose"), "Close Dialog").into_owned()),
+                    HoverOptions::mouse(),
+                ))
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.close_custom_dialog(cancel, cx)))
         });
         let dialog_box = div()

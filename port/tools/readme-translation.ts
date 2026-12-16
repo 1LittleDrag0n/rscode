@@ -4,53 +4,105 @@
 // Needs upstream/ and the network (Open VSX); run after a change to the strings that go through app/src/nls.rs or to
 // a pack of port/extensions/language-pack-*:
 // bun port/tools/readme-translation.ts
-// shortcut: a port UI string is a Rust string literal of app/src (tests left out) or a reference command palette or
-// nlsKeys title that equals an upstream `localize` message; strings built with format! are not counted.
+// Offline inventory (JSON Lines on stdout, counts on stderr, no README edits or downloads):
+// bun port/tools/readme-translation.ts --inventory [--pack path/to/main.i18n.json]
+// Keys on missing lookups are possible matches. Review unmatched literals and registration estimates by hand.
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { inventory, unescape, type Reference } from './translation-inventory.ts';
+import { writeChart } from './readme-chart.ts';
+import { readLedger } from './ledger.ts';
 import { vscodeSrc } from './vscode-src.ts';
 
 const root = join(import.meta.dir, '../..');
-const version = JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8')).version;
-// build/lib/i18n.ts `defaultLanguages` then `extraLanguages`, by their language pack ids.
-const packIds = ['zh-hant', 'zh-hans', 'ja', 'ko', 'de', 'fr', 'es', 'ru', 'it', 'pt-BR', 'tr', 'cs', 'pl'];
+if (import.meta.main) {
+	const version = JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8')).version;
+	// build/lib/i18n.ts `defaultLanguages` then `extraLanguages`, by their language pack ids.
+	const packIds = ['zh-hant', 'zh-hans', 'ja', 'ko', 'de', 'fr', 'es', 'ru', 'it', 'pt-BR', 'tr', 'cs', 'pl'];
 
-const index = upstreamIndex();
-const ported = portStrings();
-const routed = [...ported.values()].filter(string => string.routed);
-const ownPacks = ownLanguagePacks();
-checkPlaceholders(ownPacks);
-const packs = [...(await Promise.all(packIds.map(languagePack))), ...ownPacks];
+	const index = upstreamIndex();
+	const app = join(root, 'native/crates/app/src');
+	const reference = JSON.parse(readFileSync(join(app, 'command_palette/reference-commands.json'), 'utf8'));
+	const sources = files(app, '.rs')
+		.filter(file => !/(^|\/)tests?(\.rs|\/)|_tests\.rs$|\/(scroll_frame_time|retained_check)\.rs$/.test(relative(app, file)))
+		.sort()
+		.map(file => ({ file: relative(root, file).replaceAll('\\', '/'), text: readFileSync(file, 'utf8') }));
+	const args = Bun.argv.slice(2);
+	if (args.length && !(args[0] === '--inventory' && (args.length === 1 || (args.length === 3 && args[1] === '--pack')))) {
+		throw new Error('Usage: bun port/tools/readme-translation.ts [--inventory [--pack path/to/main.i18n.json]]');
+	}
+	const pack = args[2] && JSON.parse(readFileSync(args[2], 'utf8')).contents;
+	if (args[2] && !pack) throw new Error('Expected a language pack with contents');
+	const sites = inventory(index, reference, readLedger().units, sources, pack);
+	if (args.length) {
+		const counts = new Map<string, number>();
+		for (const site of sites) {
+			console.log(JSON.stringify(site));
+			counts.set(site.status, (counts.get(site.status) ?? 0) + 1);
+		}
+		const routed = (counts.get('lookup') ?? 0) + (counts.get('missing pack entry') ?? 0);
+		console.error(JSON.stringify({ counts: Object.fromEntries(counts), lookups: [routed, routed + (counts.get('missing lookup') ?? 0)],
+			pack: pack ? [counts.get('lookup') ?? 0, routed] : undefined }));
+		process.exit(0);
+	}
+	const { matched, routed, review } = coverage(sites);
+	const distinct = distinctStrings(sites);
+	const lookedUp = [...distinct.values()].filter(string => string.routed).length;
+	const ownPacks = ownLanguagePacks();
+	checkPlaceholders(ownPacks, index);
+	writeMessageWhitespace(ownPacks, index);
+	const packs = [...(await Promise.all(packIds.map(languagePack))), ...ownPacks];
 
-const lines = [
-	`**${routed.length} of ${ported.size} UI strings of the port go through the display language (${Math.floor((routed.length / ported.size) * 100)}%).** The port takes its translations from the language packs of the ${packIds.length} languages VS Code ${version} ships, the latest on Open VSX${ownPacks.length ? `, and ships ${ownPacks.length === 1 ? 'a pack' : 'packs'} of its own for ${ownPacks.map(pack => pack.name).join(', ')} (\`port/extensions/language-pack-*\`)` : ''}. The rest of the UI shows English in every language. A UI string is a string the port shows that equals one of upstream's \`localize\` messages.`,
-	'',
-	'| Language | Pack | Translated |',
-	'|---|---|---|',
-];
-for (const pack of packs) {
-	const translated = routed.filter(string => string.keys.some(key => pack.contents[key.module]?.[key.key])).length;
-	lines.push(`| ${pack.name} (${pack.locale}) | ${pack.version} | ${bar(translated, ported.size)} |`);
+	const rows = packs.map(pack => ({
+		label: pack.name,
+		done: coverage(sites, pack.contents).translated,
+		total: routed.length,
+	}));
+	writeChart('translation', { label: 'UI sites that check the language pack', done: routed.length, total: matched },
+		'Sites with a nonempty entry among those that check the pack', rows);
+	const lines = [
+		`![RSCode checks the language pack at ${routed.length} of ${matched} detected UI sites.](port/assets/translation.svg)`,
+		'',
+		`A command in the palette and the same command in a menu count separately. Of ${distinct.size} distinct English messages, ${lookedUp} have at least one lookup. A pack entry can keep the English wording.`,
+		'',
+		'<details><summary>Language packs and counting method</summary>',
+		'',
+		`The [offline inventory](port/tools/readme-translation.ts) compares the core UI with VS Code ${version}. It skips extension text and parts marked removed or inapplicable. It flags ${matched - routed.length} possible missing lookups and excludes ${review} unmatched strings pending review. Run \`bun port/tools/readme-translation.ts --inventory\` to see each use.`,
+		'',
+		...packs.map((pack, i) => `- ${pack.name} (\`${pack.locale}\`, v${pack.version}) · ${rows[i].done} of ${routed.length} sites`),
+		'',
+		'</details>',
+	];
+
+	const readmePath = join(root, 'README.md');
+	const readme = readFileSync(readmePath, 'utf8');
+	const start = '<!-- translation:start -->';
+	const end = '<!-- translation:end -->';
+	if (!readme.includes(start) || !readme.includes(end)) {
+		throw new Error(`README.md has no ${start} ... ${end} block`);
+	}
+	writeFileSync(readmePath, readme.slice(0, readme.indexOf(start) + start.length) + '\n' + lines.join('\n') + '\n' + readme.slice(readme.indexOf(end)));
 }
-
-const readmePath = join(root, 'README.md');
-const readme = readFileSync(readmePath, 'utf8');
-const start = '<!-- translation:start -->';
-const end = '<!-- translation:end -->';
-if (!readme.includes(start) || !readme.includes(end)) {
-	throw new Error(`README.md has no ${start} ... ${end} block`);
-}
-writeFileSync(readmePath, readme.slice(0, readme.indexOf(start) + start.length) + '\n' + lines.join('\n') + '\n' + readme.slice(readme.indexOf(end)));
 
 // English message to its `localize` calls, as app/build.rs indexes src/vs.
 function upstreamIndex() {
-	const call = /\blocalize2?\(\s*(?:'([^']+)'|"([^"]+)"|\{\s*key:\s*['"]([^'"]+)['"](?:[^{}]|\{[^{}]*\})*\})\s*,\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`)/g;
 	const src = join(vscodeSrc, 'src');
+	function* sources() {
+		for (const file of files(join(src, 'vs'), '.ts').sort()) {
+			const module = relative(src, file).replace(/\.ts$/, '').replaceAll('\\', '/');
+			yield [module, readFileSync(file, 'utf8')] as const;
+		}
+	}
+	return indexMessages(sources());
+}
+
+// The LocalizeInfo object may put the translator comment before the key (debug.contribution.ts).
+export function indexMessages(sources: Iterable<readonly [string, string]>) {
+	const call = /\blocalize2?\(\s*(?:'([^']+)'|"([^"]+)"|\{(?:[^{}]|\{[^{}]*\})*?\bkey\s*:\s*['"]([^'"]+)['"](?:[^{}]|\{[^{}]*\})*\})\s*,\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`)/g;
 	const messages = new Map<string, { module: string; key: string }[]>();
-	for (const file of files(join(src, 'vs'), '.ts')) {
-		const module = relative(src, file).replace(/\.ts$/, '').replaceAll('\\', '/');
-		for (const match of readFileSync(file, 'utf8').matchAll(call)) {
+	for (const [module, source] of sources) {
+		for (const match of source.matchAll(call)) {
 			const key = match[1] ?? match[2] ?? match[3];
 			const message = unescape(match[4] ?? match[5] ?? match[6]);
 			const keys = messages.get(message) ?? [];
@@ -61,49 +113,53 @@ function upstreamIndex() {
 	return messages;
 }
 
-// The port's UI strings by English text: whether a call of app/src/nls.rs looks them up, and the keys it can find.
-function portStrings() {
-	const strings = new Map<string, { routed: boolean; keys: { module: string; key: string }[] }>();
-	const add = (english: string, routed: boolean, key?: string) => {
-		const keys = key ? [split(key)] : index.get(english);
-		if (!keys) {
-			return;
-		}
-		const seen = strings.get(english);
-		if (!seen || (routed && !seen.routed)) {
-			strings.set(english, { routed, keys });
-		}
-	};
-	const reference = JSON.parse(readFileSync(join(root, 'native/crates/app/src/command_palette/reference-commands.json'), 'utf8'));
-	for (const item of reference.commandPalette) {
-		for (const field of ['title', 'category']) {
-			if (item[field]) {
-				add(item[field], true, item[`${field}Key`]);
+// VS Code concatenates some strings directly with a link, shortcut or Markdown line.
+// Match their exact boundary whitespace without allowing arbitrary padding on other labels.
+// The CI checks job has no upstream checkout. Save the original separators for
+// bundled keys when rebuilding the report, independently of the translated values.
+function writeMessageWhitespace(packs: { contents: Record<string, Record<string, string>> }[], index: ReturnType<typeof upstreamIndex>) {
+	const entries = new Map<string, [string, string]>();
+	for (const [message, keys] of index) {
+		if (message === message.trim()) continue;
+		for (const { module, key } of keys) {
+			if (packs.some(pack => Object.hasOwn(pack.contents[module] ?? {}, key))) {
+				entries.set(module + '#' + key, [message.slice(0, message.length - message.trimStart().length), message.slice(message.trimEnd().length)]);
 			}
 		}
 	}
-	for (const scope of Object.values<Record<string, string>>(reference.nlsKeys)) {
-		for (const [english, key] of Object.entries(scope)) {
-			add(english, true, key);
-		}
-	}
-	const literal = /"((?:[^"\\\n]|\\.)*)"/g;
-	const lookup = /\b(?:localize_key|localize_in|main_label)\(/g;
-	for (const file of files(join(root, 'native/crates/app/src'), '.rs')) {
-		if (/(^|\/)tests?(\.rs|\/)/.test(relative(root, file))) {
-			continue;
-		}
-		const text = readFileSync(file, 'utf8').split(/#\[cfg\(test\)\]\s*mod /)[0];
-		const routedSpans: [number, number][] = [];
-		for (const match of text.matchAll(lookup)) {
-			routedSpans.push([match.index, closingParen(text, match.index + match[0].length)]);
-		}
-		for (const match of text.matchAll(literal)) {
-			const english = unescape(match[1]);
-			const span = routedSpans.find(([from, to]) => match.index > from && match.index < to);
-			const key = span && text.slice(span[0], span[1]).match(/Some\("([^"]+#[^"]+)"\)/)?.[1];
-			add(english, span !== undefined, key);
-		}
+	const lines = [...entries.keys()].sort().map(id => '\t' + JSON.stringify(id) + ': ' + JSON.stringify(entries.get(id)));
+	writeFileSync(join(import.meta.dir, 'translation-whitespace.json'), '{\n' + lines.join(',\n') + '\n}\n');
+}
+
+let messageWhitespace: Record<string, [string, string]> | undefined;
+export function validTranslation(id: string, text: string) {
+	if (typeof text !== 'string' || !text.trim() || text.split('&&').length > 2) return false;
+	messageWhitespace ??= JSON.parse(readFileSync(join(import.meta.dir, 'translation-whitespace.json'), 'utf8'));
+	const [prefix, suffix] = messageWhitespace![id] ?? ['', ''];
+	return prefix + text.trim() + suffix === text;
+}
+
+// Keep each lookup tied to its own keys even when another surface uses the same English default.
+export function coverage(sites: ReturnType<typeof inventory>, pack?: Record<string, Record<string, string>>) {
+	const routed = sites.filter(site => site.status === 'lookup' || site.status === 'missing pack entry');
+	const matched = routed.length + sites.filter(site => site.status === 'missing lookup').length;
+	const review = sites.filter(site => site.status === 'review').length;
+	const translated = routed.filter(site => site.keys.some(({ module, key }) => !!pack?.[module]?.[key])).length;
+	return { matched, routed, review, translated };
+}
+
+// The port's UI strings by English text: whether a call of app/src/nls.rs looks them up, and the keys it can find.
+export function portStrings(index: ReturnType<typeof upstreamIndex>, reference: Reference, units: string[], sources: string[]) {
+	return distinctStrings(inventory(index, reference, units, sources.map((text, i) => ({ file: String(i), text }))));
+}
+
+function distinctStrings(sites: ReturnType<typeof inventory>) {
+	const strings = new Map<string, { routed: boolean; keys: { module: string; key: string }[] }>();
+	for (const { status, english, keys } of sites) {
+		if (status !== 'lookup' && status !== 'missing lookup') continue;
+		const routed = status === 'lookup';
+		const seen = strings.get(english);
+		if (!seen || (routed && !seen.routed)) strings.set(english, { routed, keys });
 	}
 	return strings;
 }
@@ -140,7 +196,7 @@ function ownLanguagePacks() {
 
 // A translation takes the arguments of upstream's message for its key: one written from a formatted title ("Show
 // References" for "Show {0}") would replace every title the key gives.
-function checkPlaceholders(packs: { locale: string; contents: Record<string, Record<string, string>> }[]) {
+function checkPlaceholders(packs: { locale: string; contents: Record<string, Record<string, string>> }[], index: ReturnType<typeof upstreamIndex>) {
 	const placeholders = (text: string) => [...new Set(text.match(/\{\d+\}/g))].sort().join();
 	const upstream = new Map<string, string[]>();
 	for (const [message, keys] of index) {
@@ -176,58 +232,15 @@ function unzip(archive: string, path: string) {
 	return run.stdout.toString();
 }
 
-function closingParen(text: string, from: number) {
-	let depth = 1;
-	let inString = false;
-	for (let i = from; i < text.length; i++) {
-		const char = text[i];
-		if (inString) {
-			if (char === '\\') {
-				i++;
-			} else if (char === '"') {
-				inString = false;
-			}
-		} else if (char === '"') {
-			inString = true;
-		} else if (char === '(') {
-			depth++;
-		} else if (char === ')' && --depth === 0) {
-			return i;
-		}
-	}
-	return text.length;
-}
-
-function split(key: string) {
-	const [module, name] = key.split('#');
-	return { module, key: name };
-}
-
-function unescape(literal: string) {
-	return literal.replace(/\\(u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|.)/g, (_, escape, braced, hex4, hex2) => {
-		const code = braced ?? hex4 ?? hex2;
-		if (code) {
-			return String.fromCodePoint(parseInt(code, 16));
-		}
-		return { n: '\n', t: '\t', r: '\r', '0': '\0' }[escape as string] ?? escape;
-	});
-}
-
 function files(folder: string, extension: string): string[] {
 	const found: string[] = [];
 	for (const entry of readdirSync(folder, { withFileTypes: true })) {
 		const path = join(folder, entry.name);
-		if (entry.isDirectory()) {
+		if (entry.isDirectory() && entry.name !== 'test') {
 			found.push(...files(path, extension));
-		} else if (entry.name.endsWith(extension)) {
+		} else if (entry.name.endsWith(extension) && !entry.name.endsWith('.d.ts')) {
 			found.push(path);
 		}
 	}
 	return found;
-}
-
-function bar(done: number, all: number) {
-	const percent = Math.floor((done / all) * 100);
-	const filled = Math.floor(percent / 5);
-	return `\`${'█'.repeat(filled)}${'░'.repeat(20 - filled)}\` ${percent}%`;
 }

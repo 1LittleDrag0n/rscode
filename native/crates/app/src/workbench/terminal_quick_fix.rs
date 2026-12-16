@@ -168,7 +168,7 @@ impl Workbench {
         let Some(shown) = self.terminal_view.quick_fixes.shown.get(&id) else { return };
         let fixes = shown.fixes.clone();
         let anchor = at.or_else(|| self.terminal_light_bulb_point(id, shown.line)).unwrap_or_default();
-        let mut items = vec![Item { label: Some("Quick Fix".into()), ..Item::new(ItemKind::Header) }];
+        let mut items = vec![Item { label: Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/quickFix/browser/quickFixAddon#codeAction.widget.id.quickfix"), "Quick Fix").into_owned()), ..Item::new(ItemKind::Header) }];
         let mut looks = vec![super::code_actions::RowLook { icon: "", color: None, keybinding: None }];
         for (index, fix) in fixes.iter().enumerate() {
             items.push(Item::action(index, fix.label()));

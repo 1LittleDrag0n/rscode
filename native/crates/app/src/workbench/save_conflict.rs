@@ -47,7 +47,11 @@ impl Workbench {
             return Outcome::Ready(Err(exthost::main_thread::serialized_error(&error)));
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let label = format!("{name} (in file) \u{2194} {name} (in {}) - Resolve save conflict", crate::product::name_long());
+        let label = crate::nls::localize_args(
+            "vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#saveConflictDiffLabel",
+            "{0} (in file) ↔ {1} (in {2}) - Resolve save conflict",
+            &[&name, &name, crate::product::name_long()],
+        );
         let original = uri_value(CONFLICT_RESOLUTION_SCHEME, path);
         let opened = self.execute_command("_workbench.diff", vec![original, uri_value(scheme, path), json!(label), json!([null, { "pinned": true }])], window, cx);
         self.show_conflict_editor_help(&uri_string(scheme, path), false);
@@ -58,9 +62,12 @@ impl Workbench {
     /// encoding and language, and follows the file while it is open.
     pub(super) fn read_conflict_resolution_model(&mut self, scheme: &str, path: &Path, cx: &mut Context<Self>) -> Result<(), String> {
         let bytes = if scheme == config::service::layout::LAYOUT_SETTINGS_SCHEME {
-            self.settings.lock().unwrap().layout_file(&path.to_string_lossy()).ok_or("The layout does not exist.")?.content.as_bytes().to_vec()
+            self.settings.lock().unwrap().layout_file(&path.to_string_lossy())
+                .ok_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/layoutSettingsFileSystemProvider#layoutSettingsNotFound"), "The layout does not exist.").into_owned())?
+                .content.as_bytes().to_vec()
         } else {
-            std::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?
+            std::fs::read(path)
+                .map_err(|error| crate::nls::localize_args("vs/platform/files/common/fileService#err.read", "Unable to read file '{0}' ({1})", &[&path.to_string_lossy(), &error.to_string()]))?
         };
         let model = self.editors.model(scheme, path);
         let encoding = model.map_or_else(|| "utf8".to_string(), |model| model.document().encoding.clone());
@@ -81,11 +88,22 @@ impl Workbench {
         if self.profile_storage.lock().unwrap().get(LEARN_MORE_IGNORE_KEY) == Some("true") {
             return;
         }
-        let mut notification = Notification::new(if in_editor { Severity::Error } else { Severity::Info }, CONFLICT_EDITOR_HELP);
+        let mut notification = Notification::new(
+            if in_editor { Severity::Error } else { Severity::Info },
+            crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#userGuide"), CONFLICT_EDITOR_HELP),
+        );
         notification.id = Some(uri.to_string());
         let learn_more = "workbench.files.action.resolveConflictLearnMore";
-        notification.primary = vec![Action { id: learn_more.into(), label: "Learn More".into(), run: Run::Command(learn_more.into(), Vec::new()) }];
-        notification.secondary = vec![Action { id: NEVER_SHOW_AGAIN_COMMAND.into(), label: "Don't Show Again".into(), run: Run::Command(NEVER_SHOW_AGAIN_COMMAND.into(), vec![json!(LEARN_MORE_IGNORE_KEY)]) }];
+        notification.primary = vec![Action {
+            id: learn_more.into(),
+            label: crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#learnMore"), "Learn More").into(),
+            run: Run::Command(learn_more.into(), Vec::new()),
+        }];
+        notification.secondary = vec![Action {
+            id: NEVER_SHOW_AGAIN_COMMAND.into(),
+            label: crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#dontShowAgain"), "Don't Show Again").into(),
+            run: Run::Command(NEVER_SHOW_AGAIN_COMMAND.into(), vec![json!(LEARN_MORE_IGNORE_KEY)]),
+        }];
         if let Some(key) = self.notify(notification) {
             self.text_files.conflict_messages.push(key);
         }
