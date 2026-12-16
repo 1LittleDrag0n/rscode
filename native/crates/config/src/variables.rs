@@ -9,6 +9,11 @@ mod tests;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
+/// base/common/path.ts `sep` of the host: `\\` on Windows, `/` elsewhere.
+pub const PATH_SEPARATOR: &str = if cfg!(windows) { "\\" } else { "/" };
+/// base/common/path.ts `delimiter` of the host: `;` on Windows, `:` elsewhere.
+pub const PATH_LIST_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
+
 /// `IConfigurationVariable`: `id` is the whole `${...}`, `inner` what the braces hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Variable {
@@ -337,8 +342,8 @@ pub fn evaluate(variable: &Variable, folder: Option<&str>, context: &Context, en
         "fileDirnameBasename" => basename(dirname(&file_path("fileDirnameBasename")?)).to_string(),
         "execPath" => context.exec_path.clone().unwrap_or_else(|| id.clone()),
         "execInstallFolder" => context.app_root.clone().unwrap_or_else(|| id.clone()),
-        "pathSeparator" | "/" => "/".to_string(),
-        "pathListSeparator" | ":" => ":".to_string(),
+        "pathSeparator" | "/" => PATH_SEPARATOR.to_string(),
+        "pathListSeparator" | ":" => PATH_LIST_SEPARATOR.to_string(),
         _ => id.clone(),
     };
     Ok(Some(value))

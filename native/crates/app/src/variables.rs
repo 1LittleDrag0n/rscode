@@ -315,8 +315,8 @@ fn evaluate_single_variable(
             || id.to_string(),
             |path| path.to_string_lossy().into_owned(),
         )),
-        "pathSeparator" | "/" => Ok("/".to_string()),
-        "pathListSeparator" | ":" => Ok(":".to_string()),
+        "pathSeparator" | "/" => Ok(config::variables::PATH_SEPARATOR.to_string()),
+        "pathListSeparator" | ":" => Ok(config::variables::PATH_LIST_SEPARATOR.to_string()),
         _ => Ok(id.to_string()),
     }
 }
@@ -790,8 +790,8 @@ mod tests {
             ("${selectedText}", "hello"),
             ("${userHome}", "/Users/me"),
             ("${cwd}", "/VSCode/workspaceLocation"),
-            ("${pathSeparator}${/}", "//"),
-            ("${pathListSeparator}${:}", "::"),
+            ("${pathSeparator}${/}", if cfg!(windows) { r"\\" } else { "//" }),
+            ("${pathListSeparator}${:}", if cfg!(windows) { ";;" } else { "::" }),
             ("${execPath}", "${execPath}"),
         ];
         for (text, expected) in cases {

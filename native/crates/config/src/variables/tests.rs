@@ -116,7 +116,7 @@ fn file_variables_follow_node_path_rules() {
     assert_eq!(resolve_text(workspace, "${fileBasenameNoExtension}", &context).unwrap(), "main.test");
     assert_eq!(resolve_text(workspace, "${fileDirnameBasename}", &context).unwrap(), "src");
     assert_eq!(resolve_text(workspace, "${fileWorkspaceFolderBasename}", &context).unwrap(), "workspaceLocation");
-    assert_eq!(resolve_text(workspace, "${pathSeparator}${/}${cwd}${userHome}", &context).unwrap(), "///VSCode/workspaceLocation/users/username");
+    assert_eq!(resolve_text(workspace, "${pathSeparator}${/}${cwd}${userHome}", &context).unwrap(), format!("{PATH_SEPARATOR}{PATH_SEPARATOR}/VSCode/workspaceLocation/users/username"));
     assert_eq!(resolve_text(None, "${cwd} ${execPath}", &context).unwrap(), "/cwd ${execPath}");
     context.file_path = Some(format!("{WORKSPACE}/file"));
     assert_eq!(resolve_text(workspace, "${relativeFileDirname}", &context).unwrap(), ".");
@@ -345,9 +345,10 @@ fn variables_split_name_and_argument_at_the_first_colon_except_the_path_list_sep
 fn variables_path_list_separator_and_its_alias() {
     let context = context(json!({}));
     let workspace = Some(WORKSPACE);
-    assert_eq!(resolve_text(workspace, "${pathListSeparator}", &context).unwrap(), ":");
-    assert_eq!(resolve_text(workspace, "${:}", &context).unwrap(), ":");
-    assert_eq!(resolve_text(workspace, "/usr/bin${pathListSeparator}/usr/local/bin", &context).unwrap(), "/usr/bin:/usr/local/bin");
+    let expected = if cfg!(windows) { ";" } else { ":" };
+    assert_eq!(resolve_text(workspace, "${pathListSeparator}", &context).unwrap(), expected);
+    assert_eq!(resolve_text(workspace, "${:}", &context).unwrap(), expected);
+    assert_eq!(resolve_text(workspace, "/usr/bin${pathListSeparator}/usr/local/bin", &context).unwrap(), format!("/usr/bin{expected}/usr/local/bin"));
 }
 
 // configurationResolverService.test.ts: 'inserts resolved values with `$` patterns literally'
