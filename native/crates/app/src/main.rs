@@ -249,7 +249,7 @@ fn main() -> anyhow::Result<()> {
     let launches = launch::listen(&socket);
     let screenshot = flag_value("--screenshot").map(PathBuf::from);
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
-    // Typed before the capture, as port/tools/ref-screenshot types KEYS into the reference.
+    // Typed before the capture, as port/tools/reference/ref-screenshot types KEYS into the reference.
     let screenshot_keys: Vec<Keystroke> = flag_value("--screenshot-keys").unwrap_or_default().split_whitespace().map(parse_keystroke).collect::<Result<_, _>>()?;
     // Before any scan: the display language decides the manifests' messages and the `--goto` error below
     // (argvHelper.ts), so the NLS resolves before they are built.
@@ -595,7 +595,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let color_themes = theme::color_themes(&extensions)?;
     let keybindings_file = profile.current.keybindings_resource.clone();
 
-    // Same size as the reference capture in port/tools/ref-screenshot, so pixel diffs line up.
+    // Same size as the reference capture in port/tools/reference/ref-screenshot, so pixel diffs line up.
     let mut bounds = Bounds::centered(None, size(px(1024.), px(768.)), cx);
     // A half-point origin (an odd display height, e.g. 1650 px over screen sharing) makes the drawable 1 point taller.
     bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());

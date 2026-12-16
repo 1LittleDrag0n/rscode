@@ -46,7 +46,7 @@ Name: RSCode. Tagline in the README: "Visual Studio Code, rebuilt in Rust". App 
 - The benchmark in the [RSCode 1.151.0.1 release notes](https://github.com/rokartur/rscode/releases/tag/v1.151.0.1) compares RSCode, VS Code 1.151.0 and Zed 1.32.0 opening the VS Code 1.151.0 source tree. It reports the median of five runs.
 - Coverage: 412 of 442 covered parts match upstream 1:1, 156 left out on purpose, in `README.md` under "Coverage".
 - The cost estimate in `README.md` covers 2,027 sessions and totals $10,726.
-- Screenshot of the app: `port/assets/screenshot.png` (Dark 2026) and `port/assets/screenshot-light.png` (Light 2026), 1600 x 1200, taken together with `port/tools/ui-pair` (`ONLY=port`, the VS Code 1.150.0 source open on `src/vs/editor/common/core/range.ts`).
+- Screenshot of the app: `port/assets/screenshot.png` (Dark 2026) and `port/assets/screenshot-light.png` (Light 2026), 1600 x 1200, taken together with `port/tools/ui/ui-pair` (`ONLY=port`, the VS Code 1.150.0 source open on `src/vs/editor/common/core/range.ts`).
 - No testimonials, user counts or press exist. None may be invented.
 
 ## Product Principles

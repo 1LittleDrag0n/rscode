@@ -67,12 +67,12 @@ A behavior that depends on the OS but calls nothing of it is not `cfg` code. It 
 
 ## Check a change
 
-Run each from the checkout root. The macOS commands build on the Studio through `port/tools/studio`.
+Run each from the checkout root. The macOS commands build on the Studio through `port/tools/infra/studio`.
 
-- The portable half and the host tests of the Windows and Linux pure parts, on macOS: `port/tools/cargo-test power::tests`, `port/tools/cargo-test dialog::tests`, `port/tools/cargo-test file_dialog::tests`, `port/tools/cargo-test system_wide_keybindings`, `port/tools/cargo-test -p exthost proxy_rules`.
-- Linux compiles and its tests pass: `port/tools/linux-build 'cd native && cargo gc check -p app -p exthost --all-targets'`, then the module's tests in the same container, under Xvfb when they open a window (`dialog::linux`, the keyboard layout, the X11 key grabs).
-- Linux starts: `port/tools/linux-build port/tools/linux/smoke`.
-- Windows compiles: `port/tools/windows-build 'cargo gc xwin check -p app -p exthost --all-targets --target x86_64-pc-windows-msvc'`. This is a compile check only; nothing runs.
+- The portable half and the host tests of the Windows and Linux pure parts, on macOS: `port/tools/checks/cargo-test power::tests`, `port/tools/checks/cargo-test dialog::tests`, `port/tools/checks/cargo-test file_dialog::tests`, `port/tools/checks/cargo-test system_wide_keybindings`, `port/tools/checks/cargo-test -p exthost proxy_rules`.
+- Linux compiles and its tests pass: `port/tools/build/linux-build 'cd native && cargo gc check -p app -p exthost --all-targets'`, then the module's tests in the same container, under Xvfb when they open a window (`dialog::linux`, the keyboard layout, the X11 key grabs).
+- Linux starts: `port/tools/build/linux-build port/tools/linux/smoke`.
+- Windows compiles: `port/tools/build/windows-build 'cargo gc xwin check -p app -p exthost --all-targets --target x86_64-pc-windows-msvc'`. This is a compile check only; nothing runs.
 - The SAFETY gate per OS: the three commands of [memory-safety.md](memory-safety.md), "The checks".
 - CI, after the push. `.github/workflows/ci.yml` runs on each push to `main` and each pull request: clippy's SAFETY check on macOS arm64 and Linux x64 and arm64, a smoke start on macOS arm64 and Linux x64, and `cargo test --workspace` on macOS arm64 and, under `xvfb-run`, on Linux x64 and arm64. The Linux test jobs are `continue-on-error`, so a red one does not fail the run: open the job and read it.
 - Windows tests run only in `.github/workflows/windows.yml`, started by hand (`gh workflow run windows.yml --ref <branch>`): a release build and `cargo test -p app -p exthost` on x64 and arm64. Run it for every change to a `windows.rs` file or to code under `cfg(windows)`.

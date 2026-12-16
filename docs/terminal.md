@@ -83,10 +83,10 @@ On quit the buffers of the persistent terminals are written as escape sequences 
 
 ## Check a change
 
-- The screen: `port/tools/cargo-test -p ghostty_vt the_viewport_rows_match_the_rows_read_one_cell_at_a_time`, or the whole crate with `port/tools/cargo-test -p ghostty_vt`.
-- The instance, the pty and the models: `port/tools/cargo-test terminal::`. One test of the pty: `port/tools/cargo-test a_shell_runs_in_a_pty_and_its_output_reaches_the_screen`.
-- Shell integration: `port/tools/cargo-test shell_integration::`, `port/tools/cargo-test prompt_input::`, `port/tools/cargo-test injection::`.
-- The view and the editor terminals: `port/tools/cargo-test terminal_view::`, `port/tools/cargo-test terminal_editor::`.
-- The extension API has no Rust test of its events. Run upstream's suites: `MOCHA_GREP='vscode API - terminal' port/tools/api-tests` and `MOCHA_GREP='vscode API - Terminal.shellIntegration' port/tools/api-tests`.
+- The screen: `port/tools/checks/cargo-test -p ghostty_vt the_viewport_rows_match_the_rows_read_one_cell_at_a_time`, or the whole crate with `port/tools/checks/cargo-test -p ghostty_vt`.
+- The instance, the pty and the models: `port/tools/checks/cargo-test terminal::`. One test of the pty: `port/tools/checks/cargo-test a_shell_runs_in_a_pty_and_its_output_reaches_the_screen`.
+- Shell integration: `port/tools/checks/cargo-test shell_integration::`, `port/tools/checks/cargo-test prompt_input::`, `port/tools/checks/cargo-test injection::`.
+- The view and the editor terminals: `port/tools/checks/cargo-test terminal_view::`, `port/tools/checks/cargo-test terminal_editor::`.
+- The extension API has no Rust test of its events. Run upstream's suites: `MOCHA_GREP='vscode API - terminal' port/tools/extensions/api-tests` and `MOCHA_GREP='vscode API - Terminal.shellIntegration' port/tools/extensions/api-tests`.
 - The typing budget: `cargo gc test --release -p app -- --ignored terminal_typing_frame_time --nocapture`, on a quiet machine ([performance.md](performance.md)).
 - After a change to `app/src/terminal/pty.rs` or `app/src/terminal/pty/conpty.rs`: `cargo gc clippy --workspace --all-targets --locked -- -D warnings` and the inventory row in [memory-safety.md](memory-safety.md).

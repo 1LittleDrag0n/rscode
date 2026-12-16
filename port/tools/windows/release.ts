@@ -1,7 +1,7 @@
 // The signing runner never launches a downloaded app. Keep the portable product.json intact until the zip is built.
 import { mkdirSync, readdirSync } from 'node:fs';
 import { resolve, join } from 'node:path';
-import { displayVersion, writeFeedEntries } from '../app-files.ts';
+import { displayVersion, writeFeedEntries } from '../package/app-files.ts';
 
 export async function release(phase: string, root: string, commit: string, ref: string) {
 	for (const arch of ['x64', 'arm64']) {

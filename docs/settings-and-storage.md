@@ -4,7 +4,7 @@ Settings are the `config` crate, storage and profiles are the `storage` crate, a
 
 ## What is where
 
-- `config/src/registry.rs::Registry`: every registered setting with its schema, scope and default. Upstream's own settings are data: `config/core-settings.json`, dumped from the reference's registry by `port/tools/dump-settings`, with `config/core-settings-stable.json` for what a stable build registers differently. The port's own settings are `config/port-settings.json`. Two sets are registered in code: the port's `update.releaseChannel` (`config/src/registry.rs::core_of_quality`) and upstream's Windows-only UNC settings (`config/src/registry.rs::windows_settings`). Extension settings come from each `contributes.configuration` and `contributes.configurationDefaults`.
+- `config/src/registry.rs::Registry`: every registered setting with its schema, scope and default. Upstream's own settings are data: `config/core-settings.json`, dumped from the reference's registry by `port/tools/generate/dump-settings`, with `config/core-settings-stable.json` for what a stable build registers differently. The port's own settings are `config/port-settings.json`. Two sets are registered in code: the port's `update.releaseChannel` (`config/src/registry.rs::core_of_quality`) and upstream's Windows-only UNC settings (`config/src/registry.rs::windows_settings`). Extension settings come from each `contributes.configuration` and `contributes.configurationDefaults`.
 - `config/src/model.rs::ConfigurationModel`: one layer, its parser with the scope filter (`config/src/model.rs::ParseFilter`), and `config/src/model.rs::compare`, which names the keys a reload touched.
 - `config/src/configuration.rs::Configuration`: the layers of one window and the merged view.
 - `config/src/service.rs::Settings`: loads the files into layers, reloads them, writes values as `configurationEditing.ts` does.
@@ -86,22 +86,22 @@ A switch (`app/src/workbench/user_data_profile.rs::change_current_profile`) stop
 
 ## Keybinding tables
 
-The default rules are data, not code: `app/src/keybindings/default-macos.json`, `app/src/keybindings/default-win.json` and `app/src/keybindings/default-linux.json` are the reference's `--export-default-keybindings` output without the built-in extensions' rows, written by `port/tools/default-keybindings`. `app/src/keybindings.rs::default_table` picks the build's `OS`: Linux on every OS that is neither macOS nor Windows. The Linux table comes from an export on a Linux host, which leaves out the rules upstream registers only behind `platform.isMacintosh` (port/notes.md "Keybindings"). A new command gets its default key from a new export, not from a hand-written row.
+The default rules are data, not code: `app/src/keybindings/default-macos.json`, `app/src/keybindings/default-win.json` and `app/src/keybindings/default-linux.json` are the reference's `--export-default-keybindings` output without the built-in extensions' rows, written by `port/tools/generate/default-keybindings`. `app/src/keybindings.rs::default_table` picks the build's `OS`: Linux on every OS that is neither macOS nor Windows. The Linux table comes from an export on a Linux host, which leaves out the rules upstream registers only behind `platform.isMacintosh` (port/notes.md "Keybindings"). A new command gets its default key from a new export, not from a hand-written row.
 
 `app/src/keybindings.rs::default_keybindings_in` orders the rules as upstream's sorter: table rows without a `weight` first, then rows by weight, command and registration order, with each extension's `contributes.keybindings` at 300 (built-in) or 400 plus its index. `app/src/keybindings.rs::user_keybindings` reads the profile's `keybindings.json`, and the resolver puts those rules over both. `app/src/workbench/keyboard.rs::load_keybindings` builds the resolver; `app/src/workbench/keyboard.rs::start_keybindings_watcher` reloads the user file 50 ms after its last change.
 
 ## Add a setting or a stored key
 
-A setting of upstream is already registered: read it with `setting` or `language_setting` under upstream's key. If the workbench keeps state derived from it, add a branch to `configuration_changed`. A setting only the port has is an entry of `config/port-settings.json` in the shape of the dump (numeric `scope` as `config/src/registry.rs::Scope`, `section` for the Settings editor) and a decision in `port/notes.md`. Do not edit `config/core-settings.json` by hand: rerun `port/tools/dump-settings`.
+A setting of upstream is already registered: read it with `setting` or `language_setting` under upstream's key. If the workbench keeps state derived from it, add a branch to `configuration_changed`. A setting only the port has is an entry of `config/port-settings.json` in the shape of the dump (numeric `scope` as `config/src/registry.rs::Scope`, `section` for the Settings editor) and a decision in `port/notes.md`. Do not edit `config/core-settings.json` by hand: rerun `port/tools/generate/dump-settings`.
 
 A stored key takes upstream's key string and upstream's `StorageScope`, written as a string to the matching field of `Workbench`. If the value must follow a profile switch, load it from `restore_profile_state`.
 
 ## Check a change
 
-- Layers, scopes, writes and their errors: `port/tools/cargo-test -p config service`, and `port/tools/cargo-test -p config profile_tests` for the application layer of a profile.
-- The registry and the models: `port/tools/cargo-test -p config registry`, `port/tools/cargo-test -p config model`.
-- JSON with comments and edits: `port/tools/cargo-test -p config json`.
-- The database, `storage.json` and profiles: `port/tools/cargo-test -p storage`.
-- Keybinding rules and the resolver: `port/tools/cargo-test keybindings::tests`. User rules over defaults in a window: `port/tools/cargo-test user_keybindings_remove_defaults_and_bind_chords`.
-- Against the reference app, after a release build: `port/tools/studio 'port/tools/settings-check configuration state'`, and `port/tools/studio 'port/tools/settings-check preferences'` for the default settings and keybindings documents.
-- After a rename: `bun port/tools/docs-check.ts`.
+- Layers, scopes, writes and their errors: `port/tools/checks/cargo-test -p config service`, and `port/tools/checks/cargo-test -p config profile_tests` for the application layer of a profile.
+- The registry and the models: `port/tools/checks/cargo-test -p config registry`, `port/tools/checks/cargo-test -p config model`.
+- JSON with comments and edits: `port/tools/checks/cargo-test -p config json`.
+- The database, `storage.json` and profiles: `port/tools/checks/cargo-test -p storage`.
+- Keybinding rules and the resolver: `port/tools/checks/cargo-test keybindings::tests`. User rules over defaults in a window: `port/tools/checks/cargo-test user_keybindings_remove_defaults_and_bind_chords`.
+- Against the reference app, after a release build: `port/tools/infra/studio 'port/tools/checks/settings-check configuration state'`, and `port/tools/infra/studio 'port/tools/checks/settings-check preferences'` for the default settings and keybindings documents.
+- After a rename: `bun port/tools/ci/docs-check.ts`.
