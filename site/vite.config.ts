@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { copyFileSync, writeFileSync } from "node:fs";
 
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
@@ -9,6 +9,8 @@ import { brandingFiles } from "./branding-files.ts";
 import { origin, publicPaths } from "./src/seo.ts";
 
 const publicDir = brandingFiles();
+copyFileSync("install.py", `${publicDir}/install`);
+copyFileSync("install.py", `${publicDir}/install.py`);
 writeFileSync(
   `${publicDir}/robots.txt`,
   `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`,

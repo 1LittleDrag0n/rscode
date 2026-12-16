@@ -83,7 +83,10 @@ function Page() {
           <p
             className={`${rise} mt-4 text-xs/[1.35] tracking-[0.005em] text-subtle [animation-delay:240ms]`}
           >
-            <a href={`${repo}#download`} className="text-fg/70 underline-offset-3 hover:underline">
+            <a
+              href={`${repo}#install-from-the-terminal`}
+              className="text-fg/70 underline-offset-3 hover:underline"
+            >
               Terminal commands
             </a>{" "}
             · Free and open source, Apache-2.0. Extensions from Open VSX.

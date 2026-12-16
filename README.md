@@ -139,6 +139,31 @@ Available logs for Claude Code, Codex and Antigravity cover 149,399 model calls 
 
 ### Install from the terminal
 
+The [interactive installer](site/install.py) detects your operating system and CPU (x64 or ARM64). It requires curl and Python 3.10+.
+
+**macOS and Linux**
+
+```sh
+curl -fsSL https://rscode.app/install | python3 -I -
+```
+
+**Windows PowerShell**
+
+```powershell
+curl.exe -fsSL https://rscode.app/install | py -3 -I -
+```
+
+The installer shows download progress and checks direct downloads against the SHA-256 digest on GitHub Releases. Set `NO_COLOR=1` to disable terminal colors.
+
+| System | Installation |
+| --- | --- |
+| macOS | Uses Homebrew when available. Otherwise, verifies the app signature and moves RSCode into Applications. |
+| Windows | Checks WinGet for the exact package, then tries Scoop. If neither is available, saves User Setup in Downloads for you to run. |
+| Linux | Uses APT on Debian 13+ and Ubuntu 24.04+, DNF on Fedora and Nix on NixOS. On other distributions, choose AppImage, DEB, RPM, Flatpak, Snap or Nix. |
+
+<details>
+<summary>Install directly with a package manager</summary>
+
 **macOS · [Homebrew](https://formulae.brew.sh/cask/rscode)**
 
 ```sh
@@ -158,8 +183,10 @@ scoop install extras/rscode
 nix run github:rokartur/rscode
 ```
 
+</details>
+
 <details>
-<summary><b>Linux</b> · Debian, Ubuntu, Fedora and other packages</summary>
+<summary><b>Linux</b> · Manual installation and other packages</summary>
 
 Download the package for your architecture. In the download directory, run the matching command with your filename in place of the x64 example. Both installers resolve dependencies and add `rscode` to your PATH.
 
