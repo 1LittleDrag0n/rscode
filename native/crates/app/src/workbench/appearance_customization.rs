@@ -10,12 +10,14 @@ use gpui::{AnyElement, Context, Div, FocusHandle, FontWeight, Keystroke, MouseBu
 
 use super::Workbench;
 use super::icon_select_box::{Grid, IconSelectBox, IconTarget, grid};
+use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView};
 use super::keybindings_editor_view::ModalHeader;
 use super::modal_editor_group::APPEARANCE_EDITOR_PATH;
 use crate::commands::Outcome;
 use crate::input_box::InputBox;
 use crate::menus::MenuAction;
+use crate::nls::localize_key;
 use crate::theme::{contrast_ratio, make_opaque};
 
 #[cfg(test)]
@@ -25,19 +27,24 @@ mod tests;
 pub(super) const ITEM_ID: &str = "appearanceCustomization.appearance";
 
 pub(super) fn item() -> MenuAction {
-    MenuAction::Command { id: ITEM_ID.into(), title: "Edit Tab...".into(), enabled: true, checked: false, alt: None }
+    MenuAction::Command { id: ITEM_ID.into(), title: localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#editTerminalTab"), "Edit Tab...").into_owned(), enabled: true, checked: false, alt: None }
+}
+
+fn preset_color_label(index: usize) -> String {
+    let (_, key, label) = PRESET_COLORS[index];
+    localize_key(Some(key), label).into_owned()
 }
 
 /// appearanceValue.ts `APPEARANCE_PRESET_COLORS`: the bright ANSI colors, by theme color id and name.
-pub const PRESET_COLORS: [(&str, &str); 8] = [
-    ("terminal.ansiBrightRed", "Red"),
-    ("terminal.ansiBrightYellow", "Yellow"),
-    ("terminal.ansiBrightGreen", "Green"),
-    ("terminal.ansiBrightCyan", "Cyan"),
-    ("terminal.ansiBrightBlue", "Blue"),
-    ("terminal.ansiBrightMagenta", "Magenta"),
-    ("terminal.ansiBrightBlack", "Gray"),
-    ("terminal.ansiBrightWhite", "White"),
+const PRESET_COLORS: [(&str, &str, &str); 8] = [
+    ("terminal.ansiBrightRed", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.red", "Red"),
+    ("terminal.ansiBrightYellow", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.yellow", "Yellow"),
+    ("terminal.ansiBrightGreen", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.green", "Green"),
+    ("terminal.ansiBrightCyan", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.cyan", "Cyan"),
+    ("terminal.ansiBrightBlue", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.blue", "Blue"),
+    ("terminal.ansiBrightMagenta", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.magenta", "Magenta"),
+    ("terminal.ansiBrightBlack", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.gray", "Gray"),
+    ("terminal.ansiBrightWhite", "vs/workbench/common/appearanceCustomization/appearanceValue#appearanceColor.white", "White"),
 ];
 
 /// appearanceCustomizationWidget.ts `presetIcons`.
@@ -230,7 +237,7 @@ impl Workbench {
         let initial_name = if same_name { titles[0].clone() } else { String::new() };
         let initial_icon = common_value(terminals.iter().map(|id| self.terminal_appearance(*id).0));
         let initial_color = common_value(terminals.iter().map(|id| self.terminal_appearance(*id).1));
-        let color_tab_stop = initial_color.as_str().and_then(|color| PRESET_COLORS.iter().position(|(id, _)| *id == color)).unwrap_or(0);
+        let color_tab_stop = initial_color.as_str().and_then(|color| PRESET_COLORS.iter().position(|(id, _, _)| *id == color)).unwrap_or(0);
         let icon_tab_stop = initial_icon.as_str().and_then(|icon| PRESET_ICONS.iter().position(|id| *id == icon)).unwrap_or(0);
 
         self.close_appearance_search();
@@ -703,7 +710,11 @@ impl Workbench {
         let preview_color = self.appearance_editor.draft_color.as_str().map(|id| self.color(id)).unwrap_or_else(|| self.color("foreground"));
         let name_focused = self.appearance_editor.name_focus.as_ref().is_some_and(|focus| focus.is_focused(window));
         let input_border = if name_focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_default() };
-        let placeholder = if self.appearance_editor.same_name { "Terminal name" } else { "Multiple names" };
+        let placeholder = if self.appearance_editor.same_name {
+            localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#terminalNamePlaceholder"), "Terminal name")
+        } else {
+            localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#terminalMixedNames"), "Multiple names")
+        };
 
         let name_field = div()
             .id("appearance-editor-name-field")
@@ -716,12 +727,12 @@ impl Workbench {
             .border_color(input_border)
             .bg(self.color("input.background"))
             .child(div().w(px(24.)).h(px(24.)).flex_none().flex().items_center().justify_center().child(self.icon(preview_icon, 16., 16., preview_color)))
-            .child(div().flex().flex_1().min_w_0().h_full().pl(px(4.)).pr(px(6.)).child(self.input_text(InputId::AppearanceName, InputLook { password: false, placeholder: Some(placeholder.into()), focused: name_focused }, cx)));
+            .child(div().flex().flex_1().min_w_0().h_full().pl(px(4.)).pr(px(6.)).child(self.input_text(InputId::AppearanceName, InputLook { password: false, placeholder: Some(placeholder.into_owned()), focused: name_focused }, cx)));
 
         let name_section = div()
             .flex()
             .flex_col()
-            .child(div().mb(px(4.)).font_weight(FontWeight::SEMIBOLD).child("Name"))
+            .child(div().mb(px(4.)).font_weight(FontWeight::SEMIBOLD).child(localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceEditorWidget#name"), "Name").into_owned()))
             .child(name_field);
 
         let keyboard_focus = self.appearance_editor.keyboard_focus;
@@ -729,7 +740,7 @@ impl Workbench {
         let color_section = div()
             .flex()
             .flex_col()
-            .child(div().mb(px(4.)).font_weight(FontWeight::SEMIBOLD).child("Color"))
+            .child(div().mb(px(4.)).font_weight(FontWeight::SEMIBOLD).child(localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceCustomizationWidget#color"), "Color").into_owned()))
             .child(div().flex().items_center().justify_between().gap(px(GAP)).children(color_row));
 
         let more_focused = keyboard_focus && self.appearance_editor.focused == FocusTarget::MoreIcons;
@@ -747,7 +758,7 @@ impl Workbench {
             .cursor_pointer()
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .when(more_focused, |button| button.border_1().border_color(self.color("focusBorder")))
-            .child("More Icons")
+            .child(localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceCustomizationWidget#moreIcons"), "More Icons").into_owned())
             .child(self.icon(chevron, 16., 16., foreground))
             .on_click(cx.listener(|workbench, _: &gpui::ClickEvent, window, cx| workbench.toggle_appearance_icons(true, window, cx)));
 
@@ -757,7 +768,7 @@ impl Workbench {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Icon"))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceCustomizationWidget#icon"), "Icon").into_owned()))
             .child(more_button);
 
         let icon_content = match self.appearance_editor.expanded_icons {
@@ -796,7 +807,9 @@ impl Workbench {
             Row::Color => {
                 let ink = self.theme.color("menu.border").unwrap_or(self.color("descriptionForeground"));
                 let swatch = div().size(px(SWATCH)).rounded_full().border_1().border_color(ink).bg(self.color(PRESET_COLORS[index].0));
-                div().size(px(CHOICE)).flex().items_center().justify_center().child(swatch)
+                // appearanceCustomizationWidget.ts `createChoice` defaults the hover to the color label.
+                let hover = self.hover_target(("appearance-color-hover", index), HoverContent::Text(preset_color_label(index)), HoverOptions::action_item());
+                div().size(px(CHOICE)).flex().items_center().justify_center().child(swatch).child(hover)
             }
             Row::Icon => self.icon(PRESET_ICONS[index], CHOICE, 16., foreground),
         };
@@ -832,9 +845,9 @@ impl Workbench {
 
     fn appearance_editor_footer(&self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let reset_enabled = self.appearance_reset_enabled();
-        let reset = self.appearance_editor_button("appearance-editor-reset", "Reset to Default", false, reset_enabled, FocusTarget::Reset, cx.listener(|workbench, _: &gpui::ClickEvent, window, cx| workbench.reset_appearance_editor_draft(window, cx)));
-        let cancel = self.appearance_editor_button("appearance-editor-cancel", "Cancel", false, true, FocusTarget::Cancel, cx.listener(|workbench, _: &gpui::ClickEvent, window, cx| workbench.close_modal_editor(window, cx)));
-        let save = self.appearance_editor_button("appearance-editor-save", "Save", true, true, FocusTarget::Save, cx.listener(|workbench, _: &gpui::ClickEvent, window, cx| workbench.save_appearance_editor(window, cx)));
+        let reset = self.appearance_editor_button("appearance-editor-reset", localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceEditorWidget#resetToDefault"), "Reset to Default").into_owned(), false, reset_enabled, FocusTarget::Reset, cx.listener(|workbench, _: &gpui::ClickEvent, window, cx| workbench.reset_appearance_editor_draft(window, cx)));
+        let cancel = self.appearance_editor_button("appearance-editor-cancel", localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceEditorWidget#cancel"), "Cancel").into_owned(), false, true, FocusTarget::Cancel, cx.listener(|workbench, _: &gpui::ClickEvent, window, cx| workbench.close_modal_editor(window, cx)));
+        let save = self.appearance_editor_button("appearance-editor-save", localize_key(Some("vs/workbench/browser/appearanceCustomization/appearanceEditor#appearanceEditor.save"), "Save").into_owned(), true, true, FocusTarget::Save, cx.listener(|workbench, _: &gpui::ClickEvent, window, cx| workbench.save_appearance_editor(window, cx)));
         let mut footer = div().flex_none().px(px(FORM_PADDING)).pb(px(FORM_PADDING)).flex().items_center().justify_end().gap(px(8.)).child(reset);
         if cfg!(target_os = "windows") {
             footer = footer.child(save).child(cancel);
@@ -847,7 +860,7 @@ impl Workbench {
     fn appearance_editor_button(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: String,
         primary: bool,
         enabled: bool,
         target: FocusTarget,

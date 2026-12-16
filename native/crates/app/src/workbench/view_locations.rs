@@ -141,7 +141,7 @@ impl Workbench {
     fn build_movable_views(&self) -> Vec<MovableView> {
         #[cfg(test)]
         MOVABLE_VIEWS_BUILDS.with(|builds| builds.set(builds.get() + 1));
-        let view = |id, name, default_container, icon| MovableView { id, name, default_container, icon };
+        let view = |id, name, default_container, icon| MovableView { id, name: super::activity_bar_menu::composite_label(id, name), default_container, icon };
         let mut views = vec![
             view(OPEN_EDITORS_VIEW, "Open Editors", EXPLORER_CONTAINER, "book"),
             view(EMPTY_VIEW, "No Folder Opened", EXPLORER_CONTAINER, "files"),
@@ -162,7 +162,7 @@ impl Workbench {
         views.extend(self.panel.views.iter().map(|panel_view| view(panel_view.view_id, panel_view.title, panel_view.id, panel_view_icon(panel_view.id))));
         for tree_view in &self.tree_views.views {
             let Some((container, icon)) = self.tree_view_default_container(&tree_view.container) else { continue };
-            views.push(view(tree_view.id, static_id(&tree_view.name), container, icon));
+            views.push(MovableView { id: tree_view.id, name: static_id(&tree_view.name), default_container: container, icon });
         }
         views
     }
@@ -578,7 +578,7 @@ impl Workbench {
         });
         self.commands.register("workbench.action.resetFocusedViewLocation", |workbench, _, window, cx| {
             let Some(view) = workbench.focused_movable_view(window).and_then(|id| workbench.movable_view(id)) else {
-                drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, "There is no view currently focused.", None, &["OK"], None, cx));
+                drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, &crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#resetFocusedView.error.noFocusedView"), "There is no view currently focused."), None, &[&crate::menus::mnemonic_menu_label(&crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#okButton"), "&&OK"))], None, cx));
                 return Outcome::done();
             };
             if workbench.view_container(&view) != view.default_container {
@@ -607,13 +607,13 @@ impl Workbench {
             return container.title.clone();
         }
         match id {
-            EXPLORER_CONTAINER => "Explorer".into(),
-            SEARCH_CONTAINER => "Search".into(),
-            SCM_CONTAINER => "Source Control".into(),
-            DEBUG_CONTAINER => "Run and Debug".into(),
-            TESTING_CONTAINER => "Testing".into(),
+            EXPLORER_CONTAINER => crate::nls::localize_in(id, "Explorer").into_owned(),
+            SEARCH_CONTAINER => crate::nls::localize_in(id, "Search").into_owned(),
+            SCM_CONTAINER => crate::nls::localize_in(id, "Source Control").into_owned(),
+            DEBUG_CONTAINER => crate::nls::localize_in(id, "Run and Debug").into_owned(),
+            TESTING_CONTAINER => crate::nls::localize_in(id, "Testing").into_owned(),
             _ if is_generated_container(id) => self.generated_container_view(id).map_or_else(String::new, |view| view.name.into()),
-            _ => self.panel.views.iter().find(|view| view.id == id).map_or_else(String::new, |view| view.title.into()),
+            _ => self.panel.views.iter().find(|view| view.id == id).map_or_else(String::new, |view| crate::nls::localize_in(id, view.title).into_owned()),
         }
     }
 
@@ -641,18 +641,18 @@ impl Workbench {
                 continue;
             }
             let location = match part {
-                Part::SideBar => "Side Bar",
-                Part::Panel => "Panel",
-                _ => "Secondary Side Bar",
+                Part::SideBar => crate::nls::localize_args("vs/workbench/browser/actions/layoutActions#sidebarContainer", "Side Bar / {0}", &[&title]),
+                Part::Panel => crate::nls::localize_args("vs/workbench/browser/actions/layoutActions#panelContainer", "Panel / {0}", &[&title]),
+                _ => crate::nls::localize_args("vs/workbench/browser/actions/layoutActions#secondarySideBarContainer", "Secondary Side Bar / {0}", &[&title]),
             };
-            entries.push(Entry::Separator(Some(format!("{location} / {title}"))));
+            entries.push(Entry::Separator(Some(location)));
             for view in shown {
                 entries.push(Entry::Item(Item { handle: views.len() as i64, label: view.name.into(), ..Item::default() }));
                 views.push(view.id);
             }
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select a View to Move".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#moveFocusedView.selectView"), "Select a View to Move").into_owned());
         input.set_items(entries);
         let picked = self.choose(input, window, cx);
         cx.spawn_in(window, async move |workbench, cx| {
@@ -686,11 +686,11 @@ impl Workbench {
     /// MoveFocusedViewAction: new entries in the locations the view is not alone in, then the other containers.
     fn move_focused_view(&mut self, view: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = view else {
-            drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, "There is no view currently focused.", None, &["OK"], None, cx));
+            drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, &crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#moveFocusedView.error.noFocusedView"), "There is no view currently focused."), None, &[&crate::menus::mnemonic_menu_label(&crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#okButton"), "&&OK"))], None, cx));
             return;
         };
         let Some(view) = self.movable_view(view) else {
-            drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, "The currently focused view is not movable.", None, &["OK"], None, cx));
+            drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, &crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#moveFocusedView.error.nonMovableView"), "The currently focused view is not movable."), None, &[&crate::menus::mnemonic_menu_label(&crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#okButton"), "&&OK"))], None, cx));
             return;
         };
         let current = self.view_container(&view);
@@ -704,8 +704,8 @@ impl Workbench {
         }
         let destinations: Vec<Destination> = destinations.into_iter().map(|(_, _, destination)| destination).collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select a Destination for the View".into());
-        input.title = Some(format!("View: Move {}", view.name));
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#moveFocusedView.selectDestination"), "Select a Destination for the View").into_owned());
+        input.title = Some(crate::nls::localize_args("vs/workbench/browser/actions/layoutActions#moveFocusedView.title", "View: Move {0}", &[view.name]));
         input.set_items(entries);
         let picked = self.choose(input, window, cx);
         cx.spawn_in(window, async move |workbench, cx| {
@@ -726,18 +726,18 @@ impl Workbench {
     /// The picks of MoveFocusedViewAction with the separator before each: "New Panel Entry" unless the view is alone
     /// in the panel (likewise the side bars), then each location's containers but the view's own. Extensions rejects
     /// added views; Testing and the extensions' containers draw only their own (port/notes.md).
-    fn move_destinations(&self, view: &MovableView, current: &'static str) -> Vec<(Option<&'static str>, String, Destination)> {
+    fn move_destinations(&self, view: &MovableView, current: &'static str) -> Vec<(Option<String>, String, Destination)> {
         let solo = self.views_in(current).len() == 1;
         let current_location = self.container_location(current);
         let mut picks = Vec::new();
-        for (part, label) in [(Part::Panel, "New Panel Entry"), (Part::SideBar, "New Side Bar Entry"), (Part::AuxiliaryBar, "New Secondary Side Bar Entry")] {
+        for (part, label) in [(Part::Panel, crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#moveFocusedView.newContainerInPanel"), "New Panel Entry")), (Part::SideBar, crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#moveFocusedView.newContainerInSidebar"), "New Side Bar Entry")), (Part::AuxiliaryBar, crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#moveFocusedView.newContainerInSidePanel"), "New Secondary Side Bar Entry"))] {
             if !(solo && current_location == part) {
-                picks.push((None, label.to_owned(), Destination::NewEntry(part)));
+                picks.push((None, label.into_owned(), Destination::NewEntry(part)));
             }
         }
         let containers = self.containers_by_location();
-        for (part, separator) in [(Part::SideBar, "Side Bar"), (Part::Panel, "Panel"), (Part::AuxiliaryBar, "Secondary Side Bar")] {
-            let mut separator = Some(separator);
+        for (part, separator) in [(Part::SideBar, crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#sidebar"), "Side Bar")), (Part::Panel, crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#panel"), "Panel")), (Part::AuxiliaryBar, crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#secondarySideBar"), "Secondary Side Bar"))] {
+            let mut separator = Some(separator.into_owned());
             for (_, id, title) in containers.iter().filter(|(location, id, _)| *location == part && *id != current) {
                 let draws_only_own_views = *id == TESTING_CONTAINER || self.tree_views.containers.iter().any(|container| container.id == *id);
                 let accepts = !draws_only_own_views || *id == view.default_container;

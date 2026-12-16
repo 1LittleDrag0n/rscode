@@ -367,3 +367,19 @@ fn the_results_tree_moves_its_focus_with_the_list_commands(cx: &mut TestAppConte
         assert_eq!((workbench.testing_view.results_selected.as_deref(), workbench.testing_view.results_subject.clone()), (Some("r1/0/c\0f\0b/message/0"), Some(message)));
     });
 }
+
+#[gpui::test]
+fn localized_empty_run_preserves_identical_provider_output(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-localized", TESTS, cx);
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/testing/browser/testResultsView/testResultsOutput": {"runNoOutput": "Brak danych wyjściowych."}
+    }));
+    workbench.update_in(cx, |workbench, _, _| {
+        add_results(workbench);
+        workbench.testing_view.results_subject = Some(InspectSubject::Task { result: "r1".into(), task: 0 });
+        assert!(workbench.terminal_output().unwrap().contains("Brak danych wyjściowych."));
+        let output = "The test run did not record any output.";
+        workbench.testing.results[0].append_output("t1", output, None, None);
+        assert_eq!(workbench.terminal_output().as_deref(), Some(output));
+    });
+}

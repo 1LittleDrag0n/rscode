@@ -213,7 +213,7 @@ impl Workbench {
             if let Some(editor) = workbench.editors.active_mut() {
                 editor.set_selection_anchor();
                 let position = editor.selection().head;
-                workbench.aria_alert(&format!("Anchor set at {}:{}", position.line + 1, position.column + 1));
+                workbench.aria_alert(&crate::nls::localize_args("vs/editor/contrib/anchorSelect/browser/anchorSelect#anchorSet", "Anchor set at {0}:{1}", &[&(position.line + 1).to_string(), &(position.column + 1).to_string()]));
                 cx.notify();
             }
             Outcome::done()

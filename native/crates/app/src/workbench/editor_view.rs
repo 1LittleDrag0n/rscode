@@ -785,7 +785,7 @@ impl Workbench {
             .child(action_icon_of(rest_icon).group_hover(action_group.clone(), |icon| icon.invisible()))
             .child(action_icon_of(action_icon).absolute().top_0().left_0().invisible().group_hover(action_group, |icon| icon.visible()))
             // The tab's ActionBar has no hover delegate, so it makes an instant one (actionbar.ts).
-            .when(sticky, |close| close.child(self.hover_target(("tab-unpin-hover", index), super::hover::HoverContent::Text("Unpin Editor".into()), super::hover::HoverOptions::managed())))
+            .when(sticky, |close| close.child(self.hover_target(("tab-unpin-hover", index), super::hover::HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorActions#unpinEditor"), "Unpin Editor").into_owned()), super::hover::HoverOptions::managed())))
             .on_click(cx.listener(move |workbench, _, window, cx| {
                 cx.stop_propagation();
                 match sticky {
@@ -3262,13 +3262,13 @@ impl Workbench {
         // editorStatus.ts `updateColumnSelectionModeElement`, `updateTabFocusModeElement` and `updateInputModeElement`: prominent entries.
         let mut items = Vec::new();
         if self.editors.active().is_some() && self.active_editor_option(&COLUMN_SELECTION) {
-            items.push(("Column Selection".to_string(), "Disable Column Selection Mode", "editor.action.toggleColumnSelection", "status.editor.columnSelectionMode"));
+            items.push((crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#columnSelectionModeEnabled"), "Column Selection").into_owned(), "Disable Column Selection Mode", "editor.action.toggleColumnSelection", "status.editor.columnSelectionMode"));
         }
         if self.tab_focus_mode() {
-            items.push(("Tab Moves Focus".to_string(), "Disable Accessibility Mode", "editor.action.toggleTabFocusMode", "status.editor.tabFocusMode"));
+            items.push((crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#tabFocusModeEnabled"), "Tab Moves Focus").into_owned(), "Disable Accessibility Mode", "editor.action.toggleTabFocusMode", "status.editor.tabFocusMode"));
         }
         if self.overtype {
-            items.push(("OVR".to_string(), "Enable Insert Mode", "editor.action.toggleOvertypeInsertMode", "status.editor.inputMode"));
+            items.push((crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#inputModeOvertype"), "OVR").into_owned(), "Enable Insert Mode", "editor.action.toggleOvertypeInsertMode", "status.editor.inputMode"));
         }
         let prominent_items = items.len();
         // A webview, extension, walkthrough or multi diff editor shows no editor status entries.
@@ -3290,7 +3290,7 @@ impl Workbench {
                         items.push(notebook_indentation(indentation));
                     }
                     items.push(eol);
-                    items.push((format!("Cell {} of {count}", index + 1), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
+                    items.push((crate::nls::localize_args("vs/workbench/contrib/notebook/browser/contrib/editorStatusBar/editorStatusBar#notebook.singleActiveCellIndicator", "Cell {0} of {1}", &[&(index + 1).to_string(), &count.to_string()]), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
                 }
             }
         } else if let Some((index, count)) = notebook_cell {
@@ -3308,7 +3308,7 @@ impl Workbench {
                 items.push(notebook_indentation(indentation));
             }
             items.extend(encoding.into_iter().chain(eol).chain(language));
-            items.push((format!("Cell {} of {count}", index + 1), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
+            items.push((crate::nls::localize_args("vs/workbench/contrib/notebook/browser/contrib/editorStatusBar/editorStatusBar#notebook.singleActiveCellIndicator", "Cell {0} of {1}", &[&(index + 1).to_string(), &count.to_string()]), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
         } else if let Some((input, notebook)) = self.editors.active().filter(|_| interactive_input).zip(self.active_notebook_editor()) {
             // An interactive window with its input focused: the input's entries (its `activeCodeEditor`), with the
             // notebook's indentation and active cell entries once it has a cell.
@@ -3322,7 +3322,7 @@ impl Workbench {
             }
             items.extend([encoding, eol, language]);
             if cells > 0 {
-                items.push((format!("Cell {} of {cells}", notebook.focus.min(cells - 1) + 1), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
+                items.push((crate::nls::localize_args("vs/workbench/contrib/notebook/browser/contrib/editorStatusBar/editorStatusBar#notebook.singleActiveCellIndicator", "Cell {0} of {1}", &[&(notebook.focus.min(cells - 1) + 1).to_string(), &cells.to_string()]), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
             }
         } else if let Some(editor) = self.editors.active().filter(|editor| editor.document().open_error.is_some()) {
             // editorStatus.ts `updateMetadataElement`: a binary editor's size; a placeholder has no text editor entries.
@@ -3356,7 +3356,22 @@ impl Workbench {
         let items = items.into_iter().enumerate().map(|(index, (label, tooltip, command, id))| {
             let compact = compact_language && Some(index) == language_index;
             // The media preview's dimensions and file size entries have neither tooltip nor command.
-            let hover = (!tooltip.is_empty()).then(|| self.hover_target(tooltip, super::hover::HoverContent::Text(tooltip.into()), super::hover::HoverOptions::status_bar()));
+            let hover = (!tooltip.is_empty()).then(|| {
+                let key = match id {
+                    "status.editor.columnSelectionMode" => "vs/workbench/browser/parts/editor/editorStatus#disableColumnSelectionMode",
+                    "status.editor.tabFocusMode" => "vs/workbench/browser/parts/editor/editorStatus#disableTabMode",
+                    "status.editor.inputMode" => "vs/workbench/browser/parts/editor/editorStatus#status.editor.enableInsertMode",
+                    "status.editor.selection" => "vs/workbench/browser/parts/editor/editorStatus#gotoLine",
+                    "notebook.status.indentation" | "status.editor.indentation" => "vs/workbench/browser/parts/editor/editorStatus#selectIndentation",
+                    "status.editor.encoding" => "vs/workbench/browser/parts/editor/editorStatus#selectEncoding",
+                    "status.editor.eol" => "vs/workbench/browser/parts/editor/editorStatus#selectEOL",
+                    "status.editor.mode" => "vs/workbench/browser/parts/editor/editorStatus#selectLanguageMode",
+                    "status.imagePreview.zoom" => "vs/workbench/contrib/mediaPreview/browser/mediaPreviewStatusBar#imagePreview.selectZoomLevel",
+                    _ => return self.hover_target(tooltip, super::hover::HoverContent::Text(tooltip.into()), super::hover::HoverOptions::status_bar()),
+                };
+                let title = crate::nls::localize_key(Some(key), tooltip).into_owned();
+                self.hover_target(tooltip, super::hover::HoverContent::Text(title), super::hover::HoverOptions::status_bar())
+            });
             let item = div()
                 .id(("editor-status", index))
                 .debug_selector(move || format!("editor-status-{command}"))
@@ -3394,10 +3409,10 @@ impl Workbench {
         });
         let mut items: Vec<(String, String, bool, gpui::AnyElement)> = items.collect();
         if let Some(language_index) = language_index {
-            let detection = self.language_detection_status_item(foreground, cx).map(|item| ("status.languageDetectionStatus".to_owned(), "Language Detection".to_owned(), false, item));
+            let detection = self.language_detection_status_item(foreground, cx).map(|item| ("status.languageDetectionStatus".to_owned(), crate::nls::localize_key(Some("vs/workbench/contrib/languageDetection/browser/languageDetection.contribution#langDetection.name"), "Language Detection").into_owned(), false, item));
             items.splice(language_index + 1..language_index + 1, detection.into_iter().chain(pinned));
             if let Some(combined) = combined {
-                items.insert(language_index, ("status.languageStatus".to_owned(), "Editor Language Status".to_owned(), false, combined));
+                items.insert(language_index, ("status.languageStatus".to_owned(), crate::nls::localize_key(Some("vs/workbench/contrib/languageStatus/browser/languageStatus#langStatus.name"), "Editor Language Status").into_owned(), false, combined));
             }
         }
         items.into_iter().filter_map(|(id, name, background, item)| self.status_bar_entry(&id, &name, None, background, item, cx)).collect()
@@ -3428,9 +3443,9 @@ impl Workbench {
         let Indentation { tab_size, insert_spaces, .. } = document.indentation;
         let indent_size = document.indentation.indent_size();
         let indentation = match (insert_spaces, tab_size == indent_size) {
-            (true, true) => format!("Spaces: {indent_size}"),
-            (true, false) => format!("Spaces: {indent_size} (Tab Size: {tab_size})"),
-            (false, _) => format!("Tab Size: {tab_size}"),
+            (true, true) => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#spacesSize", "Spaces: {0}", &[&indent_size.to_string()]),
+            (true, false) => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#spacesAndTabsSize", "Spaces: {0} (Tab Size: {1})", &[&indent_size.to_string(), &tab_size.to_string()]),
+            (false, _) => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#tabSize", "Tab Size: {0}", &[&tab_size.to_string()]),
         };
         let encoding = SUPPORTED_ENCODINGS.iter().find(|supported| supported.id == document.encoding).map_or(document.encoding.as_str(), |supported| supported.label_short);
         let eol = if document.eol == "\r\n" { "CRLF" } else { "LF" };
@@ -3565,13 +3580,13 @@ fn selection_label(editor: &OpenEditor) -> String {
         let Position { line, column } = selection.head;
         let visible = crate::editor::logical_visible_column(&document.lines[line], column, document.indentation.tab_size);
         return match selected {
-            0 => format!("Ln {}, Col {}", line + 1, visible + 1),
-            _ => format!("Ln {}, Col {} ({selected} selected)", line + 1, visible + 1),
+            0 => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#singleSelection", "Ln {0}, Col {1}", &[&(line + 1).to_string(), &(visible + 1).to_string()]),
+            _ => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#singleSelectionRange", "Ln {0}, Col {1} ({2} selected)", &[&(line + 1).to_string(), &(visible + 1).to_string(), &selected.to_string()]),
         };
     }
     match selected {
-        0 => format!("{} selections", editor.selections.len()),
-        _ => format!("{} selections ({selected} characters selected)", editor.selections.len()),
+        0 => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#multiSelection", "{0} selections", &[&editor.selections.len().to_string()]),
+        _ => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorStatus#multiSelectionRange", "{0} selections ({1} characters selected)", &[&editor.selections.len().to_string(), &selected.to_string()]),
     }
 }
 

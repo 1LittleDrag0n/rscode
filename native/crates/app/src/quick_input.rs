@@ -441,7 +441,7 @@ impl QuickInput {
     /// The title bar text: `getTitle()`, the title with its step.
     pub fn title_text(&self) -> String {
         let steps = match (self.step, self.total_steps) {
-            (Some(step), Some(total)) => format!("{step}/{total}"),
+            (Some(step), Some(total)) => crate::nls::localize_args("vs/platform/quickinput/browser/quickInput#quickInput.steps", "{0}/{1}", &[&step.to_string(), &total.to_string()]),
             (Some(step), None) => step.to_string(),
             _ => String::new(),
         };
@@ -461,8 +461,8 @@ impl QuickInput {
         match self.kind {
             Kind::QuickPick | Kind::Widget => prompt.cloned(),
             Kind::InputBox => Some(match prompt {
-                Some(prompt) => format!("{prompt} (Press 'Enter' to confirm or 'Escape' to cancel)"),
-                None => "Press 'Enter' to confirm your input or 'Escape' to cancel".to_owned(),
+                Some(prompt) => crate::nls::localize_args("vs/platform/quickinput/browser/quickInput#inputModeEntryDescription", "{0} (Press 'Enter' to confirm or 'Escape' to cancel)", &[prompt]),
+                None => crate::nls::localize_key(Some("vs/platform/quickinput/browser/quickInput#inputModeEntry"), "Press 'Enter' to confirm your input or 'Escape' to cancel").into_owned(),
             }),
         }
     }

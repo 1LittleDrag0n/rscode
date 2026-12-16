@@ -376,7 +376,7 @@ impl Workbench {
             "content",
             json!({
                 "contents": html,
-                "title": "Notebook webview content",
+                "title": crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/view/renderers/backLayerWebView#webview title"), "Notebook webview content"),
                 "options": { "allowMultipleAPIAcquire": true, "allowScripts": true, "allowForms": true },
                 "state": null,
                 "cspSource": "'self' https://*.vscode-cdn.net",
@@ -500,9 +500,9 @@ impl Workbench {
                 "notebook-cell-output-line-height": format!("{output_line_height}px"),
                 "notebook-cell-output-max-height": format!("{}px", output_line_height * line_limit + 2.),
                 "notebook-cell-output-font-family": output_font,
-                "notebook-cell-markup-empty-content": "Empty markdown cell, double-click or press enter to edit.",
-                "notebook-cell-renderer-not-found-error": "No renderer found for '$0'",
-                "notebook-cell-renderer-fallbacks-exhausted": "Could not render content for '$0'",
+                "notebook-cell-markup-empty-content": crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/view/renderers/backLayerWebView#notebook.emptyMarkdownPlaceholder"), "Empty markdown cell, double-click or press enter to edit."),
+                "notebook-cell-renderer-not-found-error": crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/view/renderers/backLayerWebView#notebook.error.rendererNotFound"), "No renderer found for '$0'"),
+                "notebook-cell-renderer-fallbacks-exhausted": crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/view/renderers/backLayerWebView#notebook.error.rendererFallbacksExhausted"), "Could not render content for '$0'"),
                 "notebook-markup-font-family": self.setting("notebook.markup.fontFamily").as_str().unwrap_or_default(),
             },
             "renderOptions": {
@@ -1260,7 +1260,7 @@ impl Workbench {
     fn notebook_toolbar(&self, model: &NotebookModel, window: &Window, cx: &mut Context<Self>) -> Div {
         let foreground = self.color("foreground");
         let icon_color = self.color("icon.foreground");
-        let button = |id: &'static str, icon: &'static str, label: &str, command: &'static str, args: Vec<Value>, cx: &mut Context<Self>| {
+        let button = |id: &'static str, icon: &'static str, label: String, command: &'static str, args: Vec<Value>, cx: &mut Context<Self>| {
             div()
                 .id(id)
                 .h(px(22.))
@@ -1272,7 +1272,7 @@ impl Workbench {
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                 .child(self.badge_icon(icon, 16., icon_color))
-                .child(label.to_owned())
+                .child(label)
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                     drop(workbench.execute_command(command, args.clone(), window, cx));
                 }))
@@ -1282,7 +1282,7 @@ impl Workbench {
         let kernel = self.host.notebooks.kernels.resolve(&model.view_type, &model.uri_string()).map(|kernel| kernel.label.clone());
         let (kernel_icon, kernel_label) = match self.notebook_views.running_sources.get(&model.uri_string()) {
             Some(action) => ("sync~spin", action.clone()),
-            None => ("server-environment", kernel.unwrap_or("Select Kernel".into())),
+            None => ("server-environment", kernel.unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#select"), "Select Kernel").into_owned())),
         };
         let toolbar = div().h(px(TOOLBAR_HEIGHT)).flex_none().px(px(8.)).flex().items_center().gap(px(4.)).text_size(px(13.)).text_color(foreground);
         // The interactive window's and REPL editor's toolbar (`MenuId.InteractiveToolbar`): its `navigation` items on the
@@ -1295,13 +1295,14 @@ impl Workbench {
             let execution = self.active_notebook_execution();
             let running = execution.as_ref().is_some_and(|(_, _, _, running)| !running.is_empty());
             let interruptible = self.host.notebooks.kernels.resolve(&model.view_type, &model.uri_string()).is_some_and(|kernel| kernel.supports_interrupt);
+            let interrupt_label = crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/executeActions#notebookActions.interruptNotebook"), "Interrupt").into_owned();
             let interrupt = match running && interruptible {
-                true => button("notebook-interrupt", "primitive-square", "Interrupt", "notebook.interruptExecution", Vec::new(), cx),
-                false => div().id("notebook-interrupt").h(px(22.)).px(px(4.)).flex().items_center().gap(px(4.)).opacity(0.4).child(self.icon("primitive-square", 16., 16., icon_color)).child("Interrupt"),
+                true => button("notebook-interrupt", "primitive-square", interrupt_label, "notebook.interruptExecution", Vec::new(), cx),
+                false => div().id("notebook-interrupt").h(px(22.)).px(px(4.)).flex().items_center().gap(px(4.)).opacity(0.4).child(self.icon("primitive-square", 16., 16., icon_color)).child(interrupt_label),
             };
             let mut items: Vec<(String, f32, gpui::AnyElement)> = vec![("navigation/execute".into(), 0., interrupt.into_any_element())];
             if running && context.get("activeEditor") == Some(&json!("workbench.editor.interactive")) {
-                items.push(("navigation".into(), 10., self.command_button("notebook.revealRunningCell", "Go to Running Cell".into(), Vec::new(), icon_color, cx).into_any_element()));
+                items.push(("navigation".into(), 10., self.command_button("notebook.revealRunningCell", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/executeActions#revealRunningCell"), "Go to Running Cell").into_owned(), Vec::new(), icon_color, cx).into_any_element()));
             }
             for item in self.menus.iter().filter(|item| item.menu == crate::menus::MenuId::InteractiveToolbar && item.group.starts_with("navigation") && item.when.as_ref().is_none_or(|when| when.evaluate(&context))) {
                 let crate::menus::Entry::Command { id, .. } = &item.entry else { continue };
@@ -1309,17 +1310,17 @@ impl Workbench {
             }
             items.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
             let toolbar = toolbar.children(items.into_iter().map(|(_, _, element)| element));
-            return toolbar.child(div().flex_1()).child(button("notebook-kernel", kernel_icon, &kernel_label, "_notebook.selectKernel", Vec::new(), cx));
+            return toolbar.child(div().flex_1()).child(button("notebook-kernel", kernel_icon, kernel_label, "_notebook.selectKernel", Vec::new(), cx));
         }
         toolbar
-            .child(button("notebook-insert-code", "add", "Code", "notebook.cell.insertCodeCellBelowAndFocusContainer", Vec::new(), cx))
-            .child(button("notebook-insert-markdown", "add", "Markdown", "notebook.cell.insertMarkdownCellBelow", Vec::new(), cx))
+            .child(button("notebook-insert-code", "add", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/insertCellActions#notebookActions.menu.insertCode.ontoolbar"), "Code").into_owned(), "notebook.cell.insertCodeCellBelowAndFocusContainer", Vec::new(), cx))
+            .child(button("notebook-insert-markdown", "add", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/insertCellActions#notebookActions.menu.insertMarkdown.ontoolbar"), "Markdown").into_owned(), "notebook.cell.insertMarkdownCellBelow", Vec::new(), cx))
             // notebookToolbar.css: 8px item margins around the separator, as measured in the reference.
             .child(div().ml(px(4.)).mr(px(2.)).w(px(1.)).h(px(16.)).bg(self.color("menu.separatorBackground")))
-            .child(button("notebook-run-all", "run-all", "Run All", "notebook.execute", Vec::new(), cx))
+            .child(button("notebook-run-all", "run-all", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/executeActions#notebookActions.executeNotebook"), "Run All").into_owned(), "notebook.execute", Vec::new(), cx))
             .children(self.notebook_toolbar_more(window, cx).map(|more| more.ml(px(4.))))
             .child(div().flex_1())
-            .child(button("notebook-kernel", kernel_icon, &kernel_label, "_notebook.selectKernel", Vec::new(), cx))
+            .child(button("notebook-kernel", kernel_icon, kernel_label, "_notebook.selectKernel", Vec::new(), cx))
     }
 
     /// notebookCellList.ts: the cells at their tops less the scroll, the webview placed over the list.
@@ -1551,7 +1552,7 @@ impl Workbench {
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 drop(workbench.execute_command("notebook.cell.execute", vec![json!({ "start": index, "end": index + 1 }), uri.clone()], window, cx));
             }))
-            .child(self.hover_target(("notebook-run-cell-hover", row.handle as usize), HoverContent::Text("Execute Cell".into()), HoverOptions::mouse()));
+            .child(self.hover_target(("notebook-run-cell-hover", row.handle as usize), HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/executeActions#notebookActions.execute"), "Execute Cell").into_owned()), HoverOptions::mouse()));
         // The interactive window's and REPL editor's `cellExecuteToolbar` (`MenuId.InteractiveCellExecute`) is empty.
         let composite = self.host.notebooks.interactives.iter().any(|interactive| interactive.notebook == model.uri_string());
         let dropdown_open = self.context_menu.is_some() && self.notebook_views.views.get(&tab).is_some_and(|view| view.run_menu == Some(row.handle));
@@ -1589,7 +1590,7 @@ impl Workbench {
     fn insert_toolbar(&self, tab: u32, row: &CellRow, cx: &mut Context<Self>) -> Div {
         let group = gpui::SharedString::from(format!("notebook-insert-{}", row.handle));
         let handle = row.handle;
-        let button = |id: &'static str, label: &str, command: &'static str, cx: &mut Context<Self>| {
+        let button = |id: &'static str, label: String, command: &'static str, cx: &mut Context<Self>| {
             div()
                 .id((id, handle as usize))
                 .h(px(layout::BOTTOM_TOOLBAR_HEIGHT + 2.))
@@ -1604,7 +1605,7 @@ impl Workbench {
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                 .child(self.icon("add", 14., 14., self.color("icon.foreground")))
-                .child(label.to_owned())
+                .child(label)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                     workbench.focus_notebook_cell(tab, handle, false, window, cx);
@@ -1630,8 +1631,8 @@ impl Workbench {
                     .group_hover(group, |style| style.visible())
                     .flex()
                     .gap(px(8.))
-                    .child(button("notebook-insert-code-below", "Code", "notebook.cell.insertCodeCellBelow", cx))
-                    .child(button("notebook-insert-markdown-below", "Markdown", "notebook.cell.insertMarkdownCellBelow", cx)),
+                    .child(button("notebook-insert-code-below", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/insertCellActions#notebookActions.menu.insertCode"), "Code").into_owned(), "notebook.cell.insertCodeCellBelow", cx))
+                    .child(button("notebook-insert-markdown-below", crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/insertCellActions#notebookActions.menu.insertMarkdown"), "Markdown").into_owned(), "notebook.cell.insertMarkdownCellBelow", cx)),
             )
     }
 

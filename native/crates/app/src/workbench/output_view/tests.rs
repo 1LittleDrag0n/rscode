@@ -182,6 +182,14 @@ fn a_quiet_reveal_offers_the_channel_in_the_status_bar(cx: &mut TestAppContext) 
         Some((entry.text.clone(), entry.tooltip.clone(), entry.command.clone(), entry.align_left))
     });
     assert_eq!(entry, Some(("$(output)".into(), Some("Show hello Output Channel".into()), Some(json!(format!("workbench.action.output.show.{}", id.as_str().unwrap()))), false)));
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/api/browser/mainThreadOutputService": { "status.showOutputTooltip": "Pokaż kanał {0}" }
+    }));
+    workbench.update(cx, |workbench, _| {
+        workbench.show_output_channel_quietly("example", "hello {0}");
+        let entry = workbench.status_entries.iter().find(|entry| entry.entry_id == "status.view.showQuietly").unwrap();
+        assert_eq!(entry.tooltip.as_deref(), Some("Pokaż kanał hello {0}"));
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }
 

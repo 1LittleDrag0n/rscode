@@ -563,7 +563,7 @@ fn the_workspace_watermark_fills_up_from_the_other_entries(cx: &mut TestAppConte
     use super::super::editor_group_watermark::OTHER_ENTRIES;
     let registered = workbench.read_with(cx, |workbench, _| OTHER_ENTRIES.iter().filter(|entry| workbench.commands.get(entry.1).is_some()).count());
     assert_eq!(registered, 5, "every other entry's command is registered");
-    assert!(OTHER_ENTRIES.contains(&("Start Debugging", "workbench.action.debug.start", "run")));
+    assert!(OTHER_ENTRIES.contains(&("Start Debugging", "workbench.action.debug.start", "run", "vs/workbench/browser/parts/editor/editorGroupWatermark#watermark.startDebugging")));
 }
 
 /// editorDropTarget.ts `dropIntoPromptElement`: a drag over the middle of a group with a code editor says how to drop

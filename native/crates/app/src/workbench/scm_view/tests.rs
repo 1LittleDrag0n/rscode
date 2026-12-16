@@ -654,3 +654,20 @@ fn the_horizontal_activity_bar_shows_scm_count_and_progress(cx: &mut TestAppCont
     });
     assert!(badge(cx).is_none());
 }
+
+#[gpui::test]
+fn scm_input_keeps_gits_localized_hint_and_substitutes_the_configured_binding(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-hint", cx);
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/scm/browser/scm.contribution": { "scmChanges": "Zmiany" }
+    }));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let binding = crate::keybindings::Item::new(crate::keybindings::parse_keybinding("f8"), "scm.acceptInput", None, None, false);
+        workbench.set_user_keybindings(vec![binding]);
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/Changes"), window, cx));
+        drop(workbench.handle_scm_request("$setInputBoxPlaceholder", &[json!(0), json!("Wiadomość na Changes ({0})")], window, cx));
+        let input = &workbench.active_scm_provider().unwrap().input;
+        assert_eq!(workbench.scm_input_placeholder(&input.placeholder), "Wiadomość na Changes (F8)");
+        assert_eq!(workbench.scm_input_placeholder("Changes"), "Changes");
+    });
+}

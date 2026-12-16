@@ -413,7 +413,7 @@ impl Workbench {
             _ if in_chord_mode => {
                 let mode = if resolution == Resolution::NoMatchingKb { "multi-chord mode" } else { "chord mode" };
                 self.log_keybinding(&format!("+ Leaving {mode}: Nothing bound to \"{}, {}\".", self.chord_labels(), chord.label()));
-                let message = format!("The key combination ({}, {}) is not a command.", self.chord_labels(), chord.label());
+                let message = crate::nls::localize_args("vs/platform/keybinding/common/abstractKeybindingService#missing.chord", "The key combination ({0}, {1}) is not a command.", &[&self.chord_labels(), &chord.label()]);
                 self.show_status(message, Duration::from_secs(10), window, cx);
                 self.leave_chord_mode(cx);
                 cx.stop_propagation();
@@ -535,8 +535,8 @@ impl Workbench {
     pub(super) fn chord_status(&self) -> Option<String> {
         match self.keybindings.chords.len() {
             0 => None,
-            1 => Some(format!("({}) was pressed. Waiting for second key of chord...", self.chord_labels())),
-            _ => Some(format!("({}) was pressed. Waiting for next key of chord...", self.chord_labels())),
+            1 => Some(crate::nls::localize_args("vs/platform/keybinding/common/abstractKeybindingService#first.chord", "({0}) was pressed. Waiting for second key of chord...", &[&self.chord_labels()])),
+            _ => Some(crate::nls::localize_args("vs/platform/keybinding/common/abstractKeybindingService#next.chord", "({0}) was pressed. Waiting for next key of chord...", &[&self.chord_labels()])),
         }
     }
 

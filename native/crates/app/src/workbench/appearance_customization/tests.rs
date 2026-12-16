@@ -52,7 +52,7 @@ fn the_edit_tab_item_replaces_change_color_change_icon_and_rename_in_place() {
 /// terminalActions.test.ts "offers the shared bright presets": appearanceValue.ts `APPEARANCE_PRESET_COLORS`.
 #[test]
 fn terminals_offer_the_shared_bright_presets() {
-    let palette: Vec<String> = PRESET_COLORS.iter().map(|(id, label)| format!("{id} {label}")).collect();
+    let palette: Vec<String> = PRESET_COLORS.iter().enumerate().map(|(index, (id, _, _))| format!("{id} {}", super::preset_color_label(index))).collect();
     assert_eq!(
         palette,
         [
@@ -362,4 +362,16 @@ fn a_terminal_editor_tab_menu_opens_edit_tab_and_clicks_more_icons_and_save(cx: 
         assert!(!workbench.appearance_editor.open);
         assert_eq!(workbench.terminal_view.instance(id).unwrap().launch.color.as_deref(), Some("terminal.ansiBrightGreen"));
     });
+}
+
+#[test]
+fn localized_appearance_labels_keep_action_and_color_ids() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/terminal/browser/terminalActions": { "editTerminalTab": "Rediger fane..." },
+        "vs/workbench/common/appearanceCustomization/appearanceValue": { "appearanceColor.gray": "Grå" }
+    }));
+    assert!(matches!(super::item(), MenuAction::Command { id, title, .. } if id == "appearanceCustomization.appearance" && title == "Rediger fane..."));
+    assert_eq!(super::preset_color_label(6), "Grå");
+    assert_eq!(PRESET_COLORS[6].0, "terminal.ansiBrightBlack");
+    assert_eq!(super::preset_color_label(0), "Red");
 }

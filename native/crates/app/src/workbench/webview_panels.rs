@@ -330,7 +330,7 @@ impl Workbench {
     /// Runs each render: the active panel's webview exists, the others hide or are released, and a webview
     /// gives the keyboard back once GPUI focused one of its own elements.
     pub(super) fn update_webview_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.update_webview_views();
+        self.update_webview_views(cx);
         self.sync_media_fullscreen();
         let visible_views = self.visible_webview_views();
         let visible_editors = self.visible_editor_documents();
@@ -366,14 +366,14 @@ impl Workbench {
             self.create_webview(&handle, window, cx);
         }
         for handle in revived {
-            self.revive_webview_panel(&handle);
+            self.revive_webview_panel(&handle, cx);
         }
         self.update_editor_insets(window, cx);
     }
 
     /// mainThreadWebviewPanels.ts revivers of a restored panel that shows: without a serializer of its view type the
     /// extension activates (`onWebviewPanel:<viewType>`); with one, the host fills the panel in `$deserializeWebviewPanel`.
-    fn revive_webview_panel(&mut self, handle: &str) {
+    fn revive_webview_panel(&mut self, handle: &str, cx: &mut Context<Self>) {
         let Some((group, _)) = self.webview_editor_group(handle) else { return };
         let position = self.groups_in_grid_order().iter().position(|id| *id == group);
         let index = self.webview_panels.panels.iter().position(|panel| panel.handle == handle).expect("a shown panel");
@@ -406,7 +406,28 @@ impl Workbench {
             "active": active,
         });
         let args = vec![json!(handle), json!(panel.view_type), init, json!(position)];
-        self.host.send("ExtHostWebviewPanels", "$deserializeWebviewPanel", args);
+        let answer = self.host.call("ExtHostWebviewPanels", "$deserializeWebviewPanel", args);
+        Self::watch_webview_resolution(handle.to_owned(), panel.view_type.clone(), answer, cx);
+    }
+
+    /// mainThreadWebviewPanels.ts and mainThreadWebviewViews.ts both replace a failed view with the error page.
+    pub(super) fn watch_webview_resolution(handle: String, view_type: String, answer: futures::channel::oneshot::Receiver<Result<Value, Value>>, cx: &mut Context<Self>) {
+        cx.spawn(async move |workbench, cx| {
+            if let Ok(Err(_)) = answer.await {
+                let _ = workbench.update(cx, |workbench, _| workbench.show_resolve_failure(&handle, &view_type));
+            }
+        }).detach();
+    }
+
+    /// mainThreadWebviews.ts `getWebviewResolvedFailedContent`.
+    pub(super) fn show_resolve_failure(&mut self, handle: &str, view_type: &str) {
+        let Some(panel) = self.webview_panel_mut(handle) else { return };
+        let message = crate::nls::localize_args("vs/workbench/api/browser/mainThreadWebviews#errorMessage", "An error occurred while loading view: {0}", &[view_type]);
+        let escaped = message.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;");
+        panel.html = format!(
+            "<!DOCTYPE html>\n\t\t<html>\n\t\t\t<head>\n\t\t\t\t<meta http-equiv=\"Content-type\" content=\"text/html;charset=UTF-8\">\n\t\t\t\t<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';\">\n\t\t\t</head>\n\t\t\t<body>{escaped}</body>\n\t\t</html>"
+        );
+        panel.update_content();
     }
 
     /// mainThreadWebviewPanels.ts `getUnavailableExtension`: the extension of a restored panel without a reviver of
@@ -1364,10 +1385,15 @@ mod tests {
         assert!(sent("$activateByEvent").iter().any(|args| args[0] == "onWebviewPanel:preview"));
         request("$registerSerializer", vec![json!("preview")], cx);
         workbench.update_in(cx, |workbench, window, cx| workbench.update_webview_panels(window, cx));
-        let deserialize = sent("$deserializeWebviewPanel");
-        assert_eq!(deserialize.len(), 1);
+        let mut requests = host.try_iter().filter(|message| message.method == "$deserializeWebviewPanel");
+        let request = requests.next().unwrap();
+        assert!(requests.next().is_none());
         let handle = workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels[0].handle.clone());
-        assert_eq!(deserialize[0], vec![json!(handle), json!("preview"), json!({ "title": "Preview", "state": { "page": 2 }, "panelOptions": { "enableFindWidget": true, "retainContextWhenHidden": false }, "webviewOptions": { "enableScripts": true, "enableFindWidget": true, "retainContextWhenHidden": false }, "active": true }), json!(0)]);
+        assert_eq!(request.args, vec![json!(handle), json!("preview"), json!({ "title": "Preview", "state": { "page": 2 }, "panelOptions": { "enableFindWidget": true, "retainContextWhenHidden": false }, "webviewOptions": { "enableScripts": true, "enableFindWidget": true, "retainContextWhenHidden": false }, "active": true }), json!(0)]);
+        let _pack = crate::nls::test_pack::set(json!({ "vs/workbench/api/browser/mainThreadWebviews": { "errorMessage": "Fehler beim Laden von {0}" } }));
+        request.reply.unwrap().send(Err(json!({ "message": "failed" }))).unwrap();
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels[0].html.contains("<body>Fehler beim Laden von preview</body>")));
     }
 
     /// mainThreadWebviewPanels.test.ts "fails restoring a webview whose extension is not available instead of waiting

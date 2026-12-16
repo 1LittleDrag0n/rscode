@@ -64,7 +64,7 @@ fn cell_entries(cell: &CellSource) -> Vec<(u8, String)> {
         false => line,
     };
     let preview = preview.trim();
-    vec![(NON_HEADER_LEVEL, if preview.is_empty() { "empty cell".to_owned() } else { preview.to_owned() })]
+    vec![(NON_HEADER_LEVEL, if preview.is_empty() { crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewModel/notebookOutlineEntryFactory#empty"), "empty cell").into_owned() } else { preview.to_owned() })]
 }
 
 /// `getMarkdownHeadersInCellFallbackToHtmlTags`: the top level headings, else the first `<hN>` tag.

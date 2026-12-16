@@ -143,14 +143,14 @@ impl Workbench {
             }
             None if editor.document().scheme == super::extension_editor::EXTENSION_EDITOR_SCHEME => self.extension_editor_name(&editor.document().path),
             None if editor.document().scheme == super::welcome_page::WALKTHROUGH_SCHEME => self.walkthrough_editor_name(&editor.document().path),
-            None if editor.document().scheme == super::disassembly_view::DISASSEMBLY_SCHEME => "Disassembly".into(),
+            None if editor.document().scheme == super::disassembly_view::DISASSEMBLY_SCHEME => crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/disassemblyViewInput#disassemblyInputName"), "Disassembly").into_owned(),
             None if editor.document().scheme == super::terminal_editor::TERMINAL_EDITOR_SCHEME => self.terminal_editor_name(&editor.document().path),
             None if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME => match editor.document().path.to_str() {
-                Some(super::modal_editor_group::SETTINGS_EDITOR_PATH) => "Settings".into(),
-                Some(super::modal_editor_group::PROFILES_EDITOR_PATH) => "Profiles".into(),
-                Some(super::modal_editor_group::WORKSPACE_TRUST_EDITOR_PATH) => "Workspace Trust".into(),
-                Some(super::modal_editor_group::APPEARANCE_EDITOR_PATH) => "Edit Terminal Tab".into(),
-                _ => "Keyboard Shortcuts".into(),
+                Some(super::modal_editor_group::SETTINGS_EDITOR_PATH) => crate::nls::localize_key(Some("vs/workbench/services/preferences/common/preferencesEditorInput#settingsEditor2InputName"), "Settings").into_owned(),
+                Some(super::modal_editor_group::PROFILES_EDITOR_PATH) => crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#userDataProfiles"), "Profiles").into_owned(),
+                Some(super::modal_editor_group::WORKSPACE_TRUST_EDITOR_PATH) => crate::nls::localize_key(Some("vs/workbench/services/workspaces/browser/workspaceTrustEditorInput#workspaceTrustEditorInputName"), "Workspace Trust").into_owned(),
+                Some(super::modal_editor_group::APPEARANCE_EDITOR_PATH) => crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#editTerminalTabTitle"), "Edit Terminal Tab").into_owned(),
+                _ => crate::nls::localize_key(Some("vs/workbench/services/preferences/browser/keybindingsEditorInput#keybindingsInputName"), "Keyboard Shortcuts").into_owned(),
             },
             None => super::preferences::editor_label(&editor.document())
                 .or_else(|| self.diff_name(editor))

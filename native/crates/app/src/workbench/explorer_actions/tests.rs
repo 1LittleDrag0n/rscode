@@ -1442,3 +1442,44 @@ fn key_context_reuses_cached_explorer_rows_without_disk_reads(cx: &mut TestAppCo
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The focused item's available editors (`explorerResourceAvailableEditorIds`), resolved and read several times.
+fn editor_ids(workbench: &gpui::Entity<Workbench>, reads: usize, cx: &mut VisualTestContext) -> (Vec<serde_json::Value>, usize) {
+    workbench.update_in(cx, |workbench, window, _| {
+        let before = workbench.explorer.editor_ids_lookups.get();
+        let ids = (0..reads).map(|_| workbench.key_context(window)["explorerResourceAvailableEditorIds"].clone()).collect();
+        (ids, workbench.explorer.editor_ids_lookups.get() - before)
+    })
+}
+
+/// explorerView.ts `setContextKeys` asks the editor resolver for the focused item's editors when the focus moves
+/// (`onFocusChanged`), not on every read of the keys: a frame takes the key context about ten times.
+#[gpui::test]
+fn the_focused_item_s_editors_are_resolved_once_per_focus(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-editor-ids-once", cx);
+    for item in ["a.txt", "sub", "a.txt"] {
+        select(&workbench, &dir.join(item), cx);
+        let (ids, lookups) = editor_ids(&workbench, 5, cx);
+        assert_eq!(ids, vec![json!("default"); 5], "{item}");
+        assert!(lookups <= 1, "{item}: {lookups} lookups for 5 reads of one focus");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// explorerView.ts `onContextMenu` sets the keys again before the menu shows: an editor registered while the item kept
+/// the focus is in the menu's `explorerResourceAvailableEditorIds`.
+#[gpui::test]
+fn the_context_menu_resolves_the_focused_item_s_editors_again(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-editor-ids-menu", cx);
+    let file = dir.join("a.txt");
+    select(&workbench, &file, cx);
+    assert_eq!(editor_ids(&workbench, 1, cx).0, [json!("default")]);
+    let editor = json!({ "id": "test.textEditor", "displayName": "Test Text Editor", "providerDisplayName": "Test", "selector": [{ "filenamePattern": "*.txt" }], "priority": { "editor": "option", "diff": "option" } });
+    workbench.update(cx, |workbench, _| {
+        workbench.profile_storage.lock().unwrap().set("memento/customEditors", json!({ "editors": [editor] }).to_string());
+        workbench.restore_custom_editors_memento();
+    });
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_explorer_context_menu(Some(&file), gpui::Point::default(), window, cx));
+    assert_eq!(editor_ids(&workbench, 1, cx).0, [json!("default,test.textEditor")]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

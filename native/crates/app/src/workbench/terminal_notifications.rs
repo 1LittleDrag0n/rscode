@@ -66,7 +66,7 @@ impl Workbench {
     fn show_osc99_notification(&mut self, id: u32, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
         let mut notification = Notification::new(if shown.warning { Severity::Warning } else { Severity::Info }, shown.message);
         notification.id = shown.id.as_ref().map(|id| format!("terminal.osc99.{id}"));
-        notification.source = Some("Terminal".into());
+        notification.source = Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/notification/browser/terminalNotificationHandler#terminalNotificationSource"), "Terminal").into_owned());
         notification.source_id = Some("terminal".into());
         if let Some(priority) = shown.priority {
             notification.priority = priority;
@@ -75,8 +75,8 @@ impl Workbench {
             notification.primary.push(Action { id: format!("terminal.osc99.button.{index}"), label: label.clone(), run: Run::Reply(index as u64 + 1) });
         }
         notification.secondary = vec![
-            Action { id: "terminal.osc99.dismiss".into(), label: "Dismiss".into(), run: Run::Reply(DISMISS) },
-            Action { id: "terminal.osc99.disable".into(), label: "Disable Terminal Notifications".into(), run: Run::Reply(DISABLE) },
+            Action { id: "terminal.osc99.dismiss".into(), label: crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/notification/browser/terminalNotificationHandler#terminalNotificationDismiss"), "Dismiss").into_owned(), run: Run::Reply(DISMISS) },
+            Action { id: "terminal.osc99.disable".into(), label: crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/notification/browser/terminalNotificationHandler#terminalNotificationDisable"), "Disable Terminal Notifications").into_owned(), run: Run::Reply(DISABLE) },
         ];
         let Some(key) = self.notify(notification) else { return };
         let (sender, receiver) = futures::channel::oneshot::channel();

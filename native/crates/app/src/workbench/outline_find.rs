@@ -207,7 +207,7 @@ impl Workbench {
             OutlineChildren::Elements => any_match(&outline.groups[0].children),
             OutlineChildren::Groups => outline.groups.iter().any(|group| query.matches(&group.label).is_some() || any_match(&group.children)),
         };
-        (!found).then(|| "No results found.".to_string())
+        (!found).then(|| crate::nls::localize_key(Some("vs/base/browser/ui/tree/abstractTree#not found"), "No results found.").into_owned())
     }
 
     pub(super) fn outline_find_widget(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {

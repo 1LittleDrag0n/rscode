@@ -290,6 +290,29 @@ fn clicking_a_text_setting_input_focuses_it_and_writes_typed_text(cx: &mut TestA
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.settings_editor.value_focus.is_focused(window)));
 }
 
+#[test]
+fn translated_filter_preserves_query_and_copied_setting_json() {
+    let _pack = crate::nls::test_pack::set(serde_json::json!({
+        "vs/workbench/contrib/preferences/browser/settingsSearchMenu": { "modifiedSettingsSearch": "Zmienione" }
+    }));
+    let actions = super::filter_menu_actions("@modified");
+    let crate::menus::MenuAction::Command { id, title, checked, .. } = &actions[0] else { panic!() };
+    assert_eq!(title, "Zmienione");
+    assert!(*checked);
+    assert_eq!(super::apply_filter_action("font", id), "font @modified");
+    assert_eq!(super::setting_as_json("editor.fontFamily", &serde_json::json!("Modified")), r#""editor.fontFamily": "Modified""#);
+}
+
+#[test]
+fn translated_layout_scope_preserves_the_language_name() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/preferences/browser/settingsEditorSettingIndicators": { "layout": "Układ" }
+    }));
+    assert_eq!(scope_label("layout"), "Układ");
+    assert_eq!(scope_label("layout:Rust"), "Rust > Układ");
+    assert_eq!(scope_label("workspace"), "Workspace");
+}
+
 /// The settings of named layouts in a map, as the application storage holds them.
 #[derive(Default)]
 struct LayoutStore(Mutex<std::collections::HashMap<String, String>>);

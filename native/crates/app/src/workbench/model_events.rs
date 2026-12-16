@@ -44,9 +44,9 @@ impl Workbench {
         }
     }
 
-    /// `model_content_changed` for an edit the active editor made from its own input (a key, an editor command, a
-    /// click): the parts that show the editor draw again (`notify_active_editor_parts`), all of them when the
-    /// change shows elsewhere too.
+    /// `model_content_changed` for an edit made through the active editor: from its own input (a key, an editor
+    /// command, a click, a snippet) or an extension's TextEditor (mainThreadEditor.ts `applyEdits`): the parts that
+    /// show the editor draw again (`notify_active_editor_parts`), all of them when the change shows elsewhere too.
     pub(super) fn editor_content_changed(&mut self, change: Option<ContentChanged>, cursor: Cursor, cx: &mut Context<Self>) {
         match self.announce_model_change(change, cursor, cx) {
             Some(true) => self.notify_active_editor_parts(cx),
@@ -64,8 +64,9 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `cursor_position_changed` for a move the active editor made from its own input (a key, an editor command, a
-    /// click): the parts that show the editor draw again (`notify_active_editor_parts`).
+    /// `cursor_position_changed` for a move made through the active editor: from its own input (a key, an editor
+    /// command, a click) or an extension's TextEditor (mainThreadEditor.ts `setSelections`): the parts that show the
+    /// editor draw again (`notify_active_editor_parts`).
     pub(super) fn editor_cursor_changed(&mut self, cursor: Cursor, cx: &mut Context<Self>) {
         self.editor_content_changed(None, cursor, cx);
     }

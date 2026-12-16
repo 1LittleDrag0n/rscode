@@ -645,7 +645,7 @@ impl Workbench {
         let mut entries = Vec::new();
         for (index, pair) in pairs.iter().enumerate() {
             let description = match (pair.is_overridden, pair.is_absolute) {
-                (true, absolute) => format!("(Overridden) {}", crate::quick_input::path_label(&pair.cwd, Some(&workspace).filter(|_| !absolute))),
+                (true, absolute) => crate::nls::localize_args("vs/workbench/contrib/terminal/browser/terminalActions#workbench.action.terminal.overriddenCwdDescription", "(Overridden) {0}", &[&crate::quick_input::path_label(&pair.cwd, Some(&workspace).filter(|_| !absolute))]),
                 (false, _) => pair.cwd.parent().map(|parent| crate::quick_input::path_label(parent, Some(&workspace))).unwrap_or_default(),
             };
             let label = pair.folder.name.clone();
@@ -653,7 +653,7 @@ impl Workbench {
             entries.push(Entry::Item(Item { handle: index as i64, label, description, file_icon: Some(pair.cwd.clone()), root_folder_icon: true, ..Item::default() }));
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select current working directory for new terminal".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#workbench.action.terminal.newWorkspacePlaceholder"), "Select current working directory for new terminal").into_owned());
         input.match_on_description = true;
         input.set_items(entries);
         let picked = self.choose(input, window, cx);
@@ -1022,7 +1022,7 @@ impl Workbench {
     /// terminalInstance.ts `_onProcessExit`: a non-zero exit shows its message, then the instance goes.
     pub(super) fn terminal_process_exited(&mut self, id: u32, code: Option<i32>, window: &mut Window, cx: &mut Context<Self>) {
         let task_wait = self.task_process_exited(id, code, window, cx);
-        if let Some(wait @ (WaitOnExit::Message(_) | WaitOnExit::Wait)) = task_wait {
+        if let Some(wait @ (WaitOnExit::Message { .. } | WaitOnExit::Wait)) = task_wait {
             let colors = TerminalColors::new(&self.theme);
             let Some(instance) = self.terminal_view.instance_mut(id) else { return };
             // node-pty reports exit code 0 for a process a signal ended.
@@ -1030,7 +1030,8 @@ impl Workbench {
                 instance.process(format!("\r\n{}", crate::terminal::format_message_for_terminal(&message)).as_bytes(), &colors);
             }
             // `taskShellIntegrationWaitOnExitSequence`: D with the exit code ends the command before the message.
-            if let WaitOnExit::Message(message) = wait {
+            if let WaitOnExit::Message { key, english } = wait {
+                let message = crate::nls::localize_key(Some(key), english);
                 let message = format!("\x1b]633;D;{}\x07{message}", code.unwrap_or(0));
                 instance.process(crate::terminal::format_message_for_terminal(&message).as_bytes(), &colors);
             }
@@ -1172,8 +1173,12 @@ impl Workbench {
         let contributed = sort(self.contributed_terminal_profiles().into_iter().map(ProfilePick::Contributed).collect());
         let mut entries = Vec::new();
         let mut picks = Vec::new();
-        for (separator, section) in [("profiles", shell(configured)), ("contributed", contributed), ("detected", shell(detected))] {
-            if section.is_empty() && separator != "contributed" {
+        for (separator, section, show_empty) in [
+            (crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalProfileQuickpick#terminalProfiles"), "profiles"), shell(configured), false),
+            (crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalProfileQuickpick#ICreateContributedTerminalProfileOptions"), "contributed"), contributed, true),
+            (crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalProfileQuickpick#terminalProfiles.detected"), "detected"), shell(detected), false),
+        ] {
+            if section.is_empty() && !show_empty {
                 continue;
             }
             entries.push(Entry::Separator(Some(separator.into())));
@@ -1184,7 +1189,7 @@ impl Workbench {
                         handle,
                         label: format!("$({}) {}", profile.icon.as_deref().unwrap_or("terminal"), profile.name),
                         description: Some(profile_description(profile)),
-                        buttons: vec![Button { handle: 0, codicon: Some("gear".into()), tooltip: Some("Configure Terminal Profile".into()), ..Button::default() }],
+                        buttons: vec![Button { handle: 0, codicon: Some("gear".into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalProfileQuickpick#createQuickLaunchProfile"), "Configure Terminal Profile").into_owned()), ..Button::default() }],
                         ..Item::default()
                     },
                     // `ThemeIcon.fromString` for `$(id)`, else `fromId`; an id with no icon falls back to `terminal`.
@@ -1198,7 +1203,7 @@ impl Workbench {
             }
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some(if set_default { "Select your default terminal profile" } else { "Select the terminal profile to create" }.into());
+        input.placeholder = Some(if set_default { crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalProfileQuickpick#terminal.integrated.chooseDefaultProfile"), "Select your default terminal profile") } else { crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalProfileQuickpick#terminal.integrated.selectProfileToCreate"), "Select the terminal profile to create") }.into());
         input.set_items(entries);
         let id = self.quick_inputs.add(input, Owner::Terminal(TerminalInput::Profiles { profiles: picks, set_default, in_editor }));
         self.show_quick_input(id, window, cx);
@@ -1208,7 +1213,7 @@ impl Workbench {
     fn show_terminal_rename(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(instance) = self.terminal_view.instance(id) else { return };
         let mut input = QuickInput::new(0, Kind::InputBox);
-        input.prompt = Some("Enter terminal name".into());
+        input.prompt = Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#workbench.action.terminal.rename.prompt"), "Enter terminal name").into_owned());
         input.set_value(instance.title());
         let id = self.quick_inputs.add(input, Owner::Terminal(TerminalInput::Rename(id)));
         self.show_quick_input(id, window, cx);
@@ -1227,7 +1232,7 @@ impl Workbench {
         entries.push(Entry::Item(Item { handle: colors.len() as i64, label: "Reset to default".into(), ..Item::default() }));
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.match_on_description = true;
-        input.placeholder = Some("Select a color for the terminal".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalInstance#changeColor"), "Select a color for the terminal").into_owned());
         input.set_items(entries);
         let quick_input = self.quick_inputs.add(input, Owner::Terminal(TerminalInput::Color { instance: id, colors }));
         self.show_quick_input(quick_input, window, cx);
@@ -1237,7 +1242,7 @@ impl Workbench {
     /// terminalInstance.ts `changeIcon`: iconPicker.ts `IconPicker.pickIcons` in a quick widget titled "Change icon".
     fn show_terminal_icon_picker(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
         let mut input = QuickInput::new(0, Kind::Widget);
-        input.title = Some("Change icon".into());
+        input.title = Some(crate::nls::localize_key(Some("vs/workbench/services/userDataProfile/browser/iconPicker#changeIcon"), "Change icon").into_owned());
         let quick_input = self.quick_inputs.add(input, Owner::Terminal(TerminalInput::Icon));
         self.show_quick_input(quick_input, window, cx);
         self.show_icon_select_box(super::icon_select_box::IconTarget::Terminal(id), window, cx);
@@ -1284,7 +1289,7 @@ impl Workbench {
                 }
             }
             (Event::ChangeValue(value), TerminalInput::ProfileName { existing, .. }) => {
-                let message = existing.contains(&value).then(|| "A terminal profile already exists with that name".to_owned());
+                let message = existing.contains(&value).then(|| crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalProfileQuickpick#terminalProfileAlreadyExists"), "A terminal profile already exists with that name").into_owned());
                 let Some(input) = self.quick_inputs.get_mut(id) else { return };
                 input.severity = if message.is_some() { Severity::Error } else { Severity::Ignore };
                 input.validation_message = message;
@@ -1343,7 +1348,7 @@ impl Workbench {
         let configured = self.setting(&profiles::setting("profiles"));
         let existing: Vec<String> = configured.as_object().map(|profiles| profiles.keys().cloned().collect()).unwrap_or_default();
         let mut input = QuickInput::new(0, Kind::InputBox);
-        input.prompt = Some("Enter terminal profile name".into());
+        input.prompt = Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalProfileQuickpick#enterTerminalProfileName"), "Enter terminal profile name").into_owned());
         input.set_value(profile.name.clone());
         let id = self.quick_inputs.add(input, Owner::Terminal(TerminalInput::ProfileName { profile, existing }));
         self.show_quick_input(id, window, cx);
@@ -1604,20 +1609,20 @@ impl Workbench {
                     workbench.show_terminal_more_actions(window, cx);
                 }
             }))
-            .child(self.hover_target("terminal-more-actions-hover", super::hover::HoverContent::Text("Views and More Actions...".into()), super::hover::HoverOptions::action_item()))
+            .child(self.hover_target("terminal-more-actions-hover", super::hover::HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/browser/parts/compositePart#viewsAndMoreActions"), "Views and More Actions...").into_owned()), super::hover::HoverOptions::action_item()))
     }
 
     fn show_terminal_more_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let command = |id: &str, title: &str| MenuAction::Command { id: format!("workbench.action.terminal.{id}"), title: title.into(), enabled: true, checked: false, alt: None };
         let actions = vec![
-            command("scrollToPreviousCommand", "Scroll to Previous Command"),
-            command("scrollToNextCommand", "Scroll to Next Command"),
-            command("clear", "Clear Terminal"),
-            command("runActiveFile", "Run Active File"),
-            command("runSelectedText", "Run Selected Text"),
+            command("scrollToPreviousCommand", &crate::nls::localize_key(Some("vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.scrollToPreviousCommand"), "Scroll to Previous Command")),
+            command("scrollToNextCommand", &crate::nls::localize_key(Some("vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.scrollToNextCommand"), "Scroll to Next Command")),
+            command("clear", &crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.clearLong"), "Clear Terminal")),
+            command("runActiveFile", &crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.runActiveFile"), "Run Active File")),
+            command("runSelectedText", &crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.runSelectedText"), "Run Selected Text")),
             MenuAction::Separator,
-            command("goToRecentDirectory", "Go to Recent Directory..."),
-            command("runRecentCommand", "Run Recent Command..."),
+            command("goToRecentDirectory", &crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/history/browser/terminal.history.contribution#workbench.action.terminal.goToRecentDirectory"), "Go to Recent Directory...")),
+            command("runRecentCommand", &crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/history/browser/terminal.history.contribution#workbench.action.terminal.runRecentCommand"), "Run Recent Command...")),
         ];
         let anchor = self.terminal_view.more_actions_bounds.get();
         self.show_context_menu_right_aligned(actions, anchor, window, cx);
@@ -1690,7 +1695,7 @@ impl Workbench {
             crate::terminal::PasteCheck::Ask { count, preview } => (count, preview),
         };
         let (message, detail) = crate::terminal::paste_prompt(count, &preview);
-        let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, gpui::PromptLevel::Warning, &message, Some(&detail), &crate::terminal::PASTE_BUTTONS, Some("Do not ask me again"), cx);
+        let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, gpui::PromptLevel::Warning, &message, Some(&detail), &crate::terminal::paste_buttons().each_ref().map(|label| label.as_ref()), Some(&crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/clipboard/browser/terminalClipboard#doNotAskAgain"), "Do not ask me again")), cx);
         let (done, pending) = oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
             let text = match answer.await {
@@ -1721,7 +1726,7 @@ impl Workbench {
             return;
         };
         if !on_disk {
-            return self.notify_warning("Only files on disk can be run in the terminal");
+            return self.notify_warning(crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#workbench.action.terminal.runActiveFile.noFile"), "Only files on disk can be run in the terminal"));
         }
         let id = self.active_or_create_terminal(window, cx);
         let instance = self.terminal_view.instance_mut(id).expect("just made active");

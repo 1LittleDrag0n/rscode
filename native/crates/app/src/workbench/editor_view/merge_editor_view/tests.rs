@@ -90,6 +90,18 @@ fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppCo
         (name, result.document().lines.join("\n"), unhandled, result.selection().head)
     });
     assert_eq!(name, "Merging: result.txt");
+    {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/mergeEditor/browser/mergeEditorInput": {"name": "Scalanie: {0}"},
+            "vs/workbench/contrib/mergeEditor/browser/view/conflictActions": {"accept": "Akceptuj {0}"}
+        }));
+        workbench.read_with(cx, |workbench, _| {
+            let merge = workbench.editors.active_merge().unwrap();
+            assert_eq!(merge.name(), "Scalanie: result.txt");
+            let actions = super::input_actions(merge, merge.model.as_ref().unwrap(), Input::One, 0, true);
+            assert_eq!(actions[0].0, "Akceptuj Incoming");
+        });
+    }
     assert_eq!(cursor, Position::new(0, 0), "the reset leaves the result's cursor at Ln 1, Col 1");
     assert!(cx.debug_bounds("editor-status-workbench.action.editor.changeEOL").is_some(), "the result's status entries show");
     assert!(cx.debug_bounds("editor-status-workbench.action.editor.changeEncoding").is_none(), "`toEditorWithEncodingSupport` of a merge editor is null");

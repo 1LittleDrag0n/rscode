@@ -67,7 +67,7 @@ impl MergeInput {
 
     /// `MergeEditorInput.getName`.
     pub fn name(&self) -> String {
-        format!("Merging: {}", self.result.name())
+        crate::nls::localize_args("vs/workbench/contrib/mergeEditor/browser/mergeEditorInput#name", "Merging: {0}", &[&self.result.name()])
     }
 
     /// mainThreadEditorTabs.ts `_buildTabObject` of a `MergeEditorInput`: a `TextMergeInput` tab keyed by its result.

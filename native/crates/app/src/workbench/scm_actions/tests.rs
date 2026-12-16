@@ -540,3 +540,24 @@ fn scm_repositories_sorted_by_path_keep_nested_ones_after_their_parent(cx: &mut 
     });
     assert_eq!(order, [2, 1, 0]);
 }
+
+#[test]
+fn scm_menus_use_the_owning_views_keys() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/scm/browser/scmViewPane": {
+            "repositorySingleSelectionMode": "Wybierz jedno repozytorium",
+            "setTreeViewMode": "Drzewo zmian"
+        },
+        "vs/workbench/contrib/scm/browser/scmHistoryViewPane": { "setTreeViewMode": "Drzewo historii" },
+        "vs/workbench/contrib/scm/browser/scm.contribution": { "open in integrated terminal": "Otwórz w zintegrowanym terminalu" }
+    }));
+    let items = super::menu_items();
+    let has = |menu, title: &str| items.iter().any(|item| item.menu == menu && item.title == title);
+    for menu in [MenuId::ScmRepositories, MenuId::ScmSourceControlTitle] {
+        assert!(has(menu, "Wybierz jedno repozytorium"));
+        assert!(has(menu, "Select Multiple Repositories"));
+    }
+    assert!(has(MenuId::ScmViewSort, "Drzewo zmian"));
+    assert!(has(MenuId::ScmHistoryTitle, "Drzewo historii"));
+    assert!(has(MenuId::ScmSourceControl, "Otwórz w zintegrowanym terminalu"));
+}

@@ -707,7 +707,7 @@ impl Workbench {
                     entry_id: format!("status.scm.{index}"),
                     extension_id: None,
                     id: format!("status.scm.{index}"),
-                    name: "Source Control".into(),
+                    name: crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/activity#status.scm"), "Source Control").into_owned(),
                     text: command["title"].as_str().unwrap_or_default().to_string(),
                     tooltip: Some(tooltip),
                     command: command["id"].as_str().map(|id| json!({ "id": id, "arguments": command["arguments"] })),
@@ -1076,12 +1076,19 @@ impl Workbench {
                 more.rounded(px(4.))
                     .cursor_pointer()
                     .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        workbench.show_context_menu_actions(secondary.clone(), &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
-                    }))
-                    .child(self.hover_target(gpui::SharedString::from(format!("scm-repository-more-hover-{menu:?}-{handle}")), HoverContent::Text("More Actions...".into()), HoverOptions::action_item())),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            workbench.show_context_menu_actions(secondary.clone(), &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
+                        }),
+                    )
+                    .child(self.hover_target(
+                        gpui::SharedString::from(format!("scm-repository-more-hover-{menu:?}-{handle}")),
+                        HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()),
+                        HoverOptions::action_item(),
+                    )),
             );
         }
         let count = provider.count();
@@ -1130,6 +1137,16 @@ impl Workbench {
         }
     }
 
+    /// scmInput.ts `getPlaceholderText`: Git's sourceControl.ts already localized the template.
+    fn scm_input_placeholder(&self, template: &str) -> String {
+        if !template.contains("{0}") {
+            return template.to_owned();
+        }
+        let binding = self.keybindings.resolver.lookup_primary_keybinding("scm.acceptInput", &self.context_keys);
+        let label = binding.map(|item| crate::keybindings::label(&item.keybinding));
+        template.replace("{0}", label.as_deref().unwrap_or(if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" }))
+    }
+
     /// scmViewPane.ts `InputRenderer`: the input editor with its placeholder (`{0}` the commit key), 2px border radius
     /// and `input.*` colors, and the validation message under it.
     /// One input box edits the focused repository's input; another repository's input shows its value until a click
@@ -1137,8 +1154,7 @@ impl Workbench {
     fn scm_input_row(&self, provider: &Provider, level: usize, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let editing = self.scm.focused == Some(provider.handle);
         let focused = editing && self.scm.input_focus.is_focused(window);
-        // scmViewPane.ts `getPlaceholderValue`: `{0}` is the Cmd+Enter label, the provider's placeholder else "Message ({0} to commit)".
-        let placeholder = provider.input.placeholder.replace("{0}", "\u{2318}Enter");
+        let placeholder = self.scm_input_placeholder(&provider.input.placeholder);
         let border = match (focused, &provider.input.validation) {
             (_, Some((_, 0))) => self.theme.color("inputValidation.errorBorder"),
             (_, Some((_, 1))) => self.theme.color("inputValidation.warningBorder"),

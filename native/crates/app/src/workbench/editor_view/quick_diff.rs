@@ -609,17 +609,17 @@ impl Workbench {
         let pattern = self.setting("scm.diffDecorationsGutterPattern");
         let gutter_background = self.color("editorGutter.background");
         let mut lane = div().absolute().top_0().left(px(left)).h(px(metrics.line_height)).w(px(width)).opacity(opacity);
-        let mut tooltip = "";
+        let mut tooltip = std::borrow::Cow::Borrowed("");
         for (change, primary) in decorations {
             let glyph = match change.kind {
                 ChangeKind::Delete => {
-                    tooltip = "Removed lines";
+                    tooltip = crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/quickDiffDecorator#diffDeleted"), "Removed lines");
                     let color = self.color(if primary { "editorGutter.deletedBackground" } else { "editorGutter.deletedSecondaryBackground" });
                     div().absolute().left_0().top(px(deleted_glyph_top(&change, metrics.line_height))).child(deleted_triangle(color))
                 }
                 kind => {
                     let added = kind == ChangeKind::Add;
-                    tooltip = if added { "Added lines" } else { "Changed lines" };
+                    tooltip = if added { crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/quickDiffDecorator#diffAdded"), "Added lines") } else { crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/quickDiffDecorator#diffModified"), "Changed lines") };
                     let key = match (added, primary) {
                         (true, true) => "editorGutter.addedBackground",
                         (true, false) => "editorGutter.addedSecondaryBackground",

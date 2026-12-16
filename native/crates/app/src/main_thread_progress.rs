@@ -48,7 +48,7 @@ impl ProgressTask {
     /// `updateNotification`'s `titleAndMessage`.
     fn title_and_message(&self) -> Option<String> {
         match (&self.title, &self.step_message) {
-            (Some(title), Some(message)) => Some(format!("{title}: {message}")),
+            (Some(title), Some(message)) => Some(crate::nls::localize_args("vs/workbench/services/progress/browser/progressService#progress.text2", "{0}: {1}", &[title, message])),
             (title, message) => title.clone().or_else(|| message.clone()),
         }
     }
@@ -76,7 +76,7 @@ impl Workbench {
         };
         let cancellable = match &options["cancellable"] {
             Value::String(label) => Some(label.clone()),
-            Value::Bool(true) => Some("Cancel".to_owned()),
+            Value::Bool(true) => Some(crate::nls::localize_key(Some("vs/workbench/services/progress/browser/progressService#cancel"), "Cancel").into_owned()),
             _ => None,
         };
         let task = ProgressTask {
@@ -198,7 +198,11 @@ impl Workbench {
             notification.primary.push(Action { id: "progress.cancel".into(), label: label.clone(), run: Run::Reply(0) });
         }
         if let Some(id) = &task.extension_id {
-            notification.secondary.push(Action { id: id.clone(), label: "Manage Extension".into(), run: Run::Command("_extensions.manage".into(), vec![json!(id)]) });
+            notification.secondary.push(Action {
+                id: id.clone(),
+                label: crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadProgress#manageExtension"), "Manage Extension").into(),
+                run: Run::Command("_extensions.manage".into(), vec![json!(id)]),
+            });
         }
         let Some(key) = self.notify(notification) else { return };
         let (sender, receiver) = oneshot::channel();
@@ -242,17 +246,25 @@ impl Workbench {
         let message = task.window_message.as_deref().map(strip_icons);
         let (text, tooltip) = match (title, message, &task.source) {
             (Some(title), Some(message), source) => {
-                let text = format!("{title}: {message}");
-                (text.clone(), source.as_ref().map_or(text, |source| format!("[{source}] {title}: {message}")))
+                let text = crate::nls::localize_args("vs/workbench/services/progress/browser/progressService#progress.text2", "{0}: {1}", &[&title, &message]);
+                (
+                    text.clone(),
+                    source
+                        .as_ref()
+                        .map_or(text, |source| crate::nls::localize_args("vs/workbench/services/progress/browser/progressService#progress.title3", "[{0}] {1}: {2}", &[source, &title, &message])),
+                )
             }
-            (Some(text), None, source) | (None, Some(text), source) => (text.clone(), source.as_ref().map_or(text.clone(), |source| format!("[{source}]: {text}"))),
+            (Some(text), None, source) | (None, Some(text), source) => (
+                text.clone(),
+                source.as_ref().map_or(text.clone(), |source| crate::nls::localize_args("vs/workbench/services/progress/browser/progressService#progress.title2", "[{0}]: {1}", &[source, &text])),
+            ),
             (None, None, _) => return None,
         };
         Some(StatusEntry {
             entry_id: "status.progress".into(),
             extension_id: None,
             id: "status.progress".into(),
-            name: "Progress Message".into(),
+            name: crate::nls::localize_key(Some("vs/workbench/services/progress/browser/progressService#status.progress"), "Progress Message").into(),
             text,
             tooltip: Some(strip_icons(&tooltip).trim().to_owned()),
             command: Some(json!("notifications.showList")),

@@ -316,8 +316,8 @@ impl Workbench {
         }
         let find = &mut self.explorer.find;
         find.message = match (result.matches.is_empty(), hit_max_results) {
-            (true, _) => Some("No results found.".to_string()),
-            (false, true) => Some("The result set only contains a subset of all matches. Be more specific in your search to narrow down the results.".to_string()),
+            (true, _) => Some(crate::nls::localize_key(Some("vs/base/browser/ui/tree/abstractTree#not found"), "No results found.").into_owned()),
+            (false, true) => Some(crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/views/explorerViewer#searchMaxResultsWarning"), "The result set only contains a subset of all matches. Be more specific in your search to narrow down the results.").into_owned()),
             (false, false) => None,
         };
         find.session = true;

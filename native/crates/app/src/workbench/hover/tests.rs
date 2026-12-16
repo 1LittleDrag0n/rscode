@@ -1074,3 +1074,22 @@ fn hover_links_take_the_hover_link_color_only_when_it_is_set(cx: &mut TestAppCon
     let rgb = gpui::rgb;
     assert_eq!(colors, [[rgb(0x123456), rgb(0x654321), rgb(0x123456)], [rgb(0xabcdef), rgb(0xabcdef), rgb(0x123456)]]);
 }
+
+#[test]
+fn action_titles_use_the_command_and_state_before_adding_shortcuts() {
+    use super::action_title;
+
+    let _pack = crate::nls::test_pack::set(serde_json::json!({
+        "vs/workbench/contrib/files/browser/views/explorerView": {"createNewFile": "Nowy plik..."},
+        "vs/workbench/browser/parts/editor/editor.contribution": {"navigate.next.label": "Następna zmiana"},
+        "vs/workbench/contrib/preferences/browser/keybindingsEditor": {"editKeybindingLabel": "Zmień", "addKeybindingLabel": "Dodaj"},
+        "vs/workbench/contrib/markers/browser/messages": {"markers.panel.title.problems": "Problemy"}
+    }));
+    assert_eq!(action_title("workbench.files.action.createFileFromExplorer", "New File..."), "Nowy plik...");
+    assert_eq!(action_title("workbench.action.compareEditor.nextChange", "Next Change"), "Następna zmiana");
+    assert_eq!(action_title("keybindings.editor.defineKeybinding", "Change Keybinding"), "Zmień");
+    assert_eq!(action_title("keybindings.editor.defineKeybinding", "Add Keybinding"), "Dodaj");
+    assert_eq!(action_title("workbench.actions.view.problems", "Problems"), "Problemy");
+    assert_eq!(action_title("extension.example", "New File..."), "New File...");
+    assert_eq!(action_title("workbench.action.compareEditor.previousChange", "Previous Change"), "Previous Change");
+}

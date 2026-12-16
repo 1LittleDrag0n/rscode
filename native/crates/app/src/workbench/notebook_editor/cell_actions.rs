@@ -177,7 +177,7 @@ impl Workbench {
             .when(open, |chevron| chevron.bg(self.color("toolbar.activeBackground")))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
-            .child(self.hover_target(("notebook-cell-run-dropdown-hover", handle as usize), HoverContent::Text("More...".into()), HoverOptions::mouse()))
+            .child(self.hover_target(("notebook-cell-run-dropdown-hover", handle as usize), HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/view/cellParts/codeCellRunToolbar#notebook.moreRunActionsLabel"), "More...").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 if let Some(view) = workbench.notebook_views.views.get_mut(&tab) {
@@ -232,7 +232,7 @@ impl Workbench {
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
-            .child(self.hover_target(("notebook-cell-toolbar-more-hover", handle as usize), HoverContent::Text("More Actions...".into()), HoverOptions::mouse()))
+            .child(self.hover_target(("notebook-cell-toolbar-more-hover", handle as usize), HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 let Some(model) = workbench.host.notebooks.model(&notebook) else { return };
@@ -266,7 +266,7 @@ impl Workbench {
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
-            .child(self.hover_target("notebook-toolbar-more-hover", HoverContent::Text("More Actions...".into()), HoverOptions::mouse()))
+            .child(self.hover_target("notebook-toolbar-more-hover", HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 let context = workbench.notebook_toolbar_context(window);
@@ -605,7 +605,7 @@ impl Workbench {
         }
         let cells: Vec<&notebook::Cell> = indices.iter().map(|index| &model.cells[*index]).collect();
         if cells.iter().any(|cell| cell.kind != cells[0].kind) {
-            self.notify_warning("Cannot join cells of different kinds");
+            self.notify_warning(crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/controller/cellOperations#notebookActions.joinSelectedCells"), "Cannot join cells of different kinds"));
             return;
         }
         let mut data = self.cell_data(cells[0]);

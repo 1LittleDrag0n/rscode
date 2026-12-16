@@ -216,6 +216,14 @@ fn a_dirty_document_backs_up_and_opens_from_its_backup(cx: &mut TestAppContext) 
     answer(create, json!({ "editable": true }), cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().any(|editor| editor.is_dirty())));
 
+    // A provider can reopen the document from backup but fail to restore its view.
+    {
+        let _pack = crate::nls::test_pack::set(json!({ "vs/workbench/api/browser/mainThreadWebviews": { "errorMessage": "Nie udało się wczytać {0}." } }));
+        next(&receiver, "$resolveCustomEditor").reply.unwrap().send(Err(json!({ "message": "failed" }))).unwrap();
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels.iter().any(|panel| panel.html.contains("<body>Nie udało się wczytać test.edit.</body>"))));
+    }
+
     // Reverting the restored document drops its backup.
     workbench.update_in(cx, |workbench, _, cx| {
         let index = workbench.editors.editors.iter().position(|editor| editor.is_dirty()).unwrap();

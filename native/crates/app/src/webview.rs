@@ -229,7 +229,14 @@ impl Webview {
     /// `theme_data`; `icons` the arrow-up, arrow-down and close codicons as SVG markup.
     pub fn show_find(&self, styles: &Value, icons: [String; 3]) {
         self.native.take_keyboard();
-        self.native.evaluate(&format!("({FIND_SCRIPT})({styles}, {}).show()", json!(icons)));
+        let labels = json!({
+            "placeholder": crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/find/simpleFindWidget#placeholder.find"), "Find"),
+            "find": crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/find/simpleFindWidget#label.find"), "Find"),
+            "previous": crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/find/simpleFindWidget#label.previousMatchButton"), "Previous Match"),
+            "next": crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/find/simpleFindWidget#label.nextMatchButton"), "Next Match"),
+            "close": crate::nls::localize_key(Some("vs/workbench/contrib/codeEditor/browser/find/simpleFindWidget#label.closeButton"), "Close"),
+        });
+        self.native.evaluate(&format!("({FIND_SCRIPT})({styles}, {}, {labels}).show()", json!(icons)));
     }
 
     pub fn hide_find(&self) {
@@ -746,7 +753,7 @@ const RESTORE_SELECTION_SCRIPT: &str = r#"(() => {
 /// input box styles of defaultInputBoxStyles. Electron's `findInFrame` becomes the content window's `find`, which
 /// selects the match instead of highlighting every one. Called with the theme data and the three icons; answers
 /// `globalThis.__vscodeFind`, made once per host page.
-const FIND_SCRIPT: &str = r#"(theme, icons) => {
+const FIND_SCRIPT: &str = r#"(theme, icons, labels) => {
   const setTheme = element => {
     for (const [variable, value] of Object.entries(theme.styles)) {
       element.style.setProperty(`--${variable}`, value);
@@ -787,8 +794,8 @@ const FIND_SCRIPT: &str = r#"(theme, icons) => {
   const inputBox = element('div', 'monaco-inputbox');
   const ibwrapper = element('div', 'ibwrapper');
   const input = element('input', 'input');
-  input.placeholder = 'Find';
-  input.setAttribute('aria-label', 'Find');
+  input.placeholder = labels.placeholder;
+  input.setAttribute('aria-label', labels.find);
   input.spellcheck = false;
   ibwrapper.appendChild(input);
   inputBox.appendChild(ibwrapper);
@@ -850,9 +857,9 @@ const FIND_SCRIPT: &str = r#"(theme, icons) => {
       search(previous);
     },
   };
-  const prev = button('Previous Match', icons[0], () => search(true));
-  const next = button('Next Match', icons[1], () => search(false));
-  button('Close', icons[2], () => find.hide());
+  const prev = button(labels.previous, icons[0], () => search(true));
+  const next = button(labels.next, icons[1], () => search(false));
+  button(labels.close, icons[2], () => find.hide());
   updateButtons(false);
   wrapper.appendChild(part);
   document.body.appendChild(wrapper);

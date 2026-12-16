@@ -296,7 +296,7 @@ pub(super) fn extract_selection(uri: Uri) -> (Option<Value>, Uri) {
 /// outside the trusted domains asks first.
 async fn validate(workbench: &WeakEntity<Workbench>, target: &Target, uri: &Uri, options: &OpenOptions, cx: &mut AsyncWindowContext) -> bool {
     if uri.scheme == "command" && options.allow_commands && options.from_workspace {
-        let message = json!({ "message": "Running a command from a link requires trusting this workspace." });
+        let message = json!({ "message": crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/trustedDomainsValidator#commandWorkspaceTrust"), "Running a command from a link requires trusting this workspace.") });
         let Ok(trust) = workbench.update_in(cx, |workbench, window, cx| workbench.request_workspace_trust(&message, window, cx)) else { return false };
         let answer = match trust {
             Outcome::Ready(answer) => answer,
@@ -316,8 +316,14 @@ async fn validate(workbench: &WeakEntity<Workbench>, target: &Target, uri: &Uri,
         return true;
     }
     let (detail, custom) = external_link_prompt(target, uri);
-    let buttons = ["Open", "Copy", "Configure Trusted Domains", "Cancel"];
-    let message = format!("Do you want {} to open the external website?", crate::product::name_long());
+    let buttons = [
+        crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/trustedDomainsValidator#open"), "&&Open"),
+        crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/trustedDomainsValidator#copy"), "&&Copy"),
+        crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/trustedDomainsValidator#configureTrustedDomains"), "Configure &&Trusted Domains"),
+        crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel"),
+    ];
+    let buttons = buttons.each_ref().map(|label| label.as_ref());
+    let message = crate::nls::localize_args("vs/workbench/contrib/url/browser/trustedDomainsValidator#openExternalLinkAt", "Do you want {0} to open the external website?", &[crate::product::name_long()]);
     let Ok(answer) = workbench.update_in(cx, |_, window, cx| {
         // A detail longer than 1,000 characters uses the custom dialog: a native message box does not scroll.
         match custom {
@@ -385,15 +391,21 @@ async fn configure_trusted_domains(workbench: &WeakEntity<Workbench>, trusted: V
     let domain_end = segments[segments.len().saturating_sub(2)..].join(".");
     let is_number = |text: &str| !text.is_empty() && text.chars().all(|char| char.is_ascii_digit());
     let is_ip = segments.len() == 4 && segments.iter().all(|segment| is_number(segment) || is_number(segment.split(':').next().unwrap_or_default()));
-    let mut choices = vec![(format!("Trust {domain}"), Some(domain.clone()))];
+    let mut choices = vec![(crate::nls::localize_args("vs/workbench/contrib/url/browser/trustedDomains#trustedDomain.trustDomain", "Trust {0}", &[&domain]), Some(domain.clone()))];
     if !is_ip {
-        choices.push((format!("Trust {domain_end} and all its subdomains"), Some(format!("*.{domain_end}"))));
+        choices.push((
+            crate::nls::localize_args("vs/workbench/contrib/url/browser/trustedDomains#trustedDomain.trustSubDomain", "Trust {0} and all its subdomains", &[&domain_end]),
+            Some(format!("*.{domain_end}")),
+        ));
     } else if authority.contains(':') {
         let base = authority.split(':').next().unwrap_or_default();
-        choices.push((format!("Trust {base} on all ports"), Some(format!("{base}:*"))));
+        choices.push((crate::nls::localize_args("vs/workbench/contrib/url/browser/trustedDomains#trustedDomain.trustAllPorts", "Trust {0} on all ports", &[base]), Some(format!("{base}:*"))));
     }
-    choices.push(("Trust all domains (disables link protection)".into(), Some("*".into())));
-    choices.push(("Manage Trusted Domains".into(), None));
+    choices.push((
+        crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/trustedDomains#trustedDomain.trustAllDomains"), "Trust all domains (disables link protection)").into(),
+        Some("*".into()),
+    ));
+    choices.push((crate::nls::localize_key(Some("vs/workbench/contrib/url/browser/trustedDomains#trustedDomain.manageTrustedDomains"), "Manage Trusted Domains").into(), None));
     let items = choices.iter().enumerate().map(|(handle, (label, _))| Entry::Item(Item { handle: handle as i64, label: label.clone(), ..Item::default() })).collect();
     let mut input = QuickInput::new(0, Kind::QuickPick);
     input.set_items(items);
@@ -551,11 +563,23 @@ fn choose_opener(valid: &[ValidOpener]) -> Choice<'_> {
 async fn prompt_for_opener(workbench: &WeakEntity<Workbench>, openers: &[ValidOpener], context: &OpenContext<'_>, cx: &mut AsyncWindowContext) -> bool {
     let mut items: Vec<Entry> = openers.iter().enumerate().map(|(handle, valid)| Entry::Item(Item { handle: handle as i64, label: valid.opener.label.clone(), ..Item::default() })).collect();
     let default_handle = openers.len() as i64;
-    items.push(Entry::Item(Item { handle: default_handle, label: "Open in Default Browser".into(), ..Item::default() }));
+    items.push(Entry::Item(Item {
+        handle: default_handle,
+        label: crate::nls::localize_key(Some("vs/workbench/contrib/externalUriOpener/common/externalUriOpenerService#selectOpenerDefaultLabel"), "Open in Default Browser").into(),
+        ..Item::default()
+    }));
     items.push(Entry::Separator(None));
-    items.push(Entry::Item(Item { handle: default_handle + 1, label: "Configure default opener...".into(), ..Item::default() }));
+    items.push(Entry::Item(Item {
+        handle: default_handle + 1,
+        label: crate::nls::localize_key(Some("vs/workbench/contrib/externalUriOpener/common/externalUriOpenerService#selectOpenerConfigureTitle"), "Configure default opener...").into(),
+        ..Item::default()
+    }));
     let mut input = QuickInput::new(0, Kind::QuickPick);
-    input.placeholder = Some(format!("How would you like to open: {}", Uri::parse(context.href).map(|uri| uri.to_string(false)).unwrap_or_else(|_| context.href.to_owned())));
+    input.placeholder = Some(crate::nls::localize_args(
+        "vs/workbench/contrib/externalUriOpener/common/externalUriOpenerService#selectOpenerPlaceHolder",
+        "How would you like to open: {0}",
+        &[&Uri::parse(context.href).map(|uri| uri.to_string(false)).unwrap_or_else(|_| context.href.to_owned())],
+    ));
     input.set_items(items);
     let Ok(picked) = workbench.update_in(cx, |workbench, window, cx| workbench.choose(input, window, cx)) else { return true };
     // A dismissed prompt still cancels the default opener.
@@ -595,9 +619,13 @@ async fn open_with(workbench: &WeakEntity<Workbench>, valid: &ValidOpener, conte
     let Ok(answer) = workbench.update(cx, |workbench, _| workbench.host.call("ExtHostUriOpeners", "$openUri", vec![json!(opener.id), open_context])) else { return true };
     let Ok(Err(error)) = answer.await else { return true };
     let error = error["message"].as_str().map_or_else(|| error.to_string(), |message| format!("Error: {message}"));
-    let message = format!("Could not open uri with '{}': {error}", opener.id);
+    let message = crate::nls::localize_args("vs/workbench/api/browser/mainThreadUriOpeners#openerFailedMessage", "Could not open uri with '{0}': {1}", &[&opener.id, &error]);
     let Ok(choice) = workbench.update(cx, |workbench, cx| {
-        let choice = workbench.prompt_notification(Severity::Error, message, &["Open using default opener"]);
+        let choice = workbench.prompt_notification(
+            Severity::Error,
+            message,
+            &[&crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadUriOpeners#openerFailedUseDefault"), "Open using default opener")],
+        );
         cx.notify();
         choice
     }) else {

@@ -496,6 +496,58 @@ fn a_caret_jump_that_enables_go_back_draws_the_title_bar(cx: &mut TestAppContext
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// mainThreadEditor.ts: an extension's `setSelections`, `setDecorations`, `edit`, `insertSnippet` and `setOptions` of
+/// the active editor (Claude Code follows its diffs with them, git its blame) change what the editor part and the
+/// status bar show, as a key does, and leave the title bar, the activity bar, the side bar and the panel as they drew.
+#[gpui::test]
+fn an_extension_s_editor_calls_draw_the_editor_part_and_the_status_bar_alone(cx: &mut TestAppContext) {
+    use serde_json::{Value, json};
+    if under_the_retention_check() {
+        return;
+    }
+    let (dir, workbench, cx) = editing("host-editor", 20, cx);
+    // The first key makes the file dirty, which the Explorer's badge and the title show.
+    type_text(&workbench, "a", cx);
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        let answer = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
+        assert!(answer.is_ok(), "{method}: {answer:?}");
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+    };
+    request("$registerTextEditorDecorationType", vec![json!("ext"), json!("TextEditorDecorationType1"), json!({ "backgroundColor": "#ff000033" })], cx);
+    // A caret, not a selection: a selection's shape shows in the other parts' toolbars (`EditorChrome`).
+    let selections = json!([{ "selectionStartLineNumber": 2, "selectionStartColumn": 3, "positionLineNumber": 2, "positionColumn": 3 }]);
+    let selected = parts_drawn_by(&workbench, cx, |cx| request("$trySetSelections", vec![json!(id), selections], cx));
+    assert_retained("setSelections", cx);
+    let decorated = parts_drawn_by(&workbench, cx, |cx| request("$trySetDecorationsFast", vec![json!(id), json!("TextEditorDecorationType1"), json!([3, 1, 3, 4])], cx));
+    assert_retained("setDecorations", cx);
+    let version = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().text_model().version_id);
+    let edit = json!([{ "range": { "startLineNumber": 4, "startColumn": 1, "endLineNumber": 4, "endColumn": 1 }, "text": "x", "forceMoveMarkers": false }]);
+    let options = json!({ "undoStopBefore": true, "undoStopAfter": true });
+    let edited = parts_drawn_by(&workbench, cx, |cx| request("$tryApplyEdits", vec![json!(id), json!(version), edit, options], cx));
+    assert_retained("edit", cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines[3].clone()), "xline", "the edit applied");
+    let version = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().text_model().version_id);
+    let range = json!([{ "startLineNumber": 5, "startColumn": 1, "endLineNumber": 5, "endColumn": 1 }]);
+    let snippet = parts_drawn_by(&workbench, cx, |cx| request("$tryInsertSnippet", vec![json!(id), json!(version), json!("y"), range, json!({ "undoStopBefore": true, "undoStopAfter": true })], cx));
+    assert_retained("insertSnippet", cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines[4].clone()), "yline", "the snippet inserted");
+    // The status bar shows the indentation, the editor the line numbers.
+    let options = parts_drawn_by(&workbench, cx, |cx| request("$trySetOptions", vec![json!(id), json!({ "tabSize": 7, "lineNumbers": 2 })], cx));
+    assert_retained("setOptions", cx);
+
+    let editor_parts = vec![CachedPart::Grid(Part::Editor), CachedPart::StatusBar];
+    assert_eq!(
+        [selected, decorated, edited, snippet, options],
+        [editor_parts.clone(), editor_parts.clone(), editor_parts.clone(), editor_parts.clone(), editor_parts],
+        "[setSelections, setDecorations, edit, insertSnippet, setOptions]"
+    );
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// codeEditorWidget.ts lays a wider line out inside the editor: the line that grows past the editor's width moves
 /// its horizontal scrollbar, which the editor part draws, and leaves the other parts as they drew.
 #[gpui::test]
