@@ -2,9 +2,11 @@
 // Drives the reference and the port through the same steps with cua-driver and saves window screenshots of both,
 // for states a still pixel-check frame cannot reach (inline editors, dialogs, drags). Run on the Studio.
 // Usage: port/tools/ui-pair <out-dir> <steps.json> [dark|light|hc|hclight|dark2026|light2026]   (env REF = reference checkout,
-// default ~/Developer/vscode-ref-1.150.0; env FOLDER = folder to open, default a copy of port/fixtures/workspace, empty for an empty window;
+// default ~/Developer/vscode-ref-1.151.0; env FOLDER = folder to open, default a copy of port/fixtures/workspace, empty for an empty window;
 // env FILE = file to open, relative to the folder; env ONLY = "reference" or "port" to run one of them; env ARGS = more arguments for both, space separated;
 // env SETTINGS = a JSON object of user settings for both; env USER_TASKS = a tasks.json file both get as their user tasks)
+// env PORT_LANGUAGE_PACK = unpacked extension folder for the port's first launch, e.g. port/extensions/language-pack-nb.
+// A restart step with "locale": "en" switches back to English using the same profile.
 // Steps, in window points (both windows are 1024x768):
 //   {"click": [x, y]}  {"click": [x, y], "modifier": ["cmd"]}  {"click": [x, y], "foreground": true}  {"doubleClick": [x, y]}  {"rightClick": [x, y], "foreground": true}  {"key": "return"}  {"key": "escape", "foreground": true} (the window brought to front and left there; also on hotkey)
 //   {"scroll": [x, y], "amount": notches} (real wheel notches down, the pointer left there)  {"hover": [x, y]} (the real pointer, for hovers)  {"hotkey": ["cmd", "c"]}  {"type": "text"}  {"type": "Text", "foreground": true} (capitals as shift plus the letter)  {"wait": ms}  {"shot": "name"}  {"clipboard": "name"} (the pasteboard text, the folder path as <folder>)
@@ -23,7 +25,7 @@ import { join, resolve } from 'node:path';
 import { referenceArgs, referenceUserData } from './ref-user-data.ts';
 import { referenceCacheKey, restoreReference, storeReference } from './ui-pair-ref-cache.ts';
 
-type Step = { window?: string; frame?: number[]; shotMain?: boolean; click?: number[]; scroll?: number[]; amount?: number; hover?: number[]; doubleClick?: number[]; rightClick?: number[]; modifier?: string[]; key?: string; hotkey?: string[]; type?: string; wait?: number; shot?: string; dragShot?: number[]; foreground?: boolean; clipboard?: string; windows?: string; button?: string; restart?: boolean; launch?: string[]; refCache?: boolean };
+type Step = { window?: string; frame?: number[]; shotMain?: boolean; click?: number[]; scroll?: number[]; amount?: number; hover?: number[]; doubleClick?: number[]; rightClick?: number[]; modifier?: string[]; key?: string; hotkey?: string[]; type?: string; wait?: number; shot?: string; dragShot?: number[]; foreground?: boolean; clipboard?: string; windows?: string; button?: string; restart?: boolean; locale?: string; launch?: string[]; refCache?: boolean };
 
 // Index = virtual key code (HIToolbox Events.h, kVK_ANSI_*); '' where the code is no character key.
 const usKeyCodes = ['a', 's', 'd', 'f', 'h', 'g', 'z', 'x', 'c', 'v', '', 'b', 'q', 'w', 'e', 'r', 'y', 't', '1', '2', '3', '4', '6', '5', '=', '9', '7', '-', '8', '0', ']', 'o', 'u', '[', 'i', 'p', '\n', 'l', 'j', "'", 'k', ';', '\\', ',', '/', 'n', 'm', '.', '\t', ' ', '`'];
@@ -44,7 +46,7 @@ const [outDir, stepsFile, themeName = 'dark'] = process.argv.slice(2);
 const steps: Step[] = JSON.parse(readFileSync(stepsFile, 'utf8'));
 /** Windows `otherWindow` found: never taken for a sheet. */
 const otherWindowIds = new Set<number>();
-const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.150.0');
+const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.151.0');
 const themes: Record<string, [string, string]> = {
 	dark: ['Default Dark Modern', 'Dark Modern'],
 	light: ['Default Light Modern', 'Light Modern'],
@@ -54,6 +56,7 @@ const themes: Record<string, [string, string]> = {
 	light2026: ['Light 2026', 'Light 2026'],
 };
 const [referenceTheme, portTheme] = themes[themeName];
+let portLocale: string | undefined;
 const extraArgs = process.env.ARGS?.split(' ') ?? [];
 const settings: Record<string, unknown> = JSON.parse(process.env.SETTINGS ?? '{}');
 mkdirSync(outDir, { recursive: true });
@@ -80,9 +83,12 @@ for (const app of (process.env.ONLY ?? 'reference port').split(' ')) {
 	const start = (openPaths = paths) => app === 'reference' ? startReference(openPaths, userData) : startPort(openPaths, userData);
 	let child = start();
 	// A `restart` step: the app quit by the steps before it (Cmd+Q) starts again on the same user data.
-	const restart = async () => {
+	const restart = async (locale?: string) => {
 		await Promise.race([child.exited, Bun.sleep(30000)]);
 		child.kill('SIGKILL');
+		if (app === 'port' && locale) {
+			portLocale = locale;
+		}
 		child = start();
 		return child.pid;
 	};
@@ -130,6 +136,18 @@ function startReference(paths: string[], userData: string) {
 function portUserDataDir() {
 	const userData = fixedUserDataDir();
 	mkdirSync(join(userData, 'User'), { recursive: true });
+	const pack = process.env.PORT_LANGUAGE_PACK;
+	if (pack) {
+		// resolve_nls runs before the first extension scan. Seed the same cache as an installed pack.
+		const manifest = JSON.parse(readFileSync(join(pack, 'package.json'), 'utf8'));
+		const { languageId, translations } = manifest.contributes.localizations[0];
+		const paths = Object.fromEntries(translations.map(({ id, path }: { id: string; path: string }) => [id, resolve(pack, path)]));
+		if (!paths.vscode || !JSON.parse(readFileSync(paths.vscode, 'utf8')).contents) {
+			throw new Error(`No VS Code translations in ${pack}`);
+		}
+		writeFileSync(join(userData, 'languagepacks.json'), JSON.stringify({ [languageId]: { translations: paths } }));
+		portLocale = languageId;
+	}
 	// Trust is off in referenceUserData; SETTINGS turns it on for both. cua-driver reads the accessibility tree, which
 	// the port takes for a screen reader as the reference does, so both run with accessibility support off. Reduced
 	// motion and the solid cursor as in referenceUserData.
@@ -152,14 +170,14 @@ function copyUserTasks(userData: string) {
 }
 
 function startPort(paths: string[], userData: string) {
-	return Bun.spawn(['native/target/release/rscode', ...paths, ...extraArgs, '--user-data-dir', userData, '--shared-data-dir', join(userData, 'shared'), '--theme', portTheme], {
+	return Bun.spawn(['native/target/release/rscode', ...paths, ...(portLocale ? ['--locale', portLocale] : []), ...extraArgs, '--user-data-dir', userData, '--shared-data-dir', join(userData, 'shared'), '--theme', portTheme], {
 		env: { ...process.env, VSCODE_GPUI_EXTENSIONS: join(ref, 'extensions') },
 		stdout: 'ignore',
 		stderr: Bun.file(join(outDir, 'port.log')),
 	});
 }
 
-async function run(app: string, firstPid: number, folder: string, restart: () => Promise<number>, launch: (paths: string[]) => Promise<void>) {
+async function run(app: string, firstPid: number, folder: string, restart: (locale?: string) => Promise<number>, launch: (paths: string[]) => Promise<void>) {
 	let { window, target: main, scale } = await attach(app, firstPid);
 	const at = (point: number[]) => ({ x: point[0] * scale, y: point[1] * scale });
 	for (const step of steps) {
@@ -201,7 +219,7 @@ async function run(app: string, firstPid: number, folder: string, restart: () =>
 		} else if (step.launch) {
 			await launch(step.launch);
 		} else if (step.restart) {
-			({ window, target: main, scale } = await attach(app, await restart()));
+			({ window, target: main, scale } = await attach(app, await restart(step.locale)));
 		} else if (step.dragShot) {
 			const [x1, y1, x2, y2] = step.dragShot;
 			// A background drag reaches only Electron's own drag and drop; GPUI needs the real pointer.

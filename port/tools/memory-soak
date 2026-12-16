@@ -7,7 +7,7 @@
 #   SETTINGS (the user settings.json, default the start editor and AI features off)
 set -uo pipefail
 APP=${APP:-$PWD/native/target/RSCode.app}
-FOLDER=${FOLDER:-$HOME/Developer/vscode-ref-1.150.0}
+FOLDER=${FOLDER:-$HOME/Developer/vscode-ref-1.151.0}
 tests=$PWD/port/fixtures/extensions/memory-soak
 source port/tools/gui-lock.sh
 dir=$(mktemp -d)

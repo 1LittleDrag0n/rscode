@@ -78,6 +78,7 @@ mod explorer_actions;
 pub(crate) mod extension_bisect;
 pub(crate) mod extension_management;
 pub(crate) mod extension_host_restart;
+mod extension_locks;
 mod user_data_profile;
 mod profiles_editor_view;
 mod icon_label;
@@ -293,6 +294,8 @@ mod image_carousel;
 mod release_notes;
 pub(crate) mod webview_panels;
 mod custom_documents;
+mod custom_editor_outline;
+mod notebook_accessible_view;
 mod url_actions;
 pub(crate) mod url_handler;
 mod workspace_actions;
@@ -385,6 +388,7 @@ pub struct Workbench {
     pub extension_host_debug: exthost::extension_development::ExtensionHostDebug,
     /// Extension hosts started in this window: the exit of one that a restart replaced is not the window's.
     pub extension_host_starts: u32,
+    extension_locks: extension_locks::ExtensionLocks,
     /// The start of the host `stop_extension_host` last stopped, whose exit is expected.
     pub(crate) extension_host_stopped: Option<u32>,
     /// How `open_window` runs this window's hosts; `None` in a workbench a test builds, whose restart starts no host.
@@ -441,6 +445,9 @@ pub struct Workbench {
     text_files: text_files::TextFiles,
     /// fileService.ts `onDidWatchError` (workbench/workspace_watcher.rs `watch_errors`).
     pub(crate) watch_errors: files::watcher::OnError,
+    /// fileService.ts `onDidFilesChange` of the workspace watcher (`start_file_watcher`), which the extension host
+    /// forwards to the extensions instead of watching the folders again.
+    pub(crate) file_changes: files::watcher::FileChanges,
     settings_watcher: configuration::SettingsWatcher,
     find: find_widget::FindWidget,
     /// The line and whether on its folding control a press may toggle a fold (folding.ts `mouseDownInfo`).
@@ -455,6 +462,8 @@ pub struct Workbench {
     goto_symbol: goto_symbol::GotoSymbol,
     definition_link: goto_definition_link::DefinitionLink,
     text_selection: text_selection::TextSelection,
+    /// The button of the last press on rendered markdown with links, which the link's click reads (markdown_view.rs).
+    markdown_link_button: std::rc::Rc<std::cell::Cell<gpui::MouseButton>>,
     document_highlights: document_highlights::DocumentHighlights,
     document_symbols: document_symbols::DocumentSymbols,
     references_peek: references_peek::ReferencesPeek,
@@ -597,16 +606,29 @@ pub struct Workbench {
     host_model_release: Option<(std::time::Instant, Task<()>)>,
     /// StorageScope.PROFILE of the current profile, shared with the extension host's MainThreadStorage.
     pub(crate) profile_storage: Arc<Mutex<Storage>>,
+    view_customizations_cache: view_locations::CustomizationsCache,
+    /// `movable_views` as last built, cleared by `register_panel_view` and `set_tree_views`. `RefCell` as
+    /// `moved_view_panes`: reads happen from `&self`.
+    movable_views_cache: std::cell::RefCell<Option<Rc<[view_locations::MovableView]>>>,
     /// StorageScope.APPLICATION: the default profile's storage, the same as `profile_storage` in that profile.
     application_storage: Arc<Mutex<Storage>>,
     /// StorageScope.WORKSPACE of the opened folder, shared with the extension host's MainThreadStorage.
     pub(crate) workspace_storage: Arc<Mutex<Storage>>,
     pub(crate) user_data_profiles: user_data_profile::UserDataProfiles,
     icon_select: icon_select_box::IconSelect,
-    /// The terminal Appearance item or panel the context menu shows.
-    appearance: Option<appearance_customization::Appearance>,
+    /// The terminal Edit Tab... Appearance editor modal (`workbench/browser/appearanceCustomization`).
+    pub(super) appearance_editor: appearance_customization::AppearanceEditor,
     part_grid: part_grid::PartGrid,
     part_views: HashMap<part_view::CachedPart, gpui::Entity<part_view::PartView>>,
+    /// What each part last drew of the active editor (`part_view::notify_active_editor_parts`).
+    parts_drawn: HashMap<part_view::CachedPart, part_view::EditorChrome>,
+    /// What `Workbench::render` reads first, notified to draw the Workbench again without its part views
+    /// (`part_view::redraw_root`).
+    root_ping: gpui::Entity<()>,
+    /// The part views drawn since the Workbench last drew, and, while it draws, those drawn before it: a part view
+    /// not among them keeps its last frame, and what it drew then still shows (`part_view::part_drew`).
+    parts_rendered: std::collections::HashSet<part_view::CachedPart>,
+    parts_rendered_before: std::collections::HashSet<part_view::CachedPart>,
     zen_mode: zen_mode::ZenMode,
     named_layouts: named_layouts::NamedLayouts,
     activities: activity::Activities,
@@ -663,7 +685,9 @@ pub struct Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Cursors move and editors switch on many paths; every one of them renders.
-        self.forget_painted_hover_targets(window);
+        self.root_ping.read(cx);
+        self.parts_rendered_before = std::mem::take(&mut self.parts_rendered);
+        self.forget_hidden_parts(window);
         self.close_editor_message_on_cursor_change(cx);
         self.stop_inspect_tokens_on_model_change();
         self.follow_inspect_tokens_cursor(cx);
@@ -788,9 +812,11 @@ impl Render for Workbench {
             .children(hover.map(|hover| gpui::deferred(hover).with_priority(2)))
             .child(self.cross_window_drag(cx))
             .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
+                workbench.repeat_modifiers_changed(event.modifiers);
                 workbench.hover_modifiers_changed(event.modifiers.alt, cx);
                 workbench.terminal_link_modifiers_changed(event.modifiers, cx);
                 workbench.menubar_modifiers_changed(event.modifiers, window, cx);
+                workbench.dialog_modifiers_changed(event.modifiers, cx);
                 // The debug toolbar's items swap to their alt commands while Alt is held.
                 if workbench.debug.state() != crate::debug::session::State::Inactive {
                     cx.notify();
@@ -802,6 +828,7 @@ impl Render for Workbench {
             }))
             .child(self.aria_live_region())
             .capture_any_mouse_down(cx.listener(|workbench, _, window, cx| {
+                workbench.cancel_keybinding_repeat();
                 workbench.user_activity(cx);
                 // menubar.ts: a press outside the focused bar is a focus out.
                 if workbench.menubar_focus.state == menubar::MenubarState::Focused {
@@ -844,6 +871,7 @@ impl Workbench {
             development: None,
             extension_host_debug: Default::default(),
             extension_host_starts: 0,
+            extension_locks: Default::default(),
             extension_host_stopped: None,
             host_launch: None,
             proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
@@ -887,6 +915,7 @@ impl Workbench {
             auto_save: Default::default(),
             text_files: Default::default(),
             watch_errors: workspace_watcher::watch_errors(cx),
+            file_changes: Default::default(),
             settings_watcher: Default::default(),
             find: find_widget::FindWidget::new(cx),
             fold_mouse_down: None,
@@ -898,6 +927,7 @@ impl Workbench {
             goto_symbol: Default::default(),
             definition_link: Default::default(),
             text_selection: Default::default(),
+            markdown_link_button: std::rc::Rc::new(std::cell::Cell::new(gpui::MouseButton::Left)),
             document_highlights: Default::default(),
             document_symbols: Default::default(),
             references_peek: references_peek::ReferencesPeek::new(cx),
@@ -1003,13 +1033,19 @@ impl Workbench {
             menubar_focus: Default::default(),
             host_model_release: None,
             profile_storage: Arc::new(Mutex::new(Storage::in_memory())),
+            view_customizations_cache: Default::default(),
+            movable_views_cache: Default::default(),
             application_storage: Arc::new(Mutex::new(Storage::in_memory())),
             workspace_storage: Arc::new(Mutex::new(Storage::in_memory())),
             user_data_profiles: Default::default(),
             icon_select: Default::default(),
-            appearance: None,
+            appearance_editor: Default::default(),
             part_grid: part_grid::PartGrid::default(),
             part_views: HashMap::new(),
+            parts_drawn: HashMap::new(),
+            root_ping: cx.new(|_| ()),
+            parts_rendered: Default::default(),
+            parts_rendered_before: Default::default(),
             zen_mode: Default::default(),
             named_layouts: Default::default(),
             activities: Default::default(),
@@ -1185,6 +1221,7 @@ impl Workbench {
         workbench.register_settings_import_commands();
         workbench.register_workspace_trust_commands();
         workbench.register_workspace_trust_editor_commands();
+        workbench.register_appearance_customization_commands();
         workbench.register_host_commands();
         workbench.register_activation_error_commands();
         workbench.register_extension_bisect_commands();
@@ -1224,11 +1261,13 @@ impl Workbench {
             }
             // A key a webview's page takes comes back as its `did-keydown` (webview::page_takes_keystroke).
             if crate::webview::page_takes_keystroke(&event.keystroke, window) {
+                let _ = entity.update(cx, |workbench, _| workbench.cancel_keybinding_repeat());
                 return;
             }
             let _ = entity.update(cx, |workbench, cx| {
                 workbench.user_activity(cx);
-                workbench.dispatch_key(&event.keystroke, window, cx)
+                let can_repeat = !crate::webview::PAGE_KEY.get() && !event.context_stack.iter().any(|context| context.contains("Webview"));
+                workbench.dispatch_key(&event.keystroke, can_repeat, window, cx)
             });
         })
         .detach();
@@ -1238,6 +1277,7 @@ impl Workbench {
             workbench.store_scm_view_state();
             workbench.store_editor_view_states();
             workbench.save_editor_part_state();
+            workbench.save_pending_comments();
             workbench.persist_terminal_state();
             workbench.store_editor_resolver_cache();
             workbench.store_active_side_bar_container();
@@ -1245,7 +1285,8 @@ impl Workbench {
             async {}
         })
         .detach();
-        cx.on_release(|workbench, _| {
+        cx.on_release(|workbench, cx| {
+            workbench.extension_locks.dispose(cx);
             workbench.store_explorer_view_state();
             workbench.store_scm_repositories_view_state();
             workbench.store_scm_view_state();
@@ -1598,9 +1639,11 @@ impl Workbench {
         }
         // titlebarPart.ts `createActionToolBar`: the editor, layout and global actions are one toolbar, one tab stop.
         let mut actions = Vec::new();
+        // The global actions' leading and navigation buttons and the overflow share one key context; a compact window shows none.
+        let global_context = (!compact).then(|| self.key_context(window));
         // titlebarPart.ts: `MenuId.TitleBar`'s `0_leading` group and a separator lead the toolbar, but in a compact window.
-        if !compact {
-            let leading = self.title_bar_global_buttons(TITLE_BAR_LEADING_GROUP, foreground, window, cx);
+        if let Some(context) = &global_context {
+            let leading = self.title_bar_global_buttons(TITLE_BAR_LEADING_GROUP, foreground, context, cx);
             if !leading.is_empty() {
                 actions.extend(leading.into_iter().map(|(id, button)| title_item(actions_bar, &id, button, cx)));
                 actions.push(div().w(px(1.)).h(px(16.)).my(px(3.)).mx(px(4.)).bg(disabled).into_any_element());
@@ -1619,6 +1662,13 @@ impl Workbench {
             }
         }
         actions.extend(editor_action_items);
+        // namedLayouts.contribution.ts: while named layouts are enabled the layout control is one button, whose menu
+        // (`NamedLayoutsMenu`) lists the layouts, in place of the toggles and Customize Layout...; Turn Off Always on
+        // Top stays ahead of it.
+        let named_layouts_control = layout_control_enabled && self.named_layouts_control();
+        if named_layouts_control {
+            layout_actions.retain(|(_, _, command)| *command == "workbench.action.disableWindowAlwaysOnTop");
+        }
         if !auxiliary && layout_control_enabled {
             for (name, title, command) in layout_actions.into_iter().filter(|(_, _, command)| !editor_actions || *command != "workbench.action.customizeLayout") {
                 let action = self.icon(name, 22., 16., foreground)
@@ -1629,10 +1679,27 @@ impl Workbench {
                     .child(self.action_hover(title, command, HoverOptions::instant()));
                 actions.push(title_item(actions_bar, command, action, cx));
             }
+            if named_layouts_control {
+                // `SubmenuEntryActionViewItem`: a left mouse down opens the menu under the button, as Enter and Space do.
+                let title = self.layout_control_title();
+                let control = self.icon("layout", 22., 16., foreground)
+                    .id("named-layouts-control")
+                    .debug_selector(|| "named-layouts-control".to_owned())
+                    .cursor_pointer()
+                    .child(output_view::bounds_tracker(self.named_layouts.control_bounds.clone()))
+                    .child(self.hover_target("named-layouts-control", HoverContent::Text(title), HoverOptions::instant()))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| workbench.show_named_layouts_menu(window, cx)))
+                    .on_click(cx.listener(|workbench, event: &ClickEvent, window, cx| {
+                        if event.is_keyboard() {
+                            workbench.show_named_layouts_menu(window, cx);
+                        }
+                    }));
+                actions.push(title_item(actions_bar, "named-layouts-control", control, cx));
+            }
         }
         // titlebarPart.ts: the global actions (`MenuId.TitleBar`, the bell) come after the layout controls.
-        if !compact {
-            let global = self.title_bar_global_buttons("navigation", foreground, window, cx);
+        if let Some(context) = &global_context {
+            let global = self.title_bar_global_buttons("navigation", foreground, context, cx);
             actions.extend(global.into_iter().map(|(id, button)| title_item(actions_bar, &id, button, cx)));
         }
         // titlebarPart.ts: with the activity bar on top or bottom, its global Manage action moves to the title bar.
@@ -1647,7 +1714,7 @@ impl Workbench {
                 .id("manage-title")
                 .cursor_pointer()
                 .child(output_view::bounds_tracker(self.manage_bounds.clone()))
-                .child(self.hover_target("manage-title", HoverContent::Text("Manage".into()), HoverOptions::instant()))
+                .child(self.hover_target("manage-title", HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/browser/parts/titlebar/titlebarActions#manage"), "Manage").into_owned()), HoverOptions::instant()))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| show_manage_menu(workbench, window, cx)))
                 .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                     if event.is_keyboard() {
@@ -1657,8 +1724,8 @@ impl Workbench {
             actions.push(title_item(actions_bar, "manage", manage, cx));
         }
         // The toolbar's overflow ends it: the editor actions' secondary ones, Customize Layout and the other global groups.
-        let global_overflow = !compact && !self.title_bar_global_secondary_actions(&self.key_context(window)).is_empty();
-        if editor_actions && (layout_control_enabled || self.editors.active_index().is_some()) || global_overflow {
+        let global_overflow = global_context.as_ref().is_some_and(|context| !self.title_bar_global_secondary_actions(context).is_empty());
+        if editor_actions && (layout_control_enabled && !named_layouts_control || self.editors.active_index().is_some()) || global_overflow {
             let more = self.editor_title_more_button(foreground, true, cx);
             actions.push(title_item(actions_bar, "more", more, cx));
         }
@@ -1686,7 +1753,7 @@ impl Workbench {
             .child(center)
             .child(right)
             // titlebarPart.ts `createContentArea` off macOS: the app icon and the custom menu bar (`title_bar_left`).
-            .when(OS != Os::Macintosh, |bar| bar.child(self.title_bar_left(auxiliary, foreground, window, cx).absolute().left_0().top_0().h_full().opacity(opacity)))
+            .when(OS != Os::Macintosh, |bar| bar.child(self.title_bar_left(auxiliary, foreground, global_context.as_ref(), window, cx).absolute().left_0().top_0().h_full().opacity(opacity)))
             // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
             // which moves, snaps and maximizes the window.
             .when(OS == Os::Windows, |bar| {
@@ -1740,7 +1807,7 @@ impl Workbench {
     /// development window.
     fn title_decorated(&self, title: String) -> String {
         match self.extension_development {
-            true => format!("[Extension Development Host] {title}"),
+            true => format!("{} {title}", crate::nls::localize_key(Some("vs/workbench/browser/parts/titlebar/windowTitle#devExtensionWindowTitlePrefix"), "[Extension Development Host]")),
             false => title,
         }
     }
@@ -1753,13 +1820,13 @@ impl Workbench {
             format!("{dirty}{}", self.editor_name(editor))
         });
         let label = file_name.or_else(|| self.workspace().map(Workspace::label)).filter(|label| !label.is_empty());
-        self.title_decorated(label.unwrap_or_else(|| "Search".into()))
+        self.title_decorated(label.unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/browser/parts/titlebar/windowTitle#commandCenterLabel.search"), "Search").into_owned()))
     }
 
     /// commandCenterControl.ts `getTooltip`; its submenu has no keybinding, so "Search {0} \u{2014} {1}".
     fn command_center_tooltip(&self) -> String {
         let root_name = self.workspace().map(Workspace::label).unwrap_or_default();
-        format!("Search {root_name} \u{2014} {}", self.window_title())
+        crate::nls::localize_args("vs/workbench/browser/parts/titlebar/commandCenterControl#title2", "Search {0} — {1}", &[&root_name, &self.window_title()])
     }
 
     fn side_bar_visible(&self) -> bool {
@@ -1773,6 +1840,7 @@ impl Workbench {
         let unpinned = self.unpinned_containers(layout::Part::SideBar);
         let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command) && self.container_location(command) == layout::Part::SideBar);
         let mut items: Vec<_> = containers.map(|(icon, _, title, command, view)| {
+            let title = activity_bar_menu::composite_label(command, title);
             let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
             let drag_icon = self.codicon_svg(icon);
             let icon = if active { self.active_view_icon(icon) } else { self.inactive_view_icon(icon, self.activity_item_foreground("activity", command, window, cx)) };
@@ -1863,7 +1931,7 @@ impl Workbench {
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
         let icon = if active { self.active_view_icon("beaker") } else { self.inactive_view_icon("beaker", self.activity_item_foreground("activity", "workbench.view.testing", window, cx)) };
         let command = "workbench.view.testing";
-        Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, "Testing", view_containers::IconSvg::File(self.codicon_svg("beaker")), active, cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.composite_hover("Testing", command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
+        Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, self.testing_view.activity_title, view_containers::IconSvg::File(self.codicon_svg("beaker")), active, cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.composite_hover(self.testing_view.activity_title, command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
     }
 
     /// The checked view: a 32px rounded indicator behind the icon (activityaction.css); High Contrast
@@ -1977,7 +2045,8 @@ impl Workbench {
         // listWidget.ts: the drop target folder and the rows below it take list.dropBackground.
         let drop_target = self.explorer.drop_target.as_ref().filter(|_| cx.has_active_drag());
         let drop_background = self.color("list.dropBackground");
-        let tree_rows = tree.rows();
+        let scroll_offset = f32::from(self.explorer.scroll.offset().y);
+        let tree_rows = tree.list_rows(scroll_offset);
         self.read_provider_folders(cx);
         // explorerViewer.ts `onDragOver`: over a compact row's folder other than its last, that name alone is the
         // drop target, without feedback on the rows.
@@ -2196,10 +2265,10 @@ impl Workbench {
                 })
         };
         // listView.ts renders only the rows in the viewport, which the window's height bounds; padding stands for the rest.
-        let first = ((-f32::from(self.explorer.scroll.offset().y) / 22.) as usize).min(tree_rows.len());
+        let first = ((-scroll_offset / 22.) as usize).min(tree_rows.len());
         let last = (first + (f32::from(window.viewport_size().height) / 22.) as usize + 2).min(tree_rows.len());
         let (above, below, height) = (px(first as f32 * 22.), px((tree_rows.len() - last) as f32 * 22.), px(tree_rows.len() as f32 * 22.));
-        let rows: Vec<_> = tree_rows.into_iter().enumerate().skip(first).take(last - first).map(|row| render_row(row, false)).collect();
+        let rows: Vec<_> = (first..last).map(|index| render_row((index, tree_rows[index].clone()), false)).collect();
         let sticky_elements = sticky_rows.into_iter().map(|row| render_row(row, true).into_any_element()).collect();
         let sticky_container = self.tree_sticky_container(list_scroll::ListId::Explorer, &sticky, sticky_elements, cx);
         // explorerView.ts `setEditable`: no horizontal scrolling while a name is edited.
@@ -2211,7 +2280,7 @@ impl Workbench {
                 div()
                     .id("explorer-tree")
                     .role(gpui::Role::Tree)
-                    .aria_label("Files Explorer")
+                    .aria_label(crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/views/explorerViewer#treeAriaLabel"), "Files Explorer").into_owned())
                     .track_focus(&self.explorer.focus)
                     .overflow_y_scroll()
                     .when(horizontal, |tree| tree.overflow_x_scroll())
@@ -2306,23 +2375,23 @@ impl Workbench {
         let window_id = window.window_handle().window_id();
         self.status_entry_bounds.borrow_mut().retain(|(drawn_in, ..)| *drawn_in != window_id);
         // statusbarpart.css: pointer only on items with a command; status.message has none.
-        let restricted_mode = self.restricted_mode_status_item(foreground, cx).and_then(|item| self.status_bar_entry("status.workspaceTrust", "Workspace Trust", None, true, item, cx));
-        let left_bell = self.notifications_status_item(true, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", "Notifications", None, false, item, cx));
+        let restricted_mode = self.restricted_mode_status_item(foreground, cx).and_then(|item| self.status_bar_entry("status.workspaceTrust", &crate::nls::localize_key(Some("vs/workbench/contrib/workspace/browser/workspace.contribution#status.WorkspaceTrust"), "Workspace Trust"), None, true, item, cx));
+        let left_bell = self.notifications_status_item(true, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", &crate::nls::localize_key(Some("vs/workbench/browser/parts/notifications/notificationsStatus#status.notifications"), "Notifications"), None, false, item, cx));
         let hidden_entries = self.hidden_status_entries();
         let problems_first = restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY && !hidden_entries.contains(&entry.id));
         let problems = self.problems_status_item(problems_first, foreground, cx);
-        let problems = self.status_bar_entry("status.problems", "Problems", None, false, problems, cx);
+        let problems = self.status_bar_entry("status.problems", &crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#status.problems"), "Problems"), None, false, problems, cx);
         let mut left = Vec::from_iter(restricted_mode.into_iter().chain(left_bell));
         left.extend(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx));
         left.extend(problems);
         left.extend(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx));
-        left.extend(self.status_bar_message().and_then(|message| self.status_bar_entry("status.message", "Status Message", None, false, message, cx)));
+        left.extend(self.status_bar_message().and_then(|message| self.status_bar_entry("status.message", &crate::nls::localize_key(Some("vs/workbench/browser/parts/notifications/notificationsStatus#status.message"), "Status Message"), None, false, message, cx)));
         left.extend(self.window_progress_entry(cx.background_executor().now()).and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx)));
         left.extend(self.terminal_recording_status_entry().and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx)));
         let mut right = self.extension_status_items(false, |priority| priority > EDITOR_STATUS_PRIORITY, foreground, cx);
         right.extend(self.editor_status_items(foreground, window, cx));
         right.extend(self.extension_status_items(false, |priority| priority <= EDITOR_STATUS_PRIORITY, foreground, cx));
-        right.extend(self.notifications_status_item(false, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", "Notifications", None, false, item, cx)));
+        right.extend(self.notifications_status_item(false, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", &crate::nls::localize_key(Some("vs/workbench/browser/parts/notifications/notificationsStatus#status.notifications"), "Notifications"), None, false, item, cx)));
         let height = self.status_bar_height();
         div()
             .relative()

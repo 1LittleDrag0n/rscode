@@ -71,7 +71,7 @@ fn start_worker(app_root: &Path) -> std::io::Result<Worker> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    exthost::hide_console(&mut command);
+    exthost::detach_console(&mut command);
     let mut child = command.spawn()?;
     Ok(Worker { stdin: child.stdin.take().expect("piped"), stdout: BufReader::new(child.stdout.take().expect("piped")) })
 }

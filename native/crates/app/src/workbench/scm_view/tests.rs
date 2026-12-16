@@ -453,19 +453,57 @@ fn explorer_mode_lists_artifact_groups_and_refreshes_them(cx: &mut TestAppContex
     let artifact = |name: &str, timestamp: i64| json!({ "id": name, "name": name, "timestamp": timestamp });
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let day = 24 * 60 * 60 * 1000;
-    let branches = json!([artifact("main", now), artifact("feature/login/ui", now - 3 * day), artifact("feature/login/api", now - 3 * day), artifact("release/v1/rc", now - 3 * day)]);
+    let branches = json!([artifact("main", now), artifact("feature/login/ui", now - 3 * day), artifact("feature/login/api", now - 3 * day), artifact("release/v1/rc", now - 3 * day), artifact("feature/login", now)]);
     assert_eq!(answer(&receiver, [("$provideArtifacts", branches)]), [[json!(0), json!("branches")]]);
     cx.run_until_parked();
     workbench.update_in(cx, |workbench, window, cx| {
+        workbench.toggle_scm_artifact_row(0, None, "artifactFolder:0/branches/feature".into(), cx);
         assert_eq!(tree_rows(workbench), ["0 repo0 +", "1 Branches +", "2 main", "2 feature/-", "3 login/+", "2 release/v1/+", "1 Tags +"]);
         workbench.toggle_scm_artifact_row(0, None, "artifactFolder:0/branches/feature/login".into(), cx);
         assert_eq!(tree_rows(workbench)[4..7], ["3 login/-", "4 ui", "4 api ="]);
         drop(workbench.handle_scm_request("$onDidChangeArtifacts", &[json!(0), json!(["branches"])], window, cx));
     });
-    let asked = answer(&receiver, [("$provideArtifactGroups", groups), ("$provideArtifacts", json!([artifact("main", now)]))]);
+    // resourceTree.test.ts: removing the last children of feature/login leaves its own artifact.
+    let asked = answer(&receiver, [("$provideArtifactGroups", groups), ("$provideArtifacts", json!([artifact("feature/login", now)]))]);
     assert_eq!(asked, [vec![json!(0)], vec![json!(0), json!("branches")]]);
     cx.run_until_parked();
-    workbench.read_with(cx, |workbench, _| assert_eq!(tree_rows(workbench), ["0 repo0 +", "1 Branches +", "2 main", "1 Tags +"]));
+    workbench.read_with(cx, |workbench, _| assert_eq!(tree_rows(workbench), ["0 repo0 +", "1 Branches +", "2 feature/-", "3 login", "1 Tags +"]));
+}
+
+/// scm.css hides a duplicate timestamp's border for both the focused row and the selected row.
+#[gpui::test]
+fn duplicate_timestamp_bar_follows_focus_and_selection(cx: &mut TestAppContext) {
+    let (workbench, receiver, cx) = workbench_in("scm-timestamp-bar", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.scm.action.repositories.setSelectionMode.single", vec![], window, cx));
+        workbench.update_setting("scm.repositories.explorer", json!(true));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo"), window, cx));
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "hasArtifactProvider": true })], window, cx));
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        drop(workbench.execute_command("workbench.scm.repositories.focus", vec![], window, cx));
+        workbench.toggle_scm_artifact_row(0, None, "repo:0".into(), cx);
+    });
+    answer(&receiver, [("$provideArtifactGroups", json!([{ "id": "tags", "name": "Tags" }]))]);
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, _, cx| workbench.toggle_scm_artifact_row(0, Some("tags".into()), "artifactGroup:0/tags".into(), cx));
+    answer(&receiver, [("$provideArtifacts", json!([{ "id": "a", "name": "a", "timestamp": 1000 }, { "id": "b", "name": "b", "timestamp": 1000 }]))]);
+    cx.run_until_parked();
+    let bar = "scm-duplicate-timestamp-bar";
+    assert!(cx.debug_bounds(bar).is_some());
+    let a = "artifact:0/tags/a";
+    let b = "artifact:0/tags/b";
+    for (selected, focused, visible) in [(a, b, false), (b, a, false), (b, b, false), (a, a, true)] {
+        workbench.update_in(cx, |workbench, _, cx| {
+            workbench.click_scm_tree_row(selected, Default::default());
+            assert!(workbench.scm_tree_row_selected(selected));
+            workbench.scm.repositories.focused = Some(focused.into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds(bar).is_some(), visible, "selected {selected}, focused {focused}");
+    }
 }
 
 /// activity.test.ts: `scm.countBadge` `all` sums every repository, not only the selected ones (#350088).
@@ -615,4 +653,21 @@ fn the_horizontal_activity_bar_shows_scm_count_and_progress(cx: &mut TestAppCont
         cx.notify();
     });
     assert!(badge(cx).is_none());
+}
+
+#[gpui::test]
+fn scm_input_keeps_gits_localized_hint_and_substitutes_the_configured_binding(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-hint", cx);
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/scm/browser/scm.contribution": { "scmChanges": "Zmiany" }
+    }));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let binding = crate::keybindings::Item::new(crate::keybindings::parse_keybinding("f8"), "scm.acceptInput", None, None, false);
+        workbench.set_user_keybindings(vec![binding]);
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/Changes"), window, cx));
+        drop(workbench.handle_scm_request("$setInputBoxPlaceholder", &[json!(0), json!("Wiadomość na Changes ({0})")], window, cx));
+        let input = &workbench.active_scm_provider().unwrap().input;
+        assert_eq!(workbench.scm_input_placeholder(&input.placeholder), "Wiadomość na Changes (F8)");
+        assert_eq!(workbench.scm_input_placeholder("Changes"), "Changes");
+    });
 }

@@ -10,6 +10,7 @@ use super::TERMINAL_VIEW_ID;
 use crate::workbench::Workbench;
 use crate::workbench::action_widget::text_width;
 use crate::workbench::layout::Part;
+use crate::workbench::part_view::redraw_after_frame;
 
 /// terminalTabsList.ts `TerminalTabsListSizes`.
 pub(super) const NARROW_VIEW_WIDTH: f32 = 46.;
@@ -94,16 +95,16 @@ impl Workbench {
         self.profile_storage.lock().unwrap().set(key, width.to_string());
     }
 
-    /// Records the view's width, and draws again when the list no longer fits in it as drawn.
-    pub(super) fn terminal_body_tracker(&self) -> impl IntoElement + use<> {
+    /// Records the view's width, and draws again when the list `shown` wide no longer fits in it.
+    pub(super) fn terminal_body_tracker(&self, shown: f32) -> impl IntoElement + use<> {
         let body_width = self.terminal_view.tabs_sash.body_width.clone();
-        let (wanted, shown) = (self.terminal_tabs_wanted_width(), self.terminal_tabs_width());
+        let wanted = self.terminal_tabs_wanted_width();
         canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 let width = f32::from(bounds.size.width);
                 body_width.set(width);
                 if wanted.clamp(NARROW_VIEW_WIDTH, maximum_width(width)) != shown {
-                    window.request_animation_frame();
+                    redraw_after_frame(window, cx);
                 }
             },
             |_, _, _, _| {},
@@ -189,6 +190,8 @@ impl Workbench {
             canvas(
                 |_, _, _| (),
                 move |_, _, window, _| {
+                    // Only the part that holds the terminal draws the moves.
+                    let part = window.current_view();
                     let moved = workbench.clone();
                     window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
                         moved.update(cx, |workbench, cx| {
@@ -198,7 +201,7 @@ impl Workbench {
                             let delta = f32::from(event.position.x) - drag.from;
                             let width = (drag.start + if at_left { delta } else { -delta }).round();
                             drag.width = snapped_width(width).min(maximum);
-                            cx.notify();
+                            gpui::App::notify(cx, part);
                         });
                     });
                     let released = workbench.clone();

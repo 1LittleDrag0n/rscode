@@ -73,7 +73,7 @@ impl Workbench {
             });
         });
         self.paste_edits.operation = Some(operation);
-        self.show_inline_progress(model_id, position, "Running drop handlers. Click to cancel".into(), cx);
+        self.show_inline_progress(model_id, position, crate::nls::localize_key(Some("vs/editor/contrib/dropOrPasteInto/browser/dropIntoEditorController#dropIntoEditorProgress"), "Running drop handlers. Click to cancel").into_owned(), cx);
     }
 
     /// `applyEditAndShowIfNeeded` with the `editor.dropIntoEditor.preferences` edit, the widget after it.

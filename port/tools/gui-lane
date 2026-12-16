@@ -5,7 +5,7 @@
 # (from this Mac: port/tools/studio --lane '<cmd>'). Setup of the VMs: port/notes.md, "GUI lanes".
 # The host lane holds /tmp/port-gui.lock and sets PORT_GUI_LOCK_HELD, so the tool does not wait for its own lane.
 # A VM lane holds /tmp/port-gui-<vm>.lock and runs the command over ssh in the same directory: the VM sees
-# ~/Developer/vscode-gpui-work, ~/Developer/vscode-ref-1.150.0 and ~/Developer/vscode-ref read-only at the host's paths through tart --dir shares.
+# ~/Developer/vscode-gpui-work, ~/Developer/vscode-ref-1.151.0 and ~/Developer/vscode-ref read-only at the host's paths through tart --dir shares.
 # Outputs go to /tmp: /tmp paths in the command are copied into the VM before the run and back after it.
 set -euo pipefail
 cmd=$1

@@ -45,7 +45,8 @@ pub fn parse_configuration_variable(value: &str, start: usize) -> Option<(Variab
     }
     let id = value[start..=end].to_string();
     let inner = value[start + 2..end].to_string();
-    let (name, arg) = match inner.split_once(':') {
+    // `${:}` is the shorthand for `${pathListSeparator}`, so its colon is the name, not a separator.
+    let (name, arg) = match inner.split_once(':').filter(|_| inner != ":") {
         Some((name, arg)) => (name.to_string(), Some(arg.to_string())),
         None => (inner.clone(), None),
     };
@@ -337,6 +338,7 @@ pub fn evaluate(variable: &Variable, folder: Option<&str>, context: &Context, en
         "execPath" => context.exec_path.clone().unwrap_or_else(|| id.clone()),
         "execInstallFolder" => context.app_root.clone().unwrap_or_else(|| id.clone()),
         "pathSeparator" | "/" => "/".to_string(),
+        "pathListSeparator" | ":" => ":".to_string(),
         _ => id.clone(),
     };
     Ok(Some(value))

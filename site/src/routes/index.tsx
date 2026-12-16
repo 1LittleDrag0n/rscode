@@ -90,7 +90,7 @@ function Page() {
 
         <section className="mt-[38px] ml-(--indent) max-w-[620px] space-y-[19px] tracking-[-0.012em]">
           <p>
-            RSCode is VS Code 1.150.0 as a native app in Rust on GPUI. The workbench, editor and
+            RSCode is VS Code 1.151.0 as a native app in Rust on GPUI. The workbench, editor and
             services are Rust; extensions run unchanged in VS Code's own extension host, on Bun.
           </p>
           <p>

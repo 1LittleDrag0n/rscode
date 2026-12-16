@@ -4,7 +4,7 @@
 # PORT_WEBVIEW_GREP=<text> runs the checks whose name contains it. Run on the Studio.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-REF=${REF:-$HOME/Developer/vscode-ref-1.150.0}
+REF=${REF:-$HOME/Developer/vscode-ref-1.151.0}
 (cd native && cargo gc build --release -q -p app) || exit 1
 source port/tools/gui-lock.sh
 tests=$PWD/port/fixtures/extensions/${FIXTURE:-webview-tests}

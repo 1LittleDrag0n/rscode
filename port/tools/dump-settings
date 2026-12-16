@@ -6,7 +6,7 @@
 # (dumped again with product.overrides.json `{"quality":"stable"}`), null for one it does not register.
 # Run on the Studio: port/tools/studio port/tools/dump-settings, then copy the files back.
 set -euo pipefail
-REF=${REF:-$HOME/Developer/vscode-ref-1.150.0}
+REF=${REF:-$HOME/Developer/vscode-ref-1.151.0}
 electron="$REF/.build/electron/Code - OSS.app/Contents/MacOS/Code - OSS"
 out=$(mktemp -d)
 source port/tools/gui-lock.sh

@@ -14,7 +14,7 @@ import { inertPackages, portBuiltins, runtimeFiles, shippedBuiltins, shippedPack
 // binary) is off through DO_NOT_TRACK, set by native/crates/exthost/src/lib.rs.
 const endpoints = /[a-z0-9.-]*events\.data\.microsoft\.com|vortex\.data\.microsoft\.com|dc\.services\.visualstudio\.com|dc\.applicationinsights\.[a-z.]+|[a-z0-9.-]*applicationinsights\.azure\.com|js\.monitor\.azure\.com|collector\.azure\.cn|[a-z0-9.-]*exp-tas\.com|copilot-telemetry\.githubusercontent\.com|IngestionEndpoint=[^;"']+/g;
 
-const extensionsDir = process.env.VSCODE_GPUI_EXTENSIONS ?? join(process.env.HOME!, 'Developer/vscode-ref-1.150.0/extensions');
+const extensionsDir = process.env.VSCODE_GPUI_EXTENSIONS ?? join(process.env.HOME!, 'Developer/vscode-ref-1.151.0/extensions');
 const builtins = [...shippedBuiltins(extensionsDir), ...portBuiltins(`${process.platform}-${process.arch === 'arm64' ? 'arm64' : 'x64'}`)];
 const packages = shippedPackages(builtins);
 const files = ['native/target/release/rscode', 'out-exthost/bootstrap-exthost.js', ...[...builtins, ...packages].flatMap(runtimeFiles)];

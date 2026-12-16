@@ -10,7 +10,7 @@ import { join } from 'node:path';
 
 const outDir = process.argv[2] ?? '/tmp/ref-contextmenu';
 const targets = process.argv.slice(3);
-const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.150.0');
+const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.151.0');
 const electron = join(ref, '.build/electron/Code - OSS.app/Contents/MacOS/Code - OSS');
 const themes: Record<string, string> = { dark: 'Default Dark Modern', light: 'Default Light Modern', hc: 'Default High Contrast', hclight: 'Default High Contrast Light' };
 const port = 9336;

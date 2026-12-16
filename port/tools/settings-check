@@ -11,7 +11,7 @@
 # keybinding export has `false` or lacks (terminal, node-debug), no unbound commands with `args` metadata, the port's own `workbench.action.importSettings`, and the
 # Unknown Configuration Setting hint of preferencesRenderers.ts (needs the marker service of milestone 13).
 set -uo pipefail
-REF=${REF:-$HOME/Developer/vscode-ref-1.150.0}
+REF=${REF:-$HOME/Developer/vscode-ref-1.151.0}
 OUT=${OUT:-/tmp/settings-check-$(basename "$PWD")}
 checks=("$@")
 [[ $# -eq 0 ]] && checks=(configuration state secrets environment)

@@ -18,7 +18,7 @@ function portUserData() {
 
 const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'a11y-check-'));
 mkdirSync(out, { recursive: true });
-const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.150.0');
+const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.151.0');
 await takeGuiLock();
 const folder = join(mkdtempSync(join(tmpdir(), 'a11y-')), 'workspace');
 cpSync('port/fixtures/workspace', folder, { recursive: true });

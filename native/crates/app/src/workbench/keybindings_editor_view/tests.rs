@@ -324,3 +324,38 @@ fn the_search_matches_the_builds_meta_word(cx: &mut TestAppContext) {
     search(&workbench, &format!("{meta} f19"), cx);
     assert_eq!(shown_commands(&workbench, cx), ["test.meta"]);
 }
+
+#[test]
+fn translated_shortcut_conflicts_keep_the_recorded_chord_and_command() {
+    let binding = entry("ctrl+k ctrl+s", "editorFocus", false, "Save");
+    let original = copied_entry(&binding);
+    {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/preferences/browser/keybindingWidgets": {
+                "defineKeybinding.oneExists": "Skrót ma jedno polecenie",
+                "defineKeybinding.existing": "Liczba poleceń ze skrótem: {0}"
+            },
+            "vs/workbench/contrib/preferences/browser/keybindingsEditor": { "showSameKeybindings": "Pokaż te same skróty" }
+        }));
+        assert_eq!(super::conflict_message(0), None);
+        assert_eq!(
+            super::conflict_message(1).as_deref(),
+            Some("Skrót ma jedno polecenie")
+        );
+        assert_eq!(
+            super::conflict_message(3).as_deref(),
+            Some("Liczba poleceń ze skrótem: 3")
+        );
+        assert_eq!(
+            enabled_titles(&context_menu_actions(&binding))
+                .last()
+                .unwrap(),
+            "Pokaż te same skróty"
+        );
+        assert_eq!(copied_entry(&binding), original);
+    }
+    assert_eq!(
+        super::conflict_message(2).as_deref(),
+        Some("2 existing commands have this keybinding")
+    );
+}

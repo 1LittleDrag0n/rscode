@@ -237,3 +237,40 @@ fn the_find_input_shows_a_crlf_seed_with_lf(cx: &mut TestAppContext) {
     assert_eq!(find, ("ab\r\ncd".into(), "ab\ncd".into()));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// find.test.ts "large match sets keep the match foreground decoration" (1.151.0, #352678): past 1000 matches every
+/// match still paints its text in the high contrast match foreground.
+#[gpui::test]
+fn large_match_sets_keep_the_match_foreground_decoration(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Default High Contrast").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-find-large-foreground-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "match ".repeat(1001)).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench.open_file(file.clone(), true, window, cx);
+        workbench
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(0, 1))]);
+        workbench.execute_command("actions.find", vec![], window, cx)
+    });
+    cx.run_until_parked();
+    let (count, foregrounds) = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        let (_, _, colors) = workbench.find_line_decorations(editor, 0, 7., 0.);
+        let mut foregrounds: Vec<_> = colors.iter().map(|(_, style)| style.color).collect();
+        foregrounds.dedup();
+        (colors.len(), foregrounds)
+    });
+    assert_eq!(count, 1001);
+    assert_eq!(foregrounds, [Some(gpui::Hsla::from(gpui::rgb(0xffffff)))]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

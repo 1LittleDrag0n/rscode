@@ -33,7 +33,7 @@ pub fn argv_file(home: &Path) -> PathBuf {
 pub fn parse_log_level(value: &str) -> Option<u8> {
     match value {
         "critical" => Some(5),
-        _ => LOG_LEVELS.iter().find(|(_, name, _)| *name == value).map(|&(level, _, _)| level),
+        _ => LOG_LEVELS.iter().find(|(_, name)| *name == value).map(|&(level, _)| level),
     }
 }
 

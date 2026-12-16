@@ -563,7 +563,7 @@ fn the_workspace_watermark_fills_up_from_the_other_entries(cx: &mut TestAppConte
     use super::super::editor_group_watermark::OTHER_ENTRIES;
     let registered = workbench.read_with(cx, |workbench, _| OTHER_ENTRIES.iter().filter(|entry| workbench.commands.get(entry.1).is_some()).count());
     assert_eq!(registered, 5, "every other entry's command is registered");
-    assert!(OTHER_ENTRIES.contains(&("Start Debugging", "workbench.action.debug.start", "run")));
+    assert!(OTHER_ENTRIES.contains(&("Start Debugging", "workbench.action.debug.start", "run", "vs/workbench/browser/parts/editor/editorGroupWatermark#watermark.startDebugging")));
 }
 
 /// editorDropTarget.ts `dropIntoPromptElement`: a drag over the middle of a group with a code editor says how to drop
@@ -901,5 +901,25 @@ fn closing_the_breakpoint_widget_in_another_group_removes_its_zone(cx: &mut Test
     move_active_editor_to_another_group(&workbench, cx);
     workbench.update_in(cx, |workbench, window, cx| workbench.close_breakpoint_widget(window, cx));
     assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editorActions.ts: the default shortcuts repeat across changes of focus, with the original group still active
+/// when it moves. Plain arrows return to the editor after a Focus chord.
+#[gpui::test]
+fn keybinding_repeat_focuses_and_moves_real_editor_groups(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("group-repeat", &["a.txt", "b.txt"], cx);
+    run(&workbench, "workbench.action.moveEditorToRightGroup", cx);
+    let press = |keys: &str, cx: &mut VisualTestContext| cx.simulate_keystrokes(&crate::keybindings::primary_keys(keys));
+    press("secondary-k secondary-left", cx);
+    assert_eq!(groups(&workbench, cx).1, 0);
+    press("secondary-right", cx);
+    assert_eq!(groups(&workbench, cx).1, 1);
+    press("left", cx);
+    assert_eq!(groups(&workbench, cx).1, 1);
+    press("secondary-k left", cx);
+    assert_eq!(groups(&workbench, cx), (vec![vec!["b.txt".to_string()], vec!["a.txt".to_string()]], 0));
+    press("right", cx);
+    assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string()], vec!["b.txt".to_string()]], 1));
     std::fs::remove_dir_all(dir).unwrap();
 }

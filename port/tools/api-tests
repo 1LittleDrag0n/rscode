@@ -2,11 +2,11 @@
 # Runs extensions/vscode-api-tests against rscode the way scripts/test-integration.sh runs suites api-folder and
 # api-workspace against the reference, prints passing/pending/failing per suite and writes port/results/api-tests.md.
 # Run from the repo root on the Studio (port/tools/studio port/tools/api-tests), then copy the results file back.
-# The test extension, its compiled tests and mocha come from the untouched 1.150.0 reference checkout, copied so the
+# The test extension, its compiled tests and mocha come from the untouched 1.151.0 reference checkout, copied so the
 # tests' file writes stay out of it. Each suite ends after SUITE_TIMEOUT seconds; counts are then the partial ones.
 # MOCHA_GREP=<pattern> runs only the matching tests (test/integration/electron/testrunner.js reads it).
 set -uo pipefail
-REF=${REF:-$HOME/Developer/vscode-ref-1.150.0}
+REF=${REF:-$HOME/Developer/vscode-ref-1.151.0}
 # The tests compare workspace paths with their realpath'd __dirname, so the tree sits under /private/tmp, not /tmp.
 OUT=${OUT:-$(cd /tmp && pwd -P)/api-tests-$(basename "$PWD")}
 SUITE_TIMEOUT=${SUITE_TIMEOUT:-1800}
@@ -41,15 +41,15 @@ run_suite() { # <suite> <folder or workspace file> <tests folder> <tests in the 
   rows+=("| $1 | $passing | $pending | $failing | $not_reached | $run |")
 }
 
-run_suite api-folder "$tests/testWorkspace" singlefolder-tests 408
+run_suite api-folder "$tests/testWorkspace" singlefolder-tests 413
 run_suite api-workspace "$tests/testworkspace.code-workspace" workspace-tests 4
 
 {
   echo "# vscode-api-tests on the port"
   echo
-  echo "Written by \`port/tools/api-tests\` at $(git describe --always --dirty) on $(date -u +%Y-%m-%d), \`SHELL=/bin/bash\`, Bun host, built-in extensions and test extension from the reference checkout. Reference: \`port/results/api-tests-reference.md\` (folder 362/46/0, workspace 4/0/0)."
+  echo "Written by \`port/tools/api-tests\` at $(git describe --always --dirty) on $(date -u +%Y-%m-%d), \`SHELL=/bin/bash\`, Bun host, built-in extensions and test extension from the reference checkout. Reference: \`port/results/api-tests-reference.md\` (folder 366/47/0, workspace 4/0/0)."
   echo
-  echo "Not reached: tests of the reference run (408 folder, 4 workspace) the port did not get to before the suite ended."
+  echo "Not reached: tests of the reference run (413 folder, 4 workspace) the port did not get to before the suite ended."
   echo
   echo "| suite | passing | pending | failing | not reached | run |"
   echo "|-------|---------|---------|---------|-------------|-----|"

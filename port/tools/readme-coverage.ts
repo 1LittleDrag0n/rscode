@@ -4,6 +4,7 @@
 // Run after a ledger recount: bun port/tools/readme-coverage.ts
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeChart } from './readme-chart.ts';
 import { readLedger } from './ledger.ts';
 import { vscodeSrc } from './vscode-src.ts';
 
@@ -25,10 +26,11 @@ const areaNames: Record<string, string> = {
 };
 const empty = () => ({ verified: 0, ported: 0, stub: 0, todo: 0, removed: 0, 'n/a': 0 });
 const areas = new Map<string, ReturnType<typeof empty>>();
-const openRows: { id: string; gaps: number }[] = [];
+const openRows: { id: string; gaps: number; issues: string[] }[] = [];
 const workNames: Record<string, string> = {
 	'M21 uplift': 'the VS Code 1.148.0 uplift',
 	'M29 uplift': 'the VS Code 1.150.0 uplift',
+	'M33 uplift': 'the VS Code 1.151.0 uplift',
 	'M23 Linux': 'Linux',
 	'M24 Windows': 'Windows',
 };
@@ -62,7 +64,8 @@ for (const line of ledger.units) {
 	counts[status as keyof typeof counts]++;
 	areas.set(area, counts);
 	if (status !== 'verified' && status !== 'removed' && status !== 'n/a') {
-		openRows.push({ id: id.slice(2), gaps: gaps.match(/\[[^\]]+ [SML]\]/g)?.length ?? 0 });
+		const issues = [...new Set(Array.from(gaps.matchAll(/rscode#(\d+)/g), match => match[1]))];
+		openRows.push({ id: id.slice(2), gaps: gaps.match(/\[[^\]]+ [SML]\]/g)?.length ?? 0, issues });
 	}
 }
 
@@ -75,46 +78,36 @@ for (const counts of areas.values()) {
 
 const inScope = (c: typeof total) => c.verified + c.ported + c.stub + c.todo;
 const leftOut = (c: typeof total) => c.removed + c['n/a'];
-const percent = (c: typeof total) => Math.floor((c.verified / inScope(c)) * 100);
-const bar = (c: typeof total) => {
-	if (inScope(c) === 0) {
-		return 'all left out';
-	}
-	const filled = Math.floor(percent(c) / 5);
-	return `\`${'█'.repeat(filled)}${'░'.repeat(20 - filled)}\` ${percent(c)}%`;
-};
-
 const itemsDone = total.verified + workDone;
 const items = inScope(total) + workDone + workOpen;
+const sorted = [...areas].sort((a, b) => inScope(b[1]) - inScope(a[1]));
+writeChart('coverage', { label: 'Parts verified and milestone tasks completed', done: itemsDone, total: items },
+	`Parts that match VS Code ${version} by area · ${total.verified} of ${inScope(total)} verified`,
+	sorted.map(([area, c]) => ({ label: areaNames[area].split(':')[0], done: c.verified, total: inScope(c) })));
+
 const lines = [
-	`**${itemsDone} of ${items} items done (${Math.floor((itemsDone / items) * 100)}%).** ${total.verified} of the ${inScope(total)} parts of VS Code ${version} the port covers match upstream 1:1. ${otherParts(inScope(total) - total.verified)}${openWork()}${leftOut(total)} more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).`,
+	`![${itemsDone} of ${items} items done. ${total.verified} of the ${inScope(total)} parts of VS Code ${version} the port covers match upstream 1:1.](port/assets/coverage.svg)`,
 	'',
-	'```mermaid',
-	`%%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%`,
-	'pie showData',
-	`    "Matches VS Code 1:1" : ${total.verified}`,
-	`    "Works, with open gaps" : ${inScope(total) - total.verified}`,
-	`    "Work items still open" : ${workOpen}`,
-	`    "Left out on purpose" : ${leftOut(total)}`,
-	'```',
+	`The [ledger](port/ledger.md) tracks ${inScope(total)} parts and ${workDone + workOpen} milestone tasks. ${openWork()}A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes ${leftOut(total)} parts left out by design.`,
 	'',
-	'<details><summary>By area</summary>',
+	`<details><summary>${openRows.length} ${openRows.length === 1 ? 'part' : 'parts'} with open gaps · Area and milestone details</summary>`,
 	'',
-	'| What | Matches 1:1 | With gaps | Left out | Done |',
-	'|---|---:|---:|---:|---|',
 ];
-for (const [area, c] of [...areas].sort((a, b) => inScope(b[1]) + leftOut(b[1]) - inScope(a[1]) - leftOut(a[1]))) {
-	lines.push(`| ${areaNames[area]} | ${c.verified} | ${inScope(c) - c.verified} | ${leftOut(c)} | ${bar(c)} |`);
-}
-lines.push(`| **All** | **${total.verified}** | **${inScope(total) - total.verified}** | **${leftOut(total)}** | ${bar(total)} |`);
-lines.push('', '"Matches 1:1" means upstream\'s tests or a named check against VS Code pass. ' + (openRows.length === 0 ? 'No part works with open gaps.' : 'Parts that work with open gaps, by gap count:'));
 openRows.sort((a, b) => b.gaps - a.gaps || a.id.localeCompare(b.id));
 if (openRows.length > 0) {
-	lines.push('', openRows.map(row => `\`${row.id}\` ${row.gaps}`).join(', ') + '.');
+	lines.push('Each part counts once, even when several issues describe its gaps.', '');
+	for (const row of openRows) {
+		const links = row.issues.map(number => `[#${number}](https://github.com/rokartur/rscode/issues/${number})`);
+		lines.push(`- \`${row.id}\` · ${row.gaps} ${row.gaps === 1 ? 'gap' : 'gaps'}${links.length ? ' · ' + links.join(', ') : ''}`);
+	}
 }
-lines.push('', '| Milestone work | Done | Open | Progress |', '|---|---:|---:|---|');
+lines.push('', '**Parts by area**', '');
+for (const [area, c] of sorted) {
+	lines.push(`- ${areaNames[area]} · ${c.verified} verified, ${inScope(c) - c.verified} with gaps, ${leftOut(c)} left out`);
+}
+lines.push('', '**Milestone tasks**', '');
 for (const [milestone, c] of [...workItems].sort((a, b) => b[1].open - a[1].open)) {
-	lines.push(`| ${milestone} | ${c.done} | ${c.open} | ${workBar(c.done, c.done + c.open)} |`);
+	lines.push(`- ${milestone} · ${c.done} of ${c.done + c.open} done`);
 }
 lines.push('', '</details>');
 
@@ -127,23 +120,10 @@ if (!readme.includes(start) || !readme.includes(end)) {
 }
 writeFileSync(readmePath, readme.slice(0, readme.indexOf(start) + start.length) + '\n' + lines.join('\n') + '\n' + readme.slice(readme.indexOf(end)));
 
-function workBar(done: number, all: number) {
-	const percent = Math.floor((done / all) * 100);
-	const filled = Math.floor(percent / 5);
-	return `\`${'█'.repeat(filled)}${'░'.repeat(20 - filled)}\` ${percent}%`;
-}
-
 function openWork() {
 	if (workOpen === 0) {
 		return '';
 	}
 	const parts = [...workItems].filter(([, c]) => c.open > 0).map(([milestone, c]) => `${c.open} for ${workNames[milestone]}`);
 	return `${workOpen} work items are still open: ${parts.join(', ')}. `;
-}
-
-function otherParts(count: number) {
-	if (count === 0) {
-		return '';
-	}
-	return `${count === 1 ? 'The other one works' : `The other ${count} work`}, with open gaps listed below. `;
 }

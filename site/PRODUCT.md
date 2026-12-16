@@ -16,7 +16,7 @@ Two audiences, both confirmed by the owner. First, a VS Code user who finds VS C
 
 ## Product Purpose
 
-RSCode is VS Code 1.150.0 rebuilt as a native app in Rust on GPUI. The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. It keeps VS Code's look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. The site succeeds when a visitor downloads a release or opens the repository.
+RSCode is VS Code 1.151.0 rebuilt as a native app in Rust on GPUI. The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. It keeps VS Code's look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. The site succeeds when a visitor downloads a release or opens the repository.
 
 ## Positioning
 

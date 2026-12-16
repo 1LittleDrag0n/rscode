@@ -368,6 +368,7 @@ pub fn settings_schemas(registry: &Registry, in_workspace: bool) -> Vec<(&'stati
     let mut all = Map::new();
     let mut by_scope: HashMap<Scope, Map<String, Value>> = HashMap::new();
     let mut resource_language = Map::new();
+    let mut layout = Map::new();
     for key in registry.keys() {
         let property = registry.property(key).expect("a registered key");
         if is_override_key(key) {
@@ -376,6 +377,9 @@ pub fn settings_schemas(registry: &Registry, in_workspace: bool) -> Vec<(&'stati
         }
         let mut schema = (*property.schema).clone();
         schema["default"] = property.default.clone();
+        if registry.is_layout_overridable(key) {
+            layout.insert(key.clone(), schema.clone());
+        }
         all.insert(key.clone(), schema.clone());
         if property.scope == Scope::LanguageOverridable {
             resource_language.insert(key.clone(), schema.clone());
@@ -450,6 +454,7 @@ pub fn settings_schemas(registry: &Registry, in_workspace: bool) -> Vec<(&'stati
         ("vscode://schemas/settings/machine", settings_schema(properties(&[Scope::ApplicationMachine, Scope::Machine, Scope::MachineOverridable, Scope::Window, Scope::Resource]))),
         ("vscode://schemas/settings/workspace", workspace),
         ("vscode://schemas/settings/folder", folder),
+        ("vscode://schemas/settings/layout", json!({ "properties": layout, "additionalProperties": true, "allowTrailingCommas": true, "allowComments": true })),
         ("vscode://schemas/settings/configurationDefaults", config_defaults),
     ]
 }

@@ -210,7 +210,7 @@ impl Breakpoint {
     /// `message`: a modified file's breakpoints are unverified until the session restarts.
     pub fn message(&self, dirty: bool) -> Option<String> {
         match dirty {
-            true => Some("Unverified breakpoint. File is modified, please restart debug session.".into()),
+            true => Some(crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugModel#breakpointDirtydHover"), "Unverified breakpoint. File is modified, please restart debug session.").into_owned()),
             false => self.base.message().map(str::to_owned),
         }
     }

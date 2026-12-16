@@ -370,6 +370,29 @@ fn open_in_editor_serializes_the_results_into_a_search_editor(cx: &mut TestAppCo
     assert!(workbench.read_with(cx, |workbench, _| !workbench.editors.active().unwrap().is_dirty()));
 }
 
+/// searchEditorModel.test.ts "match foreground preserves normal syntax colors and follows high contrast themes"
+/// (1.151.0, #352678): the matches' text keeps its syntax color, but takes `editor.findMatchHighlightForeground` in
+/// the high contrast themes.
+#[gpui::test]
+fn search_editor_match_foreground_follows_only_the_high_contrast_themes(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = search("search-editor-match-foreground", cx);
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alphabet", "triggerSearch": true })], cx);
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("search.searchEditor.defaultNumberOfContextLines", Some(&json!(0))).unwrap());
+    run(&workbench, "search.action.openInEditor", Vec::new(), cx);
+    let themes = scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap();
+    let mut colors = Vec::new();
+    for theme in ["Dark Modern", "Default High Contrast", "Default High Contrast Light", "Light Modern"] {
+        let theme = load_theme(std::slice::from_ref(&themes), theme).unwrap();
+        colors.push(workbench.update(cx, |workbench, _| {
+            workbench.theme = theme;
+            let editor = workbench.editors.active().unwrap();
+            workbench.search_editor_text_styles(editor, 3, 4).into_iter().map(|(range, style)| (range, style.color.map(gpui::Rgba::from).map(crate::webview::css_color))).collect::<Vec<_>>()
+        }));
+    }
+    // "  1: alphabet alpha": the match is "alphabet", after the 5 columns of the line number.
+    assert_eq!(colors, [vec![], vec![(5..13, Some("#ffffff".to_owned()))], vec![(5..13, Some("#000000".to_owned()))], vec![]]);
+}
+
 #[gpui::test]
 fn new_search_editor_runs_its_query_with_context_lines(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = search("search-new-editor", cx);

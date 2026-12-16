@@ -47,6 +47,22 @@ fn instance_id(path: &Path) -> Option<u32> {
 }
 
 impl Workbench {
+    /// A change terminal `id` alone shows (its output, scrollback, selection, cursor): the view that drew the
+    /// Terminal view draws again, the other parts keep their frame. Every part draws again for a terminal in an
+    /// editor (its tab and the window title follow its title), while an editor window is open (it draws from the
+    /// Workbench) or before the Terminal view drew.
+    pub(super) fn notify_terminal_parts(&mut self, id: u32, cx: &mut Context<Self>) {
+        let in_editor = self.editors.all_tabs().any(|editor| editor.document().scheme == TERMINAL_EDITOR_SCHEME && instance_id(&editor.document().path) == Some(id));
+        let windows = self.auxiliary_windows.part_ids().next().is_some();
+        match self.terminal_view.drawn_in().filter(|_| !in_editor && !windows) {
+            Some(view) => {
+                self.redraw_root(cx);
+                gpui::App::notify(cx, view);
+            }
+            None => cx.notify(),
+        }
+    }
+
     /// terminalUri.ts `getTerminalUri` as terminalInstance.ts calls it, before the instance has a title: no fragment.
     fn terminal_editor_path(&self, id: u32) -> PathBuf {
         PathBuf::from(format!("/{}/{id}", self.workspace_id()))
@@ -348,7 +364,7 @@ impl Workbench {
         };
         let size = (replay["cols"].as_u64().unwrap_or(80) as u16, replay["rows"].as_u64().unwrap_or(30) as u16);
         // `initialText` goes out with `writeln`.
-        let initial_text = format!("{}{}\r\n", replay["data"].as_str().unwrap_or_default(), format_loud_message_for_terminal("History restored"));
+        let initial_text = format!("{}{}\r\n", replay["data"].as_str().unwrap_or_default(), format_loud_message_for_terminal(&crate::nls::localize_key(Some("vs/platform/terminal/node/ptyService#terminal-history-restored"), "History restored")));
         Some(TerminalRevive { id: self.terminal_view.reserve_id(), launch, size, initial_text })
     }
 
