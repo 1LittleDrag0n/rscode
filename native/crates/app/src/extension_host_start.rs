@@ -3,7 +3,6 @@
 //! `workbench/extension_host_restart.rs` every later one.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
@@ -97,15 +96,17 @@ impl Workbench {
             watch_errors: self.watch_errors.clone(),
             file_changes: self.file_changes.clone(),
         };
-        let window_closed = Arc::new(AtomicBool::new(false));
+        let shutdown = inbox.shutdown_handle();
         let (session_ended, ended) = oneshot::channel::<()>();
-        self.watch_session_end(window_closed.clone(), inbox.waker(), ended, cx);
+        self.watch_session_end(shutdown.clone(), ended, cx);
         let start = self.extension_host_started(cx);
         std::thread::Builder::new()
             .name("exthost-session".into())
             .spawn(move || {
                 let runs_tests = window_state.development.as_ref().is_some_and(|development| development.tests_path.is_some());
-                if let Err(error) = run_extension_host(window_state, main_thread, request_sender, replies, inbox, &status, &window_closed) {
+                if let Err(error) = run_extension_host(window_state, main_thread, request_sender, replies, inbox, &status, &shutdown)
+                    && !shutdown.is_closed()
+                {
                     if runs_tests {
                         eprintln!("{FAILED_PREFIX}{error:#}");
                         let _ = status.unbounded_send(format!("{TESTS_EXIT_PREFIX}1"));
@@ -195,7 +196,7 @@ fn run_extension_host(
     workbench_replies: Receiver<(u32, Result<Value, Value>)>,
     inbox: Inbox,
     status: &UnboundedSender<String>,
-    window_closed: &AtomicBool,
+    shutdown: &exthost::HostShutdown,
 ) -> anyhow::Result<()> {
     let WindowState { launch, app_root, extensions, settings, mut storage, workspace_trusted, workspace, development, host_debug, watch_errors, file_changes } = window_state;
     let user_data = launch.user_data;
@@ -266,8 +267,8 @@ fn run_extension_host(
     }
     // Workbench changes, answers, file events and the window's close wake the wait (`exthost::Waker`).
     loop {
-        // A closed window's host goes with its session (ExtensionHost's drop terminates it).
-        if window_closed.load(Ordering::Relaxed) {
+        // Closing the window also interrupts a session blocked in a synchronous host request.
+        if shutdown.is_closed() {
             return Ok(());
         }
         session.flush_main_thread();
@@ -279,6 +280,9 @@ fn run_extension_host(
         if !session.pump(session.idle_timeout())? {
             break;
         }
+    }
+    if shutdown.is_closed() {
+        return Ok(());
     }
     if let Some(code) = session.extension_tests_exit_code() {
         drop(session);

@@ -155,25 +155,37 @@ fn quit_reaps_hosts_paused_during_startup() {
             }, 100);
         "#).unwrap();
         let marker = dir.join("pid").to_str().unwrap().to_owned();
+        let inbox = Inbox::default();
+        let window = inbox.shutdown_handle();
         let start = std::thread::spawn(move || {
-            ExtensionHost::start(HostOptions { runtime: Runtime::Node, entry: &entry, extra_env: vec![("PHASE".into(), phase), ("MARKER".into(), marker)], extra_args: vec![], inbox: Inbox::default() }, &serde_json::json!({}))
+            ExtensionHost::start(HostOptions { runtime: Runtime::Node, entry: &entry, extra_env: vec![("PHASE".into(), phase), ("MARKER".into(), marker)], extra_args: vec![], inbox }, &serde_json::json!({}))
         });
         let pid = written(&dir, "pid").trim().parse::<i32>().expect("paused host pid");
-        wait_for_exits();
-        let reaped = !alive(pid);
+        let closing_window = std::env::var_os("RSCODE_TEST_CLOSE_WINDOW").is_some();
+        if closing_window {
+            window.close();
+        } else {
+            wait_for_exits();
+            assert!(!alive(pid), "quit returned before reaping the paused host");
+            assert!(HostLifetime::register().is_err(), "a late launch must not enter shutdown");
+        }
+        assert!(start.join().unwrap().is_err(), "shutdown cancels the startup");
+        assert!(!alive(pid), "the session reaped its paused host");
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(reaped, "quit returned before reaping the paused host");
-        assert!(start.join().unwrap().is_err(), "quit cancels the startup");
-        assert!(HostLifetime::register().is_err(), "a late launch must not enter shutdown");
         return;
     }
     let mut failures = Vec::new();
     for phase in ["connect", "ready", "initialized"] {
-        let result = Command::new(std::env::current_exe().unwrap())
-            .args(["exit_tests::quit_reaps_hosts_paused_during_startup", "--exact", "--nocapture"])
-            .env(PHASE, phase).output().unwrap();
-        if !result.status.success() {
-            failures.push(format!("{phase}: {}", String::from_utf8_lossy(&result.stderr)));
+        for closing_window in [false, true] {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            if closing_window {
+                command.env("RSCODE_TEST_CLOSE_WINDOW", "1");
+            }
+            let result = command.args(["exit_tests::quit_reaps_hosts_paused_during_startup", "--exact", "--nocapture"])
+                .env(PHASE, phase).output().unwrap();
+            if !result.status.success() {
+                failures.push(format!("{phase}, closing window {closing_window}: {}", String::from_utf8_lossy(&result.stderr)));
+            }
         }
     }
     assert!(failures.is_empty(), "{failures:?}");
@@ -190,6 +202,17 @@ fn quit_deactivates_an_initialized_host_while_its_session_waits_for_a_reply() {
         return;
     }
     let dir = test_dir("blocked-session");
+    let (session, pid) = blocked_session(&dir, Inbox::default());
+    wait_for_exits();
+    let deactivation = read(&dir, "log");
+    let reaped = !alive(pid);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(reaped, "quit returned with the initialized host alive");
+    assert_eq!(deactivation, "deactivated");
+    assert!(session.join().unwrap());
+}
+
+fn blocked_session(dir: &Path, inbox: Inbox) -> (std::thread::JoinHandle<bool>, i32) {
     let entry = dir.join("host.cjs");
     std::fs::write(&entry, r#"
         const fs = require('fs');
@@ -216,17 +239,36 @@ fn quit_deactivates_an_initialized_host_while_its_session_waits_for_a_reply() {
     "#).unwrap();
     let env = vec![("DIR".into(), dir.to_str().unwrap().to_owned())];
     let session = std::thread::spawn(move || {
-        let host = ExtensionHost::start(HostOptions { runtime: Runtime::Node, entry: &entry, extra_env: env, extra_args: vec![], inbox: Inbox::default() }, &serde_json::json!({})).unwrap();
+        let host = ExtensionHost::start(HostOptions { runtime: Runtime::Node, entry: &entry, extra_env: env, extra_args: vec![], inbox }, &serde_json::json!({})).unwrap();
         session::Session::new(host).request("ExtHostExtensionService", "$test_latency", vec![], None).is_err()
     });
-    let pid = written(&dir, "pid").trim().parse::<i32>().expect("session is awaiting its RPC");
-    wait_for_exits();
-    let deactivation = read(&dir, "log");
-    let reaped = !alive(pid);
+    let pid = written(dir, "pid").trim().parse::<i32>().expect("session is awaiting its RPC");
+    (session, pid)
+}
+
+#[test]
+fn closing_one_window_deactivates_only_its_blocked_session() {
+    let dir = test_dir("close-window");
+    let other_dir = test_dir("other-window");
+    let inbox = Inbox::default();
+    let closed = inbox.shutdown_handle();
+    let (session, pid) = blocked_session(&dir, inbox);
+    let other_inbox = Inbox::default();
+    let other_closed = other_inbox.shutdown_handle();
+    let (other, other_pid) = blocked_session(&other_dir, other_inbox);
+
+    closed.close();
+    let deactivation = written(&dir, "log");
+    let other_still_running = alive(other_pid) && read(&other_dir, "log").is_empty();
+    other_closed.close();
+    let other_deactivation = written(&other_dir, "log");
     std::fs::remove_dir_all(&dir).unwrap();
-    assert!(reaped, "quit returned with the initialized host alive");
+    std::fs::remove_dir_all(&other_dir).unwrap();
+    assert!(session.join().unwrap() && other.join().unwrap());
     assert_eq!(deactivation, "deactivated");
-    assert!(session.join().unwrap());
+    assert!(other_still_running);
+    assert_eq!(other_deactivation, "deactivated");
+    assert!(!alive(pid) && !alive(other_pid));
 }
 
 #[test]

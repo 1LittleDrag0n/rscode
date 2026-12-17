@@ -242,20 +242,58 @@ pub enum Incoming {
 /// What a session waits on: its host's messages and the wakes of its `Waker`s. Made before the host starts, so the
 /// workbench can queue work for a session that is not up yet.
 pub struct Inbox {
-    sender: Sender<Incoming>,
+    shutdown: HostShutdown,
     receiver: Receiver<Incoming>,
 }
 
 impl Default for Inbox {
     fn default() -> Self {
         let (sender, receiver) = channel();
-        Inbox { sender, receiver }
+        let shutdown = HostShutdown(Arc::new(WindowSession { id: unique(), closed: AtomicBool::new(false), sender }));
+        Inbox { shutdown, receiver }
     }
 }
 
 impl Inbox {
     pub fn waker(&self) -> Waker {
-        Waker(self.sender.clone())
+        Waker(self.shutdown.0.sender.clone())
+    }
+
+    pub fn shutdown_handle(&self) -> HostShutdown {
+        self.shutdown.clone()
+    }
+}
+
+struct WindowSession {
+    id: u64,
+    closed: AtomicBool,
+    sender: Sender<Incoming>,
+}
+
+/// The window owns this handle before spawning its session. A replacement gets a fresh handle,
+/// so closing a window or stopping its old generation can only cancel that session's process.
+#[derive(Clone)]
+pub struct HostShutdown(Arc<WindowSession>);
+
+impl HostShutdown {
+    pub fn is_closed(&self) -> bool {
+        self.0.closed.load(Ordering::Acquire)
+    }
+
+    pub fn close(&self) {
+        if self.0.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let mut hosts = HOSTS.0.lock().unwrap();
+        if let Some(host) = hosts.starting.get_mut(&self.0.id) {
+            host.cancel();
+        }
+        let running = hosts.running.get(&self.0.id).cloned();
+        drop(hosts);
+        if let Some(host) = running {
+            host.stop();
+        }
+        let _ = self.0.sender.send(Incoming::Closed);
     }
 }
 
@@ -334,9 +372,9 @@ pub struct ExtensionHost {
 struct Hosts {
     shutting_down: bool,
     live: usize,
-    running: Vec<Arc<RunningHost>>,
+    running: std::collections::HashMap<u64, Arc<RunningHost>>,
     /// During the handshake shutdown must be able to interrupt even a blocked write of init data.
-    starting: std::collections::HashMap<u32, HandshakeProcess>,
+    starting: std::collections::HashMap<u64, HandshakeProcess>,
 }
 
 static HOSTS: std::sync::LazyLock<(Mutex<Hosts>, Condvar)> = std::sync::LazyLock::new(Default::default);
@@ -431,41 +469,48 @@ struct HandshakeProcess {
     incoming: Sender<Incoming>,
 }
 
+impl HandshakeProcess {
+    fn cancel(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.incoming.send(Incoming::Closed);
+    }
+}
+
 /// Owns the starting child until the final handshake message. Quit can signal the child while the
 /// launching thread is accepting, reading READY/INITIALIZED or writing init data.
 struct StartingHost {
-    pid: Option<u32>,
+    session: Option<u64>,
 }
 
 impl StartingHost {
     fn spawn(command: &mut Command, inbox: &Inbox) -> anyhow::Result<Self> {
         let (mut child, job) = BackgroundJob::spawn(command)?;
-        let pid = child.id();
+        let session = inbox.shutdown.0.id;
         let mut hosts = HOSTS.0.lock().unwrap();
-        if hosts.shutting_down {
+        if hosts.shutting_down || inbox.shutdown.is_closed() {
             drop(hosts);
             kill_and_wait(&mut child);
             anyhow::bail!("extension hosts are shutting down");
         }
-        hosts.starting.insert(pid, HandshakeProcess { child, job, incoming: inbox.sender.clone() });
-        Ok(Self { pid: Some(pid) })
+        hosts.starting.insert(session, HandshakeProcess { child, job, incoming: inbox.shutdown.0.sender.clone() });
+        Ok(Self { session: Some(session) })
     }
 
-    fn finish(mut self, lifetime: &mut Option<HostLifetime>, writer: Arc<Mutex<WriterState>>) -> anyhow::Result<Arc<RunningHost>> {
+    fn finish(mut self, lifetime: &mut Option<HostLifetime>, writer: Arc<Mutex<WriterState>>, shutdown: &HostShutdown) -> anyhow::Result<Arc<RunningHost>> {
         let mut hosts = HOSTS.0.lock().unwrap();
-        anyhow::ensure!(!hosts.shutting_down, "extension hosts are shutting down");
-        let pid = self.pid.take().expect("pending handshake");
-        let host = hosts.starting.remove(&pid).expect("registered starting child");
-        let process = RunningHost::new(host.child, host.job, lifetime.take(), writer, GRACE_TIME);
-        hosts.running.push(process.clone());
+        anyhow::ensure!(!hosts.shutting_down && !shutdown.is_closed(), "extension hosts are shutting down");
+        let session = self.session.take().expect("pending handshake");
+        let host = hosts.starting.remove(&session).expect("registered starting child");
+        let process = RunningHost::new(session, host.child, host.job, lifetime.take(), writer, GRACE_TIME);
+        hosts.running.insert(session, process.clone());
         Ok(process)
     }
 }
 
 impl Drop for StartingHost {
     fn drop(&mut self) {
-        let Some(pid) = self.pid else { return };
-        let child = HOSTS.0.lock().unwrap().starting.remove(&pid);
+        let Some(session) = self.session else { return };
+        let child = HOSTS.0.lock().unwrap().starting.remove(&session);
         if let Some(mut host) = child {
             kill_and_wait(&mut host.child);
         }
@@ -479,10 +524,9 @@ pub fn wait_for_exits() {
     let mut hosts = HOSTS.0.lock().unwrap();
     hosts.shutting_down = true;
     for host in hosts.starting.values_mut() {
-        let _ = host.child.kill();
-        let _ = host.incoming.send(Incoming::Closed);
+        host.cancel();
     }
-    let running = hosts.running.clone();
+    let running = hosts.running.values().cloned().collect::<Vec<_>>();
     drop(hosts);
     for host in running {
         host.stop();
@@ -496,7 +540,7 @@ pub fn wait_for_exits() {
             for host in hosts.starting.values_mut() {
                 kill_and_wait(&mut host.child);
             }
-            let remaining = hosts.running.clone();
+            let remaining = hosts.running.values().cloned().collect::<Vec<_>>();
             drop(hosts);
             for process in remaining {
                 kill_and_wait(&mut process.child.lock().unwrap().child);
@@ -522,6 +566,7 @@ struct ManagedChild {
 /// The session and app shutdown share ownership after INITIALIZED. Neither needs the other thread
 /// to make progress to start the shutdown timer. All waits and signals use the same child handle.
 struct RunningHost {
+    session: u64,
     child: Mutex<ManagedChild>,
     writer: Arc<Mutex<WriterState>>,
     stopping: AtomicBool,
@@ -529,9 +574,9 @@ struct RunningHost {
 }
 
 impl RunningHost {
-    fn new(child: Child, job: BackgroundJob, lifetime: Option<HostLifetime>, writer: Arc<Mutex<WriterState>>, grace: Duration) -> Arc<Self> {
+    fn new(session: u64, child: Child, job: BackgroundJob, lifetime: Option<HostLifetime>, writer: Arc<Mutex<WriterState>>, grace: Duration) -> Arc<Self> {
         let resources = Some(ExitResources { _job: job, _lifetime: lifetime });
-        Arc::new(Self { child: Mutex::new(ManagedChild { child, resources }), writer, stopping: AtomicBool::new(false), grace })
+        Arc::new(Self { session, child: Mutex::new(ManagedChild { child, resources }), writer, stopping: AtomicBool::new(false), grace })
     }
 
     fn stop(self: &Arc<Self>) {
@@ -557,7 +602,7 @@ impl RunningHost {
     }
 
     fn finish(self: &Arc<Self>) {
-        HOSTS.0.lock().unwrap().running.retain(|host| !Arc::ptr_eq(host, self));
+        HOSTS.0.lock().unwrap().running.remove(&self.session);
         // Release outside both locks: dropping the lifetime takes the registry lock.
         let resources = self.child.lock().unwrap().resources.take();
         drop(resources);
@@ -609,6 +654,7 @@ pub struct HostOptions<'a> {
 impl ExtensionHost {
     /// Starts the host and completes the handshake with `init_data` (an `IExtensionHostInitData`).
     pub fn start(options: HostOptions, init_data: &serde_json::Value) -> anyhow::Result<Self> {
+        anyhow::ensure!(!options.inbox.shutdown.is_closed(), "extension host session closed");
         check_bun_version(options.runtime)?;
         let mut lifetime = Some(HostLifetime::register()?);
         #[cfg(unix)]
@@ -641,15 +687,15 @@ impl ExtensionHost {
 
     fn handshake(command: &mut Command, listener: &mut Listener, inbox: Inbox, init_data: &serde_json::Value, lifetime: &mut Option<HostLifetime>) -> anyhow::Result<Self> {
         let starting = StartingHost::spawn(command, &inbox)?;
-        let stream = accept_with_timeout(listener, Duration::from_secs(30))?;
+        let stream = accept_with_timeout(listener, Duration::from_secs(30), &inbox.shutdown)?;
         let reader_stream = stream.try_clone()?;
         let writer = Arc::new(Mutex::new(WriterState { stream, outgoing_id: 0, incoming_id: 0 }));
-        let Inbox { sender, receiver: incoming } = inbox;
-        spawn_reader(reader_stream, writer.clone(), sender);
+        let Inbox { shutdown, receiver: incoming } = inbox;
+        spawn_reader(reader_stream, writer.clone(), shutdown.0.sender.clone());
         Self::expect_one_byte(&incoming, MESSAGE_READY)?;
         send_regular(&writer, serde_json::to_vec(init_data)?);
         Self::expect_one_byte(&incoming, MESSAGE_INITIALIZED)?;
-        Ok(Self { process: starting.finish(lifetime, writer)?, incoming })
+        Ok(Self { process: starting.finish(lifetime, writer, &shutdown)?, incoming })
     }
 
     fn expect_one_byte(incoming: &Receiver<Incoming>, expected: u8) -> anyhow::Result<()> {
@@ -709,15 +755,15 @@ impl ExtensionHost {
     pub fn silent(inbox: Inbox) -> (Self, Stream) {
         let (stream, peer) = Stream::pair().unwrap();
         let writer = Arc::new(Mutex::new(WriterState { stream: stream.try_clone().unwrap(), outgoing_id: 0, incoming_id: 0 }));
-        let Inbox { sender, receiver: incoming } = inbox;
-        spawn_reader(stream, writer.clone(), sender);
+        let Inbox { shutdown, receiver: incoming } = inbox;
+        spawn_reader(stream, writer.clone(), shutdown.0.sender.clone());
         // Windows has no sleep command: ping waits a second between its 61 echoes.
         let (program, args): (_, &[&str]) = if cfg!(windows) { ("ping", &["-n", "61", "127.0.0.1"]) } else { ("sleep", &["60"]) };
         let mut command = Command::new(program);
         command.args(args).stdout(std::process::Stdio::null());
         hide_console(&mut command);
         let (child, job) = BackgroundJob::spawn(&mut command).unwrap();
-        (ExtensionHost { process: RunningHost::new(child, job, None, writer, Duration::ZERO), incoming }, peer)
+        (ExtensionHost { process: RunningHost::new(shutdown.0.id, child, job, None, writer, Duration::ZERO), incoming }, peer)
     }
 }
 
@@ -726,10 +772,10 @@ impl ExtensionHost {
     /// A host over `stream` whose process is `child`, started as `start` starts one.
     fn fake(child: Child, stream: Stream, inbox: Inbox, grace: Duration) -> Self {
         let writer = Arc::new(Mutex::new(WriterState { stream: stream.try_clone().unwrap(), outgoing_id: 0, incoming_id: 0 }));
-        let Inbox { sender, receiver: incoming } = inbox;
-        spawn_reader(stream, writer.clone(), sender);
+        let Inbox { shutdown, receiver: incoming } = inbox;
+        spawn_reader(stream, writer.clone(), shutdown.0.sender.clone());
         let lifetime = Some(HostLifetime::register().unwrap());
-        ExtensionHost { process: RunningHost::new(child, BackgroundJob {}, lifetime, writer, grace), incoming }
+        ExtensionHost { process: RunningHost::new(shutdown.0.id, child, BackgroundJob {}, lifetime, writer, grace), incoming }
     }
 }
 
@@ -794,10 +840,10 @@ fn write_frame(stream: &mut Stream, frame: &Frame) {
 }
 
 #[cfg(windows)]
-fn accept_with_timeout(listener: &mut Listener, timeout: Duration) -> anyhow::Result<Stream> {
+fn accept_with_timeout(listener: &mut Listener, timeout: Duration, shutdown: &HostShutdown) -> anyhow::Result<Stream> {
     let deadline = Instant::now() + timeout;
     loop {
-        anyhow::ensure!(!HOSTS.0.lock().unwrap().shutting_down, "extension hosts are shutting down");
+        anyhow::ensure!(!shutdown.is_closed() && !HOSTS.0.lock().unwrap().shutting_down, "extension hosts are shutting down");
         let left = deadline.saturating_duration_since(Instant::now());
         anyhow::ensure!(!left.is_zero(), "extension host did not connect within {timeout:?}");
         match listener.accept(Some(left.min(Duration::from_millis(50)))) {
@@ -808,11 +854,11 @@ fn accept_with_timeout(listener: &mut Listener, timeout: Duration) -> anyhow::Re
 }
 
 #[cfg(unix)]
-fn accept_with_timeout(listener: &mut Listener, timeout: Duration) -> anyhow::Result<Stream> {
+fn accept_with_timeout(listener: &mut Listener, timeout: Duration, shutdown: &HostShutdown) -> anyhow::Result<Stream> {
     listener.set_nonblocking(true)?;
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        anyhow::ensure!(!HOSTS.0.lock().unwrap().shutting_down, "extension hosts are shutting down");
+        anyhow::ensure!(!shutdown.is_closed() && !HOSTS.0.lock().unwrap().shutting_down, "extension hosts are shutting down");
         match listener.accept() {
             Ok((stream, _)) => {
                 stream.set_nonblocking(false)?;
@@ -827,7 +873,6 @@ fn accept_with_timeout(listener: &mut Listener, timeout: Duration) -> anyhow::Re
     }
 }
 
-#[cfg(unix)]
 fn unique() -> u64 {
     use std::sync::atomic::AtomicU64;
     static NEXT: AtomicU64 = AtomicU64::new(0);
