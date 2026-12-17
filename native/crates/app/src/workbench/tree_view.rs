@@ -813,7 +813,8 @@ impl Workbench {
         let resource = super::host_requests::uri_parts(&item.dto["resourceUri"]).ok().map(|(_, path)| path);
         match item.theme_icon() {
             Some("file" | "folder") | None if item.dto["icon"].is_null() => {
-                let path = resource?;
+                // a `folder` or `file` theme icon without a resource (a group of servers) is the codicon.
+                let Some(path) = resource else { return item.theme_icon().map(|icon| self.icon(icon, 16., 16., foreground)) };
                 let language = self.languages.language_of(&path, "").to_string();
                 self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, &language, self.theme.kind, 13., 22., foreground))
             }
