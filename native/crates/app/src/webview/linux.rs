@@ -16,8 +16,9 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_openssl::SslStream;
+use base64::Engine;
 use futures::channel::oneshot;
-use futures::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use futures::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use gpui::{
     AnyWindowHandle, App, Bounds, ContentMask, DevicePixels, DispatchPhase, DynamicTexture, Hitbox, HitboxBehavior, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollDelta, ScrollEvent,
     Window, canvas, point, prelude::*, px, size,
@@ -666,14 +667,15 @@ impl Native {
         let address = proxy.add_address(&address, gio::SocketType::Stream, gio::SocketProtocol::Tcp, None::<&glib::Object>).expect("a loopback port");
         let port = address.downcast::<gio::InetSocketAddress>().expect("an inet address").port();
         let trusted = certificate.clone();
-        let state = Rc::new(ProxyState { resources: resources.clone(), context: context.clone(), certificate, tls, port });
+        let (proxy_token, proxy_auth) = proxy_credentials();
+        let state = Rc::new(ProxyState { resources: resources.clone(), context: context.clone(), certificate, tls, port, proxy_auth });
         proxy.connect_incoming(move |_, connection, _| {
             glib::MainContext::default().spawn_local(serve(connection.clone(), state.clone()));
             false
         });
         proxy.start();
         let mut settings = NetworkProxySettings::new(None, &[]);
-        settings.add_proxy_for_scheme("https", &format!("http://127.0.0.1:{port}"));
+        settings.add_proxy_for_scheme("https", &format!("http://rscode:{proxy_token}@127.0.0.1:{port}"));
         context.website_data_manager().expect("a context has a data manager").set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut settings));
         // HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
         context.security_manager().expect("a context has a security manager").register_uri_scheme_as_secure("http");
@@ -882,6 +884,39 @@ struct ProxyState {
     certificate: gio::TlsCertificate,
     tls: SslContext,
     port: u16,
+    proxy_auth: String,
+}
+
+/// Per-proxy random token and its expected `Proxy-Authorization` header value, used when a transparent local proxy
+/// (e.g. corporate AV) rewrites the loopback client socket UID so `/proc/net/tcp` no longer matches ours.
+fn proxy_credentials() -> (String, String) {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the OS random source is readable");
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let header = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("rscode:{token}")));
+    (token, header)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ProxyAuth {
+    Allowed,
+    Challenge,
+    Denied,
+}
+
+fn authorize_proxy_client(own_connection: bool, provided: Option<&str>, expected: &str) -> ProxyAuth {
+    if own_connection {
+        return ProxyAuth::Allowed;
+    }
+    match provided {
+        Some(value) if constant_time_eq(value.as_bytes(), expected.as_bytes()) => ProxyAuth::Allowed,
+        None => ProxyAuth::Challenge,
+        Some(_) => ProxyAuth::Denied,
+    }
 }
 
 /// One proxy connection: `CONNECT host:port`, then the host page or resources over TLS, or a tunnel to another host.
@@ -889,17 +924,31 @@ async fn serve(connection: gio::SocketConnection, state: Rc<ProxyState>) {
     let client = connection.remote_address().ok().and_then(|address| address.downcast::<gio::InetSocketAddress>().ok()).map(SocketAddr::from);
     let uid = std::fs::metadata("/proc/self").map(|metadata| metadata.uid());
     let table = std::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
-    // Any local user can reach a loopback port; only WebKit's network process, ours, gets an answer.
-    let (Some(SocketAddr::V4(client)), Ok(uid)) = (client, uid) else { return };
-    if !is_own_connection(&table, client, state.port, uid) {
-        return;
-    }
+    let own_connection = match (client, uid) {
+        (Some(SocketAddr::V4(client)), Ok(uid)) => is_own_connection(&table, client, state.port, uid),
+        _ => false,
+    };
     let Ok(stream) = connection.clone().into_async_read_write() else { return };
     let mut stream = BufReader::new(stream);
     let Some(head) = read_head(&mut stream).await else { return };
+    let output = connection.output_stream();
+    // Any local user can reach a loopback port; accept our own UID directly, or fall back to Proxy-Authorization
+    // when a transparent loopback proxy (e.g. corporate AV) owns the client socket under another UID.
+    match authorize_proxy_client(own_connection, head.proxy_authorization.as_deref(), &state.proxy_auth) {
+        ProxyAuth::Allowed => {}
+        ProxyAuth::Challenge => {
+            let _ = output
+                .write_all_future(
+                    b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"rscode\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    glib::Priority::DEFAULT,
+                )
+                .await;
+            return;
+        }
+        ProxyAuth::Denied => return,
+    }
     let Some(target) = head.line.strip_prefix("CONNECT ").and_then(|rest| rest.split(' ').next()).map(str::to_string) else { return };
     let host = target.rsplit_once(':').map_or(target.as_str(), |(host, _)| host).to_ascii_lowercase();
-    let output = connection.output_stream();
     if !is_subdomain(&host, HOST_SITE) && !is_subdomain(&host, RESOURCE_AUTHORITY) {
         let Ok(upstream) = gio::SocketClient::new().connect_to_host_future(&target, 443).await else {
             let _ = output.write_all_future(b"HTTP/1.1 502 Bad Gateway\r\n\r\n", glib::Priority::DEFAULT).await;
@@ -945,28 +994,38 @@ async fn serve(connection: gio::SocketConnection, state: Rc<ProxyState>) {
 struct Head {
     line: String,
     range: Option<String>,
+    proxy_authorization: Option<String>,
 }
 
-/// A request line and its headers, of which the `Range` one is kept; `None` once the connection closed.
+const MAX_LINE_BYTES: usize = 8192;
+
+/// A request line and its headers, of which `Range` and `Proxy-Authorization` are kept; `None` once the connection closed or exceeded bounds.
 async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<Head> {
     let line = read_line(reader).await?;
     let mut range = None;
-    loop {
+    let mut proxy_authorization = None;
+    for _ in 0..64 {
         let header = read_line(reader).await?;
         if header.is_empty() {
-            return Some(Head { line, range });
+            return Some(Head { line, range, proxy_authorization });
         }
-        if let Some((_, value)) = header.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("range")) {
-            range = Some(value.trim().to_string());
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("range") {
+                range = Some(value.trim().to_string());
+            } else if name.eq_ignore_ascii_case("proxy-authorization") {
+                proxy_authorization = Some(value.trim().to_string());
+            }
         }
     }
+    None
 }
 
-/// A line without its line break; `None` once the connection closed.
+/// A line without its line break; `None` once the connection closed or exceeded `MAX_LINE_BYTES`.
 async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<String> {
     let mut line = String::new();
-    match reader.read_line(&mut line).await {
+    match reader.take((MAX_LINE_BYTES + 1) as u64).read_line(&mut line).await {
         Ok(0) | Err(_) => None,
+        Ok(n) if n > MAX_LINE_BYTES => None,
         Ok(_) => Some(line.trim_end().to_string()),
     }
 }
@@ -1003,7 +1062,7 @@ mod tests {
     use gpui::{Modifiers, MouseButton};
     use gtk::gdk;
 
-    use super::{GdkPointer, OffscreenState, Pointer, gdk_pointer, is_own_connection, proxied_host};
+    use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxied_host, proxy_credentials};
 
     #[test]
     fn proxied_host_names_the_hosts_the_proxy_answers_with_its_own_certificate() {
@@ -1033,6 +1092,15 @@ mod tests {
         let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0200007F:A2F0 0100007F:A2F0 01 00000000:00000000 00:00000000 00000000  1001        0 123 1\n   1: 0100007F:A2F0 0200007F:A2F0 01 00000000:00000000 00:00000000 00000000  1000        0 124 1\n";
         assert!(!is_own_connection(table, loopback(2, 0xA2F0), 0xA2F0, 1000));
         assert!(is_own_connection(table, loopback(2, 0xA2F0), 0xA2F0, 1001));
+    }
+
+    #[test]
+    fn proxy_auth_falls_back_to_token_when_uid_does_not_match() {
+        let (_token, expected) = proxy_credentials();
+        assert_eq!(authorize_proxy_client(true, None, &expected), ProxyAuth::Allowed);
+        assert_eq!(authorize_proxy_client(false, None, &expected), ProxyAuth::Challenge);
+        assert_eq!(authorize_proxy_client(false, Some("Basic wrong"), &expected), ProxyAuth::Denied);
+        assert_eq!(authorize_proxy_client(false, Some(&expected), &expected), ProxyAuth::Allowed);
     }
 
     /// rscode#864: two chat panels, a click into the second one: the first gives up the keyboard, and a view of another
