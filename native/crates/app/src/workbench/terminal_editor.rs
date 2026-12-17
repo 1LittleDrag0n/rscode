@@ -283,17 +283,16 @@ impl Workbench {
 
     /// terminalService.ts `_onBeforeShutdownAsync`: a window shutdown for `reason`, with `window_count` windows open
     /// before it, stores the terminals when `_shouldReviveProcesses` says so. Quit stores them in the app's quit.
+    /// shortcut: a reload stores them too, where upstream's pty host keeps the processes for the window to reattach;
+    /// upgrade when the port has a pty owner that outlives the window.
     pub(super) fn persist_terminal_state_on_shutdown(&self, reason: ShutdownReason, window_count: usize) {
         let enabled = self.setting("terminal.integrated.enablePersistentSessions") != false;
-        if should_revive_processes(enabled, &self.setting("terminal.integrated.persistentSessionReviveProcess"), reason, window_count, cfg!(target_os = "macos")) {
-            self.persist_terminal_state();
+        if (enabled && reason == ShutdownReason::Reload) || should_revive_processes(enabled, &self.setting("terminal.integrated.persistentSessionReviveProcess"), reason, window_count, cfg!(target_os = "macos")) {
+            self.store_terminal_state();
         }
     }
 
-    /// terminalService.ts `_onWillShutdown` on quit and on the window shutdowns `persist_terminal_state_on_shutdown`
-    /// lets through, with localTerminalBackend.ts `persistTerminalState` and ptyService.ts `serializeTerminalState`:
-    /// each persistent terminal with its buffer replay, and the panel's groups (`_saveState`, which upstream stores on
-    /// each change; nothing changes them between the last change and the shutdown).
+    /// terminalService.ts `_onWillShutdown` on quit: stores the terminals unless the settings keep none.
     pub(super) fn persist_terminal_state(&self) {
         if self.setting("terminal.integrated.enablePersistentSessions") == false || self.setting("terminal.integrated.persistentSessionReviveProcess") == "never" {
             let mut storage = self.workspace_storage.lock().unwrap();
@@ -301,6 +300,13 @@ impl Workbench {
             storage.delete(LAYOUT_INFO_KEY);
             return;
         }
+        self.store_terminal_state();
+    }
+
+    /// localTerminalBackend.ts `persistTerminalState` and ptyService.ts `serializeTerminalState`: each persistent
+    /// terminal with its buffer replay, and the panel's groups (`_saveState`, which upstream stores on each change;
+    /// nothing changes them between the last change and the shutdown).
+    fn store_terminal_state(&self) {
         let scrollback = self.setting("terminal.integrated.persistentSessionScrollback").as_u64().unwrap_or(100) as usize;
         let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
         let view = &self.terminal_view;
