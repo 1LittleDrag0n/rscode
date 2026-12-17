@@ -1233,6 +1233,27 @@ fn showing_a_terminal_editor_focuses_the_window_that_holds_it(cx: &mut TestAppCo
     target.update(cx, |_, window, cx| assert!(workbench.read(cx).terminal_view.focus.is_focused(window))).unwrap();
 }
 
+/// terminalGroupService.ts `createGroup` activates the first panel instance without a call to show().
+#[gpui::test]
+fn focus_terminal_follows_the_first_panel_terminal_created_by_an_extension(cx: &mut TestAppContext) {
+    let (workbench, cx) = extension_host_workbench(cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let editor = create_extension_terminal_editor(workbench, "ext-1", window, cx);
+        workbench.open_untitled(None, window, cx);
+        let hidden = crate::terminal::ShellLaunchConfig { extension_pty: true, hide_from_user: true, cwd: std::env::temp_dir(), ..Default::default() };
+        workbench.add_terminal(hidden, None, window, cx);
+        assert_eq!(workbench.terminal_view.last_active_editor, Some(editor));
+
+        let panel = extension_terminal(workbench, crate::workbench::terminal_view::TerminalLocation::Panel { split_from: None }, std::rc::Rc::default(), window, cx);
+        assert!(!workbench.terminal_view_visible());
+        assert_eq!(workbench.terminal_view.active_instance_id(), Some(panel));
+        workbench.execute_command("workbench.action.terminal.focus", Vec::new(), window, cx);
+        assert!(workbench.terminal_view_visible());
+        assert_eq!(workbench.terminal_view.active_instance_id(), Some(panel));
+        assert!(workbench.terminal_view.focus.is_focused(window));
+    });
+}
+
 /// terminalActions.ts `focusActiveTerminal`: activating a text editor leaves the last terminal available to Focus Terminal.
 #[gpui::test]
 fn focus_terminal_reveals_the_last_editor_terminal_after_a_text_editor(cx: &mut TestAppContext) {
