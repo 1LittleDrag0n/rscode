@@ -47,6 +47,7 @@ struct Drag {
     from: f32,
     start: f32,
     width: f32,
+    reset_on_release: bool,
 }
 
 /// The widest the list gets beside the terminals' minimum width.
@@ -55,7 +56,9 @@ fn maximum_width(body_width: f32) -> f32 {
 }
 
 /// `_updateListWidth`: the list shows icons only or is wide enough for text, never between.
-fn snapped_width(width: f32) -> f32 {
+fn snapped_width(width: f32, maximum: f32) -> f32 {
+    // SplitView.getViewSize reports the clamped size before _updateListWidth snaps it for storage.
+    let width = width.min(maximum);
     if width < MIDPOINT_VIEW_WIDTH {
         NARROW_VIEW_WIDTH
     } else {
@@ -138,6 +141,7 @@ impl Workbench {
         };
         div()
             .id("terminal-tabs-sash")
+            .occlude()
             .debug_selector(|| "terminal-tabs-sash".into())
             .absolute()
             .top_0()
@@ -163,13 +167,13 @@ impl Workbench {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    if event.click_count == 2 {
-                        workbench.reset_terminal_tabs_width(part, width, window);
-                    } else {
-                        workbench.terminal_view.tabs_sash.drag = Some(Drag { from: f32::from(event.position.x), start: width, width });
-                    }
+                    // sash.ts listens for dblclick after the second release. Keep its target
+                    // in place until then, even if a frame runs between press and release.
+                    workbench.terminal_view.tabs_sash.drag = Some(Drag {
+                        from: f32::from(event.position.x), start: width, width, reset_on_release: event.click_count == 2,
+                    });
                     gpui::App::notify(cx, part);
                 }),
             )
@@ -215,23 +219,28 @@ fn track_tabs_sash(workbench: gpui::Entity<Workbench>, at_left: bool, window: &m
             cx.stop_propagation();
             let maximum = maximum_width(sash.body_width.get());
             let Some(drag) = &mut sash.drag else { return };
+            if drag.reset_on_release {
+                return;
+            }
             let delta = f32::from(event.position.x) - drag.from;
             let width = (drag.start + if at_left { delta } else { -delta }).round();
-            let width = snapped_width(width).min(maximum);
+            let width = snapped_width(width, maximum);
             if drag.width != width {
                 drag.width = width;
                 gpui::App::notify(cx, part);
             }
         });
     });
-    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if !phase.capture() || event.button != MouseButton::Left || workbench.read(cx).terminal_view.tabs_sash.drag.is_none() {
             return;
         }
         cx.stop_propagation();
         workbench.update(cx, |workbench, cx| {
             let Some(drag) = workbench.terminal_view.tabs_sash.drag.take() else { return };
-            if drag.width != drag.start {
+            if drag.reset_on_release {
+                workbench.reset_terminal_tabs_width(part, drag.start, window);
+            } else if drag.width != drag.start {
                 workbench.store_terminal_tabs_width(part, drag.width);
             }
             gpui::App::notify(cx, part);
@@ -245,7 +254,9 @@ mod tests {
 
     #[test]
     fn the_list_is_narrow_or_wide_enough_for_text() {
-        assert_eq!([46., 62., 63., 79., 80., 213.].map(snapped_width), [46., 46., 80., 80., 80., 213.]);
+        assert_eq!([46., 62., 63., 79., 80., 213.].map(|width| snapped_width(width, MAXIMUM_WIDTH)), [46., 46., 80., 80., 80., 213.]);
+        assert_eq!(snapped_width(146., maximum_width(180.)), 46.);
+        assert_eq!(snapped_width(146., maximum_width(190.)), 80.);
         assert_eq!([46., 63., 80.].map(has_text), [false, true, true]);
         assert_eq!([105., 106.].map(has_action_bar), [false, true]);
     }
