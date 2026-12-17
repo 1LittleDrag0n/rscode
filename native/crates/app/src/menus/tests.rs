@@ -504,3 +504,15 @@ fn named_layout_and_comment_glyph_titles_follow_their_own_keys() {
     assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.expandAllComments"), "Alle Kommentare ausklappen");
     assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.toggleCommenting"), "Editor-Kommentierung umschalten");
 }
+
+// terminalMenus.ts `TerminalTabEmptyAreaContext`: one Create group, sorted by title.
+#[test]
+fn the_terminal_tabs_empty_area_menu_creates_a_terminal() {
+    let registry = workbench_menus();
+    let context = HashMap::<String, Value>::new();
+    let titles: Vec<String> = menu_actions(&registry, MenuId::TerminalTabEmptyAreaContext, &context).into_iter().filter_map(|action| match action {
+        MenuAction::Command { title, .. } => Some(title),
+        _ => None,
+    }).collect();
+    assert_eq!(titles, ["New Terminal", "New Terminal With Profile..."]);
+}

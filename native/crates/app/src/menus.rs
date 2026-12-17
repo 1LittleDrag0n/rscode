@@ -202,6 +202,8 @@ pub enum MenuId {
     TerminalEditorInstanceContext,
     TerminalInstanceContext,
     TerminalTabContext,
+    /// `MenuId.TerminalTabEmptyAreaContext`: the context menu of the terminal tabs list below its rows.
+    TerminalTabEmptyAreaContext,
     CommentThreadTitle,
     CommentThreadActions,
     /// `MenuId.CommentThreadAdditionalActions`: secondary buttons below a thread widget's body.
@@ -708,6 +710,9 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.changeColorActiveTab", "Change Color...", "3_edit", 0., None, None),
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.sizeToContentWidth", "Toggle Size to Content Width", "3_edit", 0., None, None),
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.killActiveTab", "Kill Terminal", "7_kill", 0., None, None),
+    // terminalMenus.ts `TerminalTabEmptyAreaContext`
+    (MenuId::TerminalTabEmptyAreaContext, None, "workbench.action.terminal.newWithProfile", "New Terminal With Profile...", "1_create", 0., None, None),
+    (MenuId::TerminalTabEmptyAreaContext, None, "workbench.action.terminal.new", "New Terminal", "1_create", 0., None, None),
     // editor.contribution.ts: the EditorTitleContext items of the commands the port has.
     (MenuId::EditorTitleContext, None, "workbench.action.closeActiveEditor", "Close", "1_close", 10., Some("!activeEditorCannotClose"), None),
     (MenuId::EditorTitleContext, None, "workbench.action.closeOtherEditors", "Close Others", "1_close", 20., None, Some("groupEditorsCount != '1'")),
