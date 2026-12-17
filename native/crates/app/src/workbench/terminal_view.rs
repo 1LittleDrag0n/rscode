@@ -2199,20 +2199,32 @@ impl Workbench {
         };
         let key = if event.modifiers.alt { "terminal.integrated.fastScrollSensitivity" } else { "terminal.integrated.mouseWheelScrollSensitivity" };
         let sensitivity = self.setting(key).as_f64().unwrap_or(1.) as f32;
-        let lines = self.terminal_view.scroll_remainder + units * SCROLL_WHEEL_SENSITIVITY * sensitivity / metrics.cell_height;
+        let pixels = units * SCROLL_WHEEL_SENSITIVITY * sensitivity;
+        let remainder = self.terminal_view.scroll_remainder;
+        let lines = remainder + pixels / metrics.cell_height;
         let mut whole = lines.trunc();
         self.terminal_view.scroll_remainder = lines - whole;
         let smooth = matches!(event.delta, ScrollDelta::Lines(_)) && self.setting("terminal.integrated.smoothScrolling") == true;
-        // ScrollableElement reads getFutureScrollPosition even for an immediate scroll.
-        // A trackpad can take over before it moves a whole row. Never send pending rows as input.
-        if !smooth && units != 0.
-            && let Some(running) = self.terminal_view.smooth_scrolling.remove(&id)
-            && let Some(instance) = self.terminal_view.instance(id)
-            && instance.scroll_revision == running.revision
-            && !instance.term.mode().intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN)
-            && instance.term.history_size() as i64 - instance.term.display_offset() as i64 == running.applied
-        {
-            whole += running.applied as f32 - running.animation.to.0;
+        if !smooth && pixels != 0. {
+            // ScrollableElement reads the future position even for an immediate scroll. Compare
+            // the clamped pixel destination before interrupting an animation at the boundary.
+            if let Some(running) = self.terminal_view.smooth_scrolling.get(&id)
+                && let Some(instance) = self.terminal_view.instance(id)
+                && instance.scroll_revision == running.revision
+                && !instance.term.mode().intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN)
+                && instance.term.history_size() as i64 - instance.term.display_offset() as i64 == running.applied
+            {
+                let base = running.animation.to.0;
+                let delta = pixels.signum() * pixels.abs().ceil() / metrics.cell_height;
+                let target = (base - remainder - delta).clamp(0., instance.term.history_size() as f32);
+                // Viewport.ts rounds only after computing the destination.
+                self.terminal_view.scroll_remainder = target.round() - target;
+                if target == base {
+                    return;
+                }
+                whole = running.applied as f32 - target.round();
+            }
+            self.terminal_view.cancel_smooth_scroll(id);
         }
         if whole == 0. {
             return;
