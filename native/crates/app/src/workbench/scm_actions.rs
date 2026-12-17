@@ -369,15 +369,14 @@ impl Workbench {
         provider.root_uri["path"].is_string().then(|| PathBuf::from(crate::uri::json_fs_path(&provider.root_uri)))
     }
 
-    /// `scm.openInTerminal`, then externalTerminalService.ts `MacExternalTerminalService.spawnTerminal`:
-    /// `open -a <terminal.external.osxExec> <root>`.
+    /// `scm.openInTerminal`, then externalTerminalService.ts `spawnTerminal` with the root as cwd.
     fn open_scm_root_in_external_terminal(&self, args: &[Value]) -> Outcome {
         let Some(root) = self.scm_root_of(args) else { return Outcome::done() };
-        let setting = self.setting("terminal.external.osxExec");
-        let terminal = setting.as_str().filter(|app| !app.is_empty()).unwrap_or("Terminal.app");
-        match std::process::Command::new("/usr/bin/open").arg("-a").arg(terminal).arg(&root).current_dir(&root).spawn() {
+        let setting = self.setting(super::external_terminal::external_terminal_setting());
+        let (program, arguments) = super::external_terminal::open_terminal_command(setting.as_str(), Some(&root));
+        match std::process::Command::new(&program).args(&arguments).current_dir(&root).spawn() {
             Ok(_) => Outcome::done(),
-            Err(error) => Outcome::error(format!("Opening {} in {terminal}: {error}", root.display())),
+            Err(error) => Outcome::error(format!("Opening {} in {program}: {error}", root.display())),
         }
     }
 
