@@ -765,6 +765,26 @@ mod tests {
         main.take_events();
         assert!(main.watcher.as_ref().unwrap().roots().is_empty(), "fallback survived restored workspace coverage");
 
+        // Drain FSEvents' startup batch before measuring a single write. Count the URIs
+        // in outgoing `$onFileEvent` arguments across batches from both possible sources.
+        std::thread::sleep(Duration::from_millis(400));
+        main.take_events();
+        std::fs::write(&file, "export const card = 4;").unwrap();
+        let wanted = file_uri(&file);
+        let mut changed = 0;
+        let mut deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            for event in main.take_events() {
+                let hits = event["changed"].as_array().unwrap().iter().filter(|uri| **uri == wanted).count();
+                if hits > 0 && changed == 0 {
+                    deadline = std::time::Instant::now() + Duration::from_millis(400);
+                }
+                changed += hits;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(changed, 1, "changed URIs for one write after workspace coverage returned");
+
         assert!(matches!(serve(&mut session, 4, "$unwatch", &[Arg::Json(json!(7))]), Message::ReplyOk { .. }));
         drop(replacement);
         let main = files(&mut session);
