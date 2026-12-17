@@ -189,7 +189,13 @@ impl Workbench {
 
         // terminalService.ts `activeInstance`: a focused terminal takes precedence. Remember it before
         // editors_changed selects the newly active tab. All terminals share one GPUI focus handle.
-        let focused = if preserve_focus && self.terminal_view.focus.is_focused(window) { self.terminal_view.active_instance_id() } else { None };
+        // The extension host handles requests in the main window even while an auxiliary editor has focus.
+        let focused = self.terminal_view.active_instance_id().filter(|_| {
+            preserve_focus && match self.group_window(self.editors.id) {
+                Some(active) if active != window.window_handle() => active.update(cx, |_, active, _| self.terminal_view.focus.is_focused(active)).unwrap_or(false),
+                _ => self.terminal_view.focus.is_focused(window),
+            }
+        });
         if preserve_focus {
             self.with_group(group, |workbench| workbench.editors.activate(index));
         } else {
@@ -288,8 +294,12 @@ impl Workbench {
     pub(super) fn terminal_editor_body(&self, editor: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let id = terminal_editor_id(editor).expect("a terminal editor's resource names its instance");
         // `TerminalEditor.focus`: the editor's focus is its terminal's.
-        if self.editor_focus.is_focused(window) {
-            cx.defer_in(window, |workbench, window, cx| window.focus(&workbench.terminal_view.focus, cx));
+        if !self.editor_groups.drawing_inactive && self.editor_focus.is_focused(window) {
+            cx.defer_in(window, move |workbench, window, cx| {
+                if workbench.editor_focus.is_focused(window) && workbench.active_terminal_editor() == Some(id) {
+                    window.focus(&workbench.terminal_view.focus, cx);
+                }
+            });
         }
         let view = &self.terminal_view;
         let background = self.theme.color("terminal.background").unwrap_or(self.color("editor.background"));
