@@ -65,7 +65,7 @@ fn wheel(workbench: &gpui::Entity<Workbench>, lines: f32, modifiers: Modifiers, 
 #[gpui::test]
 fn the_wheel_and_the_scroll_commands_move_the_explorer(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = explorer("scroll", cx);
-    let boundary = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.key_context(window).get("listScrollAtBoundary").cloned());
+    let boundary = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.keybinding_context(window).get("listScrollAtBoundary").cloned());
     assert_eq!(boundary(cx), Some(json!("top")));
     run(&workbench, "list.scrollDown", cx);
     assert_eq!(scroll_top(&workbench, cx), 10.);
