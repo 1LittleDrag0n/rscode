@@ -529,9 +529,13 @@ impl TerminalInstance {
     pub fn refresh_process(&mut self) -> bool {
         let Some(pty) = &self.pty else { return false };
         let (process, cwd) = (pty.foreground_process(), pty.cwd());
-        let title = process.as_deref().map(process_name);
+        let process = process.as_deref();
+        // node-pty unixTerminal.ts `process` falls back to the launch file if /proc has no name.
+        #[cfg(target_os = "linux")]
+        let process = process.or_else(|| self.launch.executable.to_str());
+        let title = process.map(process_name);
         let changed = title.is_some_and(|title| title != self.process_title) || cwd != self.cwd;
-        if let (Some(process), Some(title)) = (&process, title) {
+        if let (Some(process), Some(title)) = (process, title) {
             self.shell_type = shell_type(process);
             self.prompt_input.set_is_fish(self.shell_type == Some("fish"));
             self.process_title = title.to_owned();

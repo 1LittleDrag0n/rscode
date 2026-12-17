@@ -218,7 +218,8 @@ impl Pty {
 
 #[cfg(target_os = "linux")]
 fn foreground_process_name(cmdline: &[u8]) -> Option<String> {
-    let name = cmdline.split(|byte| *byte == 0).next()?;
+    // node-pty pty.cc `pty_getproc` returns NULL for both EOF and a leading NUL.
+    let name = cmdline.split(|byte| *byte == 0).next().filter(|name| !name.is_empty())?;
     Some(String::from_utf8_lossy(name).into_owned())
 }
 
