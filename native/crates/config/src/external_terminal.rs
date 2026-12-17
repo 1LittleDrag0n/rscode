@@ -19,12 +19,17 @@ pub fn default_linux_terminal() -> String {
     if !cfg!(target_os = "linux") {
         return "xterm".to_owned();
     }
-    default_linux_terminal_for(
-        Path::new("/etc/debian_version").exists(),
-        non_empty_env("DESKTOP_SESSION").as_deref(),
-        non_empty_env("COLORTERM").as_deref(),
-        non_empty_env("TERM").as_deref(),
-    )
+    // The settings registry is built before the UI and before the login shell updates the
+    // environment. The launcher must see the same default as the Settings editor.
+    static DEFAULT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        default_linux_terminal_for(
+            Path::new("/etc/debian_version").exists(),
+            non_empty_env("DESKTOP_SESSION").as_deref(),
+            non_empty_env("COLORTERM").as_deref(),
+            non_empty_env("TERM").as_deref(),
+        )
+    });
+    DEFAULT.clone()
 }
 
 fn non_empty_env(name: &str) -> Option<String> {
@@ -32,7 +37,7 @@ fn non_empty_env(name: &str) -> Option<String> {
 }
 
 /// The choice of `getDefaultTerminalLinuxReady` after its `/etc/debian_version` check.
-pub fn default_linux_terminal_for(is_debian: bool, desktop_session: Option<&str>, colorterm: Option<&str>, term: Option<&str>) -> String {
+fn default_linux_terminal_for(is_debian: bool, desktop_session: Option<&str>, colorterm: Option<&str>, term: Option<&str>) -> String {
     if is_debian {
         "x-terminal-emulator".to_owned()
     } else if matches!(desktop_session, Some("gnome" | "gnome-classic")) {
@@ -67,10 +72,17 @@ mod tests {
         assert_eq!(default_linux_terminal_for(false, None, None, None), "xterm");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn the_linux_external_terminal_setting_default_is_detected_at_runtime() {
+    fn the_external_terminal_settings_match_the_runtime_defaults() {
         let registry = crate::registry::Registry::with_extensions(&[]);
-        assert_eq!(registry.property("terminal.external.linuxExec").unwrap().default, serde_json::json!(default_linux_terminal()));
+        for (key, expected) in [
+            ("terminal.external.linuxExec", default_linux_terminal()),
+            ("terminal.external.windowsExec", default_windows_terminal()),
+            ("terminal.external.osxExec", DEFAULT_TERMINAL_OSX.to_owned()),
+        ] {
+            let property = registry.property(key).unwrap();
+            assert_eq!(property.default, expected, "{key}");
+            assert_eq!(property.schema["default"], expected, "{key}");
+        }
     }
 }

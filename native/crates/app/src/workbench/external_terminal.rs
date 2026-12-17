@@ -10,9 +10,6 @@ use crate::quick_input::{Entry, Item, Kind, QuickInput, path_label};
 
 use super::Workbench;
 
-/// externalTerminal.ts `DEFAULT_TERMINAL_OSX`.
-const DEFAULT_TERMINAL_OSX: &str = "Terminal.app";
-
 impl Workbench {
     pub(super) fn register_external_terminal_actions(&mut self) {
         self.commands.register("workbench.action.terminal.openNativeConsole", |workbench, _, window, cx| {
@@ -98,8 +95,8 @@ impl Workbench {
     }
 }
 
-/// externalTerminal.contribution.ts registers these as APPLICATION. The schema was dumped on macOS,
-/// so its Linux default is always xterm. An explicit xterm in the user's settings still wins.
+/// externalTerminal.contribution.ts registers these as APPLICATION. Only policy and user settings
+/// may select a program. Ignore workspace settings and extension-contributed default overrides.
 fn configured_terminal(os: Os, configuration: &config::configuration::Configuration) -> Option<String> {
     let key = Some(match os {
         Os::Macintosh => "terminal.external.osxExec",
@@ -116,27 +113,9 @@ fn configured_terminal(os: Os, configuration: &config::configuration::Configurat
 /// externalTerminalService.ts `getDefaultTerminalForPlatforms`.
 fn default_terminal(os: Os) -> String {
     match os {
-        Os::Macintosh => DEFAULT_TERMINAL_OSX.to_owned(),
-        Os::Windows => {
-            let windir = std::env::var("windir").ok().filter(|dir| !dir.is_empty()).unwrap_or_else(|| r"C:\Windows".to_owned());
-            let folder = if std::env::var_os("PROCESSOR_ARCHITEW6432").is_some() { "Sysnative" } else { "System32" };
-            format!(r"{windir}\{folder}\cmd.exe")
-        }
-        Os::Linux => {
-            static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-            DEFAULT.get_or_init(|| default_linux_terminal(Path::new("/etc/debian_version").exists(), |key| std::env::var(key).ok())).clone()
-        }
-    }
-}
-
-fn default_linux_terminal(debian: bool, env: impl Fn(&str) -> Option<String>) -> String {
-    if debian {
-        return "x-terminal-emulator".into();
-    }
-    match env("DESKTOP_SESSION").as_deref() {
-        Some("gnome" | "gnome-classic") => "gnome-terminal".into(),
-        Some("kde-plasma") => "konsole".into(),
-        _ => ["COLORTERM", "TERM"].into_iter().find_map(|key| env(key).filter(|s| !s.is_empty())).unwrap_or_else(|| "xterm".into()),
+        Os::Macintosh => config::external_terminal::DEFAULT_TERMINAL_OSX.to_owned(),
+        Os::Windows => config::external_terminal::default_windows_terminal(),
+        Os::Linux => config::external_terminal::default_linux_terminal(),
     }
 }
 
@@ -242,18 +221,6 @@ mod tests {
         assert_eq!(configured_terminal(Os::Macintosh, &config).as_deref(), Some("Ghostty.app"));
         config.local_user.set_value(linux, "".into());
         assert_eq!(configured_terminal(Os::Linux, &config), None);
-    }
-
-    #[test]
-    fn linux_default_uses_distribution_then_desktop_then_environment() {
-        let env = |key: &str| Some(if key == "DESKTOP_SESSION" { "gnome" } else { "fallback" }.to_owned());
-        assert_eq!(default_linux_terminal(true, env), "x-terminal-emulator");
-        assert_eq!(default_linux_terminal(false, env), "gnome-terminal");
-        assert_eq!(default_linux_terminal(false, |_| Some("gnome-classic".into())), "gnome-terminal");
-        assert_eq!(default_linux_terminal(false, |_| Some("kde-plasma".into())), "konsole");
-        assert_eq!(default_linux_terminal(false, |key| Some(key.to_owned())), "COLORTERM");
-        assert_eq!(default_linux_terminal(false, |key| (key == "TERM").then(|| "rxvt".into())), "rxvt");
-        assert_eq!(default_linux_terminal(false, |_| None), "xterm");
     }
 
     #[test]
