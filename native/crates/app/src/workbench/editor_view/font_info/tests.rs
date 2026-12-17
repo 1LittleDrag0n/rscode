@@ -27,10 +27,13 @@ fn a_font_family_list_is_split_like_css() {
 /// Linux lacks, so the editor drew in GPUI's proportional fallback. Runs the Linux families on every OS.
 #[test]
 fn monospace_takes_the_first_installed_family_else_menlo() {
-    let liberation_only = |name: &str| name == "Liberation Mono";
+    let liberation_only = |name: &str| (name == "Liberation Mono").then(|| name.to_owned());
     assert_eq!(first_installed("'Droid Sans Mono', monospace", LINUX_MONOSPACE_FAMILIES, liberation_only), "Liberation Mono");
     assert_eq!(first_installed("'No Such Font'", LINUX_MONOSPACE_FAMILIES, liberation_only), "Liberation Mono", "every list ends in monospace");
-    assert_eq!(first_installed("'No Such Font', monospace", LINUX_MONOSPACE_FAMILIES, |_| false), EDITOR_FONT);
+    assert_eq!(first_installed("'No Such Font', monospace", LINUX_MONOSPACE_FAMILIES, |_| None), EDITOR_FONT);
+    assert_eq!(resolve_families("'Droid Sans Mono', monospace", LINUX_MONOSPACE_FAMILIES, liberation_only).0, "Liberation Mono");
+    assert_eq!(resolve_families("'No Such Font'", LINUX_MONOSPACE_FAMILIES, liberation_only).0, "Liberation Mono");
+    assert_eq!(resolve_families("'No Such Font', monospace", LINUX_MONOSPACE_FAMILIES, |_| None).0, EDITOR_FONT);
 }
 
 /// rscode#1021: fontconfig's `monospace` alias can return comma-separated localized family names; take the first.
