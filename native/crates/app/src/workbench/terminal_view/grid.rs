@@ -102,6 +102,7 @@ pub struct Look<'a> {
     pub cursor_inactive_style: &'a str,
     pub cursor_width: f32,
     pub minimum_contrast_ratio: f64,
+    pub custom_glyphs: bool,
     pub draw_bold_text_in_bright_colors: bool,
     pub scrollbar_width: f32,
     /// A fixed width xterm's horizontal scrollbar shows while the pointer is over the terminal.
@@ -225,7 +226,7 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
             let selection = if look.focused { colors.selection } else { colors.inactive_selection };
             window.paint_quad(fill(cell_bounds, selection));
         }
-        push_cell_text(content, column, fg, cell_bounds, &mut rows_text[row], &resolve, metrics, window);
+        push_cell_text(content, column, fg, cell_bounds, &mut rows_text[row], &resolve, metrics, look.custom_glyphs, window);
     }
 
     let baseline = |row: usize| {
@@ -341,7 +342,7 @@ pub fn paint_sticky_scroll(bounds: Bounds<Pixels>, instance: &TerminalInstance, 
             if cell.c != ' ' && cell.c != '\0' {
                 last_column = Some(column);
             }
-            push_cell_text(cell, column, fg, cell_bounds, &mut text, &resolve, metrics, window);
+            push_cell_text(cell, column, fg, cell_bounds, &mut text, &resolve, metrics, look.custom_glyphs, window);
         }
         if sticky.truncated && row + 1 == sticky.count {
             let column = last_column.map_or(0, |column| column + 2);
@@ -357,12 +358,12 @@ pub fn paint_sticky_scroll(bounds: Bounds<Pixels>, instance: &TerminalInstance, 
 }
 
 /// The cell's text joins its row's, shaped and painted later; Powerline custom glyphs, underline and strikethrough paint now.
-fn push_cell_text(cell: &Cell, column: usize, fg: Rgba, cell_bounds: Bounds<Pixels>, line: &mut RowText, resolve: &dyn Fn(Color, bool) -> Rgba, metrics: &CellMetrics, window: &mut Window) {
+fn push_cell_text(cell: &Cell, column: usize, fg: Rgba, cell_bounds: Bounds<Pixels>, line: &mut RowText, resolve: &dyn Fn(Color, bool) -> Rgba, metrics: &CellMetrics, custom_glyphs: bool, window: &mut Window) {
     let flags = cell.flags;
     if cell.c == ' ' || cell.c == '\0' || flags.contains(Flags::HIDDEN) {
         return;
     }
-    if !(cell.zerowidth().is_none() && paint_powerline_glyph(cell.c, cell_bounds, fg, window)) {
+    if !(custom_glyphs && cell.zerowidth().is_none() && paint_powerline_glyph(cell.c, cell_bounds, fg, window)) {
         let start = line.text.len();
         line.text.push(cell.c);
         for &zero_width in cell.zerowidth().into_iter().flatten() {
@@ -382,10 +383,10 @@ fn push_cell_text(cell: &Cell, column: usize, fg: Rgba, cell_bounds: Bounds<Pixe
     }
 }
 
-/// xterm.js `CellColorResolver`: Powerline separators and box-drawing/block characters keep their exact colors
-/// under `minimumContrastRatio` so segment transitions match adjacent cell backgrounds.
+/// xterm.js `CellColorResolver` / `RendererUtils.ts` `isPowerlineGlyph`: Powerline separators and box-drawing/block
+/// characters keep their exact colors under `minimumContrastRatio` so segment transitions match adjacent backgrounds.
 fn skip_contrast_ratio(ch: char) -> bool {
-    matches!(ch, '\u{2500}'..='\u{259F}' | '\u{E0B0}'..='\u{E0D7}')
+    matches!(ch, '\u{2500}'..='\u{259F}' | '\u{E0A4}'..='\u{E0D6}')
 }
 
 /// xterm.js `CustomGlyphDefinitions.ts` (`terminal.integrated.customGlyphs`): draws Powerline geometric separators
@@ -395,137 +396,52 @@ fn paint_powerline_glyph(ch: char, bounds: Bounds<Pixels>, color: Rgba, window: 
     let (w, h) = (bounds.size.width, bounds.size.height);
     let my = t + h * 0.5;
     let stroke_w = px((f32::from(w) / 10.).max(1.));
+    let polygon = |points: &[gpui::Point<Pixels>]| {
+        let mut p = PathBuilder::fill();
+        p.add_polygon(points, true);
+        p.build()
+    };
+    let polyline = |points: &[gpui::Point<Pixels>]| {
+        let mut p = PathBuilder::stroke(stroke_w);
+        p.add_polygon(points, false);
+        p.build()
+    };
+    let half_circle = |mut p: PathBuilder, start_x: Pixels, peak_x: Pixels, ctrl_x: Pixels, close: bool| {
+        p.move_to(point(start_x, t));
+        p.cubic_bezier_to(point(peak_x, my), point(ctrl_x, t), point(peak_x, my - h * 0.22));
+        p.cubic_bezier_to(point(start_x, b), point(peak_x, my + h * 0.22), point(ctrl_x, b));
+        if close {
+            p.close();
+        }
+        p.build()
+    };
     let path = match ch {
-        '\u{E0B0}' => {
-            let mut p = PathBuilder::fill();
-            p.add_polygon(&[point(l, t), point(r, my), point(l, b)], true);
-            p.build()
-        }
-        '\u{E0B1}' => {
-            let mut p = PathBuilder::stroke(stroke_w);
-            p.move_to(point(l, t));
-            p.line_to(point(r, my));
-            p.line_to(point(l, b));
-            p.build()
-        }
-        '\u{E0B2}' => {
-            let mut p = PathBuilder::fill();
-            p.add_polygon(&[point(r, t), point(l, my), point(r, b)], true);
-            p.build()
-        }
-        '\u{E0B3}' => {
-            let mut p = PathBuilder::stroke(stroke_w);
-            p.move_to(point(r, t));
-            p.line_to(point(l, my));
-            p.line_to(point(r, b));
-            p.build()
-        }
-        '\u{E0B4}' => {
-            let mut p = PathBuilder::fill();
-            p.move_to(point(l, t));
-            p.cubic_bezier_to(point(r, my), point(l + w * 0.55, t), point(r, my - h * 0.22));
-            p.cubic_bezier_to(point(l, b), point(r, my + h * 0.22), point(l + w * 0.55, b));
-            p.close();
-            p.build()
-        }
-        '\u{E0B5}' => {
-            let mut p = PathBuilder::stroke(stroke_w);
-            p.move_to(point(l, t));
-            p.cubic_bezier_to(point(r, my), point(l + w * 0.55, t), point(r, my - h * 0.22));
-            p.cubic_bezier_to(point(l, b), point(r, my + h * 0.22), point(l + w * 0.55, b));
-            p.build()
-        }
-        '\u{E0B6}' => {
-            let mut p = PathBuilder::fill();
-            p.move_to(point(r, t));
-            p.cubic_bezier_to(point(l, my), point(r - w * 0.55, t), point(l, my - h * 0.22));
-            p.cubic_bezier_to(point(r, b), point(l, my + h * 0.22), point(r - w * 0.55, b));
-            p.close();
-            p.build()
-        }
-        '\u{E0B7}' => {
-            let mut p = PathBuilder::stroke(stroke_w);
-            p.move_to(point(r, t));
-            p.cubic_bezier_to(point(l, my), point(r - w * 0.55, t), point(l, my - h * 0.22));
-            p.cubic_bezier_to(point(r, b), point(l, my + h * 0.22), point(r - w * 0.55, b));
-            p.build()
-        }
-        '\u{E0B8}' => {
-            let mut p = PathBuilder::fill();
-            p.add_polygon(&[point(l, t), point(r, b), point(l, b)], true);
-            p.build()
-        }
-        '\u{E0B9}' | '\u{E0BF}' => {
-            let mut p = PathBuilder::stroke(stroke_w);
-            p.move_to(point(l, t));
-            p.line_to(point(r, b));
-            p.build()
-        }
-        '\u{E0BA}' => {
-            let mut p = PathBuilder::fill();
-            p.add_polygon(&[point(r, t), point(r, b), point(l, b)], true);
-            p.build()
-        }
-        '\u{E0BB}' | '\u{E0BD}' => {
-            let mut p = PathBuilder::stroke(stroke_w);
-            p.move_to(point(r, t));
-            p.line_to(point(l, b));
-            p.build()
-        }
-        '\u{E0BC}' => {
-            let mut p = PathBuilder::fill();
-            p.add_polygon(&[point(l, t), point(r, t), point(l, b)], true);
-            p.build()
-        }
-        '\u{E0BE}' => {
-            let mut p = PathBuilder::fill();
-            p.add_polygon(&[point(l, t), point(r, t), point(r, b)], true);
-            p.build()
-        }
+        '\u{E0B0}' => polygon(&[point(l, t), point(r, my), point(l, b)]),
+        '\u{E0B1}' => polyline(&[point(l, t), point(r, my), point(l, b)]),
+        '\u{E0B2}' => polygon(&[point(r, t), point(l, my), point(r, b)]),
+        '\u{E0B3}' => polyline(&[point(r, t), point(l, my), point(r, b)]),
+        '\u{E0B4}' => half_circle(PathBuilder::fill(), l, r, l + w * 0.55, true),
+        '\u{E0B5}' => half_circle(PathBuilder::stroke(stroke_w), l, r, l + w * 0.55, false),
+        '\u{E0B6}' => half_circle(PathBuilder::fill(), r, l, r - w * 0.55, true),
+        '\u{E0B7}' => half_circle(PathBuilder::stroke(stroke_w), r, l, r - w * 0.55, false),
+        '\u{E0B8}' => polygon(&[point(l, t), point(r, b), point(l, b)]),
+        '\u{E0B9}' | '\u{E0BF}' => polyline(&[point(l, t), point(r, b)]),
+        '\u{E0BA}' => polygon(&[point(r, t), point(r, b), point(l, b)]),
+        '\u{E0BB}' | '\u{E0BD}' => polyline(&[point(r, t), point(l, b)]),
+        '\u{E0BC}' => polygon(&[point(l, t), point(r, t), point(l, b)]),
+        '\u{E0BE}' => polygon(&[point(l, t), point(r, t), point(r, b)]),
         '\u{E0C4}' | '\u{E0C5}' => {
-            // Powerline Extra small pixelated squares (left-to-right / right-to-left), strictly inside `bounds`.
-            let mirrored = ch == '\u{E0C5}';
             let rows: &[&[usize]] = &[&[0, 1, 2, 3, 4, 5, 6, 7], &[0, 1, 3, 4, 6, 7], &[0, 2, 4, 6], &[1, 5]];
-            paint_pixel_grid(bounds, 4, 8, rows, mirrored, color, window);
+            paint_pixel_grid(bounds, 4, 8, rows, ch == '\u{E0C5}', color, window);
             return true;
         }
         '\u{E0C6}' | '\u{E0C7}' => {
-            // Powerline Extra big pixelated squares (left-to-right / right-to-left), strictly inside `bounds`.
-            let mirrored = ch == '\u{E0C7}';
             let rows: &[&[usize]] = &[&[0, 1, 2, 3, 4, 5], &[0, 2, 4], &[1, 3, 5]];
-            paint_pixel_grid(bounds, 3, 6, rows, mirrored, color, window);
+            paint_pixel_grid(bounds, 3, 6, rows, ch == '\u{E0C7}', color, window);
             return true;
         }
-        '\u{E0D2}' => {
-            let mut p = PathBuilder::fill();
-            p.add_polygon(&[point(l, t), point(r, t), point(r, b), point(l, b), point(r, my)], true);
-            p.build()
-        }
-        '\u{E0D4}' => {
-            let mut p = PathBuilder::fill();
-            p.add_polygon(&[point(r, t), point(l, t), point(l, b), point(r, b), point(l, my)], true);
-            p.build()
-        }
-        '\u{E0D6}' => {
-            let mut p = PathBuilder::fill();
-            p.move_to(point(l, t));
-            p.line_to(point(r, t));
-            p.cubic_bezier_to(point(l, my), point(r - w * 0.55, t), point(l, my - h * 0.22));
-            p.cubic_bezier_to(point(r, b), point(l, my + h * 0.22), point(r - w * 0.55, b));
-            p.line_to(point(l, b));
-            p.close();
-            p.build()
-        }
-        '\u{E0D7}' => {
-            let mut p = PathBuilder::fill();
-            p.move_to(point(r, t));
-            p.line_to(point(l, t));
-            p.cubic_bezier_to(point(r, my), point(l + w * 0.55, t), point(r, my - h * 0.22));
-            p.cubic_bezier_to(point(l, b), point(r, my + h * 0.22), point(l + w * 0.55, b));
-            p.line_to(point(r, b));
-            p.close();
-            p.build()
-        }
+        '\u{E0D2}' => polygon(&[point(l, t), point(r, t), point(r, b), point(l, b), point(r, my)]),
+        '\u{E0D4}' => polygon(&[point(r, t), point(l, t), point(l, b), point(r, b), point(l, my)]),
         _ => return false,
     };
     if let Ok(path) = path {
@@ -722,10 +638,10 @@ mod tests {
 
     #[test]
     fn powerline_and_box_drawing_skip_minimum_contrast_ratio() {
-        for ch in ['\u{2500}', '\u{2588}', '\u{259F}', '\u{E0B0}', '\u{E0BA}', '\u{E0BC}', '\u{E0C5}', '\u{E0D7}'] {
+        for ch in ['\u{2500}', '\u{2588}', '\u{259F}', '\u{E0A4}', '\u{E0B0}', '\u{E0BA}', '\u{E0BC}', '\u{E0C5}', '\u{E0D6}'] {
             assert!(skip_contrast_ratio(ch), "U+{:04X} should keep its exact color", ch as u32);
         }
-        for ch in ['A', '0', ' ', '\u{E0A0}', '\u{F303}'] {
+        for ch in ['A', '0', ' ', '\u{E0A0}', '\u{E0D7}', '\u{F303}'] {
             assert!(!skip_contrast_ratio(ch), "U+{:04X} should still honor minimumContrastRatio", ch as u32);
         }
     }

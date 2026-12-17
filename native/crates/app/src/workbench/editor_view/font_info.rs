@@ -231,9 +231,6 @@ fn resolve_families(list: &str, monospace: &[&str], system_alias: &[&str], insta
     let primary = first_installed(list, monospace, &installed);
     let mut fallbacks: Vec<String> = Vec::new();
     for candidate in font_family_candidates(list, system_alias) {
-        if candidate.eq_ignore_ascii_case(&primary) || fallbacks.iter().any(|existing| existing.eq_ignore_ascii_case(candidate)) {
-            continue;
-        }
         if let Some(family) = installed(candidate)
             && !family.eq_ignore_ascii_case(&primary)
             && !fallbacks.iter().any(|existing| existing.eq_ignore_ascii_case(&family))

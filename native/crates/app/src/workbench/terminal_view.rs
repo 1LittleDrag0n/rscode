@@ -1842,6 +1842,7 @@ impl Workbench {
             cursor_inactive_style: cursor_inactive_style.as_str().unwrap_or("outline"),
             cursor_width: self.setting("terminal.integrated.cursorWidth").as_f64().unwrap_or(1.) as f32,
             minimum_contrast_ratio: self.setting("terminal.integrated.minimumContrastRatio").as_f64().unwrap_or(4.5),
+            custom_glyphs: self.setting("terminal.integrated.customGlyphs").as_bool().unwrap_or(true),
             draw_bold_text_in_bright_colors: self.setting("terminal.integrated.drawBoldTextInBrightColors") == true,
             scrollbar_width,
             hovered: self.terminal_view.hovered == Some(id),
