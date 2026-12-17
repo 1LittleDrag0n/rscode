@@ -332,6 +332,12 @@ impl TerminalView {
             self.reset_ime();
         }
         self.active_editor = self.editor_instances.contains(&id).then_some(id);
+        self.select_panel_instance(id);
+    }
+
+    /// terminalGroupService.setActiveInstance changes the selected panel pane independently
+    /// of a terminal editor that still owns keyboard input.
+    pub(super) fn select_panel_instance(&mut self, id: u32) {
         for (group_index, group) in self.groups.iter_mut().enumerate() {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
                 group.active = index;
