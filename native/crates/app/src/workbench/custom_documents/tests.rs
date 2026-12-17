@@ -422,6 +422,12 @@ fn contribute_editor(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestCon
     workbench.update(cx, |workbench, _| workbench.extensions.push(exthost::scan::ScannedExtension { id: "port.test".into(), location: PathBuf::new(), description: editors.into() }));
 }
 
+fn custom_editor_activation(receiver: &Receiver<HostMessage>) -> HostMessage {
+    std::iter::from_fn(|| receiver.try_recv().ok())
+        .find(|message| message.method == "$activateByEvent" && message.args[0] == "onCustomEditor:test.edit")
+        .expect("reopen activates the extension")
+}
+
 /// editorCommands.ts `reopenEditorWith` resolves the editor from `contributes.customEditors` and replaces the text
 /// editor (`replaceEditors`) whether its extension is active or not: the custom document takes the text editor's tab
 /// once `onCustomEditor` has registered the provider.
@@ -452,17 +458,57 @@ fn reopening_a_text_editor_with_an_inactive_extension_s_editor_replaces_it(cx: &
 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.reopen_with(&resource(&dir), "default", VIEW_TYPE, false, window, cx)));
     cx.run_until_parked();
-    let activates = std::iter::from_fn(|| receiver.try_recv().ok()).any(|message| message.method == "$activateByEvent" && message.args[0] == json!("onCustomEditor:test.edit"));
-    assert!(activates, "the open activates the extension");
+    let activation = custom_editor_activation(&receiver);
+    assert_eq!(tabs(cx), [tab("b.txt"), tab("a.bin"), tab("c.txt")]);
     register_provider(&workbench, cx);
+    answer(activation, Value::Null, cx);
     assert_eq!(tabs(cx), [tab("b.txt"), tab(VIEW_TYPE), tab("c.txt")]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn reopening_after_failed_activation_keeps_the_original_editor(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    contribute_editor(&workbench, cx);
+    let (tab, outcome) = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("folder/a.bin"), true, window, cx);
+        let tab = workbench.editors.active_tab().unwrap().model_id;
+        (tab, workbench.reopen_with(&resource(&dir), "default", VIEW_TYPE, false, window, cx))
+    });
+    custom_editor_activation(&receiver).reply.unwrap().send(Err(json!("activation failed"))).unwrap();
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active_tab().map(|tab| tab.model_id), Some(tab)));
+    let Outcome::Pending(mut result) = outcome else { panic!("expected deferred reopen") };
+    assert_eq!(result.try_recv().unwrap(), Some(Err(json!("activation failed"))));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn reopening_with_a_late_text_provider_attaches_to_the_original_tab(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    contribute_editor(&workbench, cx);
+    let tab = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("folder/a.bin"), true, window, cx);
+        let tab = workbench.editors.active_tab().unwrap().model_id;
+        drop(workbench.reopen_with(&resource(&dir), "default", VIEW_TYPE, false, window, cx));
+        tab
+    });
+    host_event(&workbench, "$registerTextEditorProvider", vec![json!({"id": "port.test"}), json!(VIEW_TYPE), json!({}), json!({})], cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.editors.len(), 1);
+        let editor = workbench.editors.active_tab().unwrap();
+        assert_eq!(editor.model_id, tab);
+        assert!(workbench.webview_panels.panels.iter().any(|panel| panel.view_type == VIEW_TYPE && panel.shows(editor)));
+    });
     let _ = std::fs::remove_dir_all(dir);
 }
 
 /// editorGroupView.ts `replaceEditors` keeps the group: the only editor of a split group reopened with a custom
 /// document's editor leaves the group open for it, whether the provider is registered or registers once `onCustomEditor`
 /// has activated its extension; as whether the split group stays active, and the tab schemes of each group.
-fn groups_after_reopening_a_split_group_s_only_editor(registered: bool, cx: &mut TestAppContext) -> (bool, Vec<Vec<String>>) {
+fn groups_after_reopening_a_split_group_s_only_editor(registered: bool, switch_away: bool, cx: &mut TestAppContext) -> (bool, Vec<Vec<String>>) {
     let dir = scratch();
     let (workbench, _receiver, cx) = open(cx, &dir);
     contribute_editor(&workbench, cx);
@@ -480,6 +526,9 @@ fn groups_after_reopening_a_split_group_s_only_editor(registered: bool, cx: &mut
     });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.reopen_with(&resource(&dir), "default", VIEW_TYPE, false, window, cx)));
     cx.run_until_parked();
+    if switch_away {
+        workbench.update(cx, |workbench, _| workbench.activate_group(workbench.groups_in_grid_order()[0]));
+    }
     if !registered {
         register_provider(&workbench, cx);
     }
@@ -493,13 +542,19 @@ fn groups_after_reopening_a_split_group_s_only_editor(registered: bool, cx: &mut
 
 #[gpui::test]
 fn reopening_the_only_editor_of_a_split_group_keeps_the_group(cx: &mut TestAppContext) {
-    let groups = groups_after_reopening_a_split_group_s_only_editor(false, cx);
+    let groups = groups_after_reopening_a_split_group_s_only_editor(false, false, cx);
     assert_eq!(groups, (true, vec![vec!["file".to_owned()], vec![WEBVIEW_PANEL_SCHEME.to_owned()]]));
 }
 
 #[gpui::test]
+fn reopening_after_switching_groups_replaces_only_the_source_tab(cx: &mut TestAppContext) {
+    let groups = groups_after_reopening_a_split_group_s_only_editor(false, true, cx);
+    assert_eq!(groups, (false, vec![vec!["file".to_owned()], vec![WEBVIEW_PANEL_SCHEME.to_owned()]]));
+}
+
+#[gpui::test]
 fn reopening_the_only_editor_of_a_split_group_with_a_registered_editor_keeps_the_group(cx: &mut TestAppContext) {
-    let groups = groups_after_reopening_a_split_group_s_only_editor(true, cx);
+    let groups = groups_after_reopening_a_split_group_s_only_editor(true, false, cx);
     assert_eq!(groups, (true, vec![vec!["file".to_owned()], vec![WEBVIEW_PANEL_SCHEME.to_owned()]]));
 }
 
