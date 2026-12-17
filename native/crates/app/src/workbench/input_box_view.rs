@@ -304,7 +304,7 @@ impl Workbench {
         }
     }
 
-    fn input_box(&self, id: InputId) -> Option<&InputBox> {
+    pub(super) fn input_box(&self, id: InputId) -> Option<&InputBox> {
         match id {
             InputId::QuickInput => self.quick_inputs.current().map(|input| &input.input_box),
             InputId::Explorer => self.explorer.edit.as_ref().map(|edit| &edit.input),
