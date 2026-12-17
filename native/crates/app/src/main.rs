@@ -799,7 +799,7 @@ fn a_panic_is_written_to_the_main_log() {
     std::panic::set_hook(previous);
     let text = std::fs::read_to_string(&main_log).unwrap();
     std::fs::remove_dir_all(main_log.parent().unwrap()).unwrap();
-    assert!(text.contains("[error] thread 'panicking' panicked at crates/app/src/main.rs:"), "{text}");
+    assert!(text.contains(concat!("[error] thread 'panicking' panicked at ", file!(), ":")), "{text}");
     assert!(text.contains("index out of bounds"), "{text}");
 }
 

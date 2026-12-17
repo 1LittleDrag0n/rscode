@@ -903,7 +903,11 @@ impl Workbench {
         let resource = &self.webview_panel(path)?.custom.as_ref()?.resource;
         let scheme = resource["scheme"].as_str()?;
         let has_provider = self.has_file_system_provider(scheme) || scheme == exthost::main_thread_files::DEBUG_MEMORY_SCHEME;
-        has_provider.then(|| (scheme.to_owned(), PathBuf::from(resource["path"].as_str().unwrap_or_default())))
+        has_provider.then(|| {
+            // uri.ts uriToFsPath turns file URI drive letters and UNC authorities into disk paths.
+            let path = if scheme == "file" { PathBuf::from(crate::uri::json_fs_path(resource)) } else { PathBuf::from(resource["path"].as_str().unwrap_or_default()) };
+            (scheme.to_owned(), path)
+        })
     }
 
     pub(super) fn webview_panel(&self, path: &Path) -> Option<&WebviewPanel> {
