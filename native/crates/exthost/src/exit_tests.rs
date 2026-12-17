@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-/// A stand-in host: `sh -c script` with the host's end of the socket as its stdin, so the first byte it reads is the
-/// Terminate frame. `$DIR` is the test's folder.
+/// A stand-in host: `sh -c script` with the host's end of the socket as its stdin, so its stdin receives the framed
+/// Terminate message. `$DIR` is the test's folder.
 fn fake_host(script: &str, dir: &Path, grace: Duration) -> (ExtensionHost, i32) {
     fake_host_with(Command::new("sh"), script, dir, grace)
 }
@@ -52,7 +52,7 @@ fn written(dir: &Path, file: &str) -> String {
 #[test]
 fn a_dropped_host_deactivates_before_it_exits() {
     let dir = test_dir("deactivate");
-    let script = r#"sleep 30 & echo $! > "$DIR/child.pid"; head -c 1 >/dev/null; sleep 1; echo deactivated > "$DIR/log""#;
+    let script = r#"sleep 30 & echo $! > "$DIR/child.pid"; [ "$(dd bs=1 skip=13 count=1 2>/dev/null | od -An -tu1)" -eq 3 ] || exit 1; sleep 1; echo deactivated > "$DIR/log""#;
     let (host, pid) = fake_host(script, &dir, GRACE_TIME);
     let grandchild: i32 = written(&dir, "child.pid").trim().parse().unwrap();
     let started = Instant::now();
@@ -89,7 +89,7 @@ fn a_dropped_host_that_does_not_exit_is_terminated_after_its_grace_then_killed()
     assert_eq!((in_grace, log.lines().next(), exited), (true, Some("term"), true));
 }
 
-/// On Linux the host starts under `setpriv --pdeathsig KILL` (`host_command`), and the kernel kills it when the thread
+/// On Linux the host starts under `setpriv --pdeathsig KILL` (`background_command`), and the kernel kills it when the thread
 /// that spawned it ends. That thread, the window's `exthost-session`, ends right after the drop: it lives on until the
 /// host it spawned exited or was killed, so the host still gets its grace time to deactivate.
 #[cfg(target_os = "linux")]
@@ -97,13 +97,13 @@ fn a_dropped_host_that_does_not_exit_is_terminated_after_its_grace_then_killed()
 fn a_host_dropped_by_its_spawning_thread_keeps_its_grace_under_pdeathsig() {
     assert!(setpriv().is_some(), "util-linux's setpriv is installed");
     let dir = test_dir("pdeathsig");
-    let script = r#"echo up > "$DIR/up"; head -c 1 >/dev/null; sleep 1; echo deactivated > "$DIR/log""#;
+    let script = r#"echo up > "$DIR/up"; [ "$(dd bs=1 skip=13 count=1 2>/dev/null | od -An -tu1)" -eq 3 ] || exit 1; sleep 1; echo deactivated > "$DIR/log""#;
     let session_dir = dir.clone();
     let started = Instant::now();
     let session = std::thread::Builder::new()
         .name("exthost-session".into())
         .spawn(move || {
-            let (host, pid) = fake_host_with(host_command("sh".into()), script, &session_dir, GRACE_TIME);
+            let (host, pid) = fake_host_with(background_command("sh"), script, &session_dir, GRACE_TIME);
             // `sh` runs: setpriv armed the signal before it exec'd it.
             written(&session_dir, "up");
             let dropped = Instant::now();
