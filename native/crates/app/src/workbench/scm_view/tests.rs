@@ -408,7 +408,7 @@ fn the_repositories_selection_is_what_changes_shows(cx: &mut TestAppContext) {
         assert_eq!(shown(workbench), [0, 1, 2]);
         workbench.click_scm_tree_row("repo:1", Default::default());
         assert_eq!((shown(workbench), workbench.scm.focused), (vec![1], Some(1)));
-        workbench.click_scm_tree_row("repo:2", gpui::Modifiers { platform: true, ..Default::default() });
+        workbench.click_scm_tree_row("repo:2", crate::workbench::explorer_actions::list_multi_select_key());
         assert_eq!((shown(workbench), workbench.scm.focused), (vec![1, 2], Some(2)));
         drop(workbench.execute_command("workbench.scm.action.repositories.setSelectionMode.single", vec![], window, cx));
         assert_eq!((shown(workbench), workbench.scm.focused), (vec![1], Some(1)));
@@ -426,7 +426,7 @@ fn the_repositories_selection_is_what_changes_shows(cx: &mut TestAppContext) {
 fn the_repositories_tree_takes_shift_clicks_and_keys(cx: &mut TestAppContext) {
     let (workbench, _receiver, cx) = workbench_in("scm-repositories-keys", cx);
     let shown = |workbench: &Workbench| workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>();
-    let cmd = gpui::Modifiers { platform: true, ..Default::default() };
+    let cmd = crate::workbench::explorer_actions::list_multi_select_key();
     let shift = gpui::Modifiers { shift: true, ..Default::default() };
     workbench.update_in(cx, |workbench, window, cx| {
         for (handle, root) in [(0, "/w/zeta"), (1, "/w/alpha"), (2, "/w/beta"), (3, "/w/gamma")] {
