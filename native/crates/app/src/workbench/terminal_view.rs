@@ -16,7 +16,7 @@ use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::channel::oneshot;
 use ghostty_vt::{Config, CursorShape, CursorStyle, Scroll, SelectionType, Side, TermMode};
-use gpui::{Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
+use gpui::{Bounds, ClipboardItem, Context, Div, ExternalPaths, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
 use config::configuration::Overrides;
 use config::service::Target;
 use config::workspace::WorkspaceFolder;
@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use self::grid::{CellMetrics, GUTTER, Look, SCROLLBAR_WIDTH, SCROLLBAR_WIDTH_MODERN};
 use super::Workbench;
+use super::explorer_actions::DraggedItems;
 use super::panel::PanelView;
 use super::task_service::WaitOnExit;
 use crate::commands::Outcome;
@@ -61,6 +62,8 @@ const SCROLL_WHEEL_SENSITIVITY: f32 = 50.;
 
 pub struct TerminalView {
     pub(super) focus: FocusHandle,
+    #[cfg(target_os = "macos")]
+    ime_blur: Option<gpui::Subscription>,
     pub(super) instances: Vec<TerminalInstance>,
     /// terminalService.ts `createDetachedTerminal`: read-only terminals without a process, in no group or list.
     pub(super) detached: Vec<TerminalInstance>,
@@ -209,6 +212,8 @@ impl TerminalView {
         }
         TerminalView {
             focus: cx.focus_handle().tab_stop(true),
+            #[cfg(target_os = "macos")]
+            ime_blur: None,
             instances: Vec::new(),
             detached: Vec::new(),
             groups: Vec::new(),
@@ -313,8 +318,19 @@ impl TerminalView {
         }
     }
 
+    // Panel tabs and splits share a focus handle. A hidden pane may not paint again until it is active.
+    fn reset_ime(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(instance) = self.active_instance_mut() {
+            instance.reset_ime();
+        }
+    }
+
     /// `setActiveInstance`: the group holding `id` and its pane become active.
     pub(super) fn set_active(&mut self, id: u32) {
+        if self.active_instance_id() != Some(id) {
+            self.reset_ime();
+        }
         self.active_editor = self.editor_instances.contains(&id).then_some(id);
         for (group_index, group) in self.groups.iter_mut().enumerate() {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
@@ -326,6 +342,7 @@ impl TerminalView {
 
     /// `terminalGroupService.removeInstance`: the pane leaves its group, and an emptied group goes.
     pub(super) fn remove_from_groups(&mut self, id: u32) {
+        let previous = self.active_instance_id();
         for group in &mut self.groups {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
                 group.instances.remove(index);
@@ -338,10 +355,16 @@ impl TerminalView {
                 self.active_group -= 1;
             }
         }
+        if previous != self.active_instance_id() && let Some(instance) = previous.and_then(|id| self.instance_mut(id)) {
+            instance.reset_ime();
+        }
     }
 
     /// `terminalGroupService.createGroup(instance)`: the instance becomes the active group of its own.
     pub(super) fn add_group(&mut self, id: u32) {
+        if self.active_editor.is_none() {
+            self.reset_ime();
+        }
         self.groups.push(Group { instances: vec![id], active: 0 });
         self.active_group = self.groups.len() - 1;
     }
@@ -546,7 +569,8 @@ impl Workbench {
         for (command, step) in [("workbench.action.terminal.focusNext", 1), ("workbench.action.terminal.focusPrevious", -1)] {
             self.commands.register(command, move |workbench, _, window, cx| {
                 let view = &mut workbench.terminal_view;
-                if !view.groups.is_empty() {
+                if view.groups.len() > 1 {
+                    view.reset_ime();
                     view.active_group = (view.active_group as isize + step).rem_euclid(view.groups.len() as isize) as usize;
                 }
                 workbench.open_terminal_view(window, cx);
@@ -555,7 +579,10 @@ impl Workbench {
         }
         for (command, step) in [("workbench.action.terminal.focusNextPane", 1), ("workbench.action.terminal.focusPreviousPane", -1)] {
             self.commands.register(command, move |workbench, _, window, cx| {
-                if let Some(group) = workbench.terminal_view.groups.get_mut(workbench.terminal_view.active_group) {
+                let view = &mut workbench.terminal_view;
+                if view.groups.get(view.active_group).is_some_and(|group| group.instances.len() > 1) {
+                    view.reset_ime();
+                    let group = &mut view.groups[view.active_group];
                     group.active = (group.active as isize + step).rem_euclid(group.instances.len() as isize) as usize;
                 }
                 workbench.open_terminal_view(window, cx);
@@ -611,13 +638,19 @@ impl Workbench {
 
     pub(super) fn show_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_panel_view(TERMINAL_VIEW_ID, cx);
-        self.terminal_view.active_editor = None;
+        if self.terminal_view.active_editor.is_some() {
+            self.terminal_view.reset_ime();
+            self.terminal_view.active_editor = None;
+        }
         window.focus(&self.terminal_view.focus, cx);
         self.sync_terminals_to_host();
     }
 
     /// `viewsService.closeView(TERMINAL_VIEW_ID)`: the terminals keep running.
     pub(super) fn close_terminal_view(&mut self, cx: &mut Context<Self>) {
+        if self.terminal_view.active_editor.is_none() {
+            self.terminal_view.reset_ime();
+        }
         self.close_panel_view(TERMINAL_VIEW_ID, cx);
     }
 
@@ -734,16 +767,16 @@ impl Workbench {
             let group = split_from.and_then(|parent| view.groups.iter().position(|group| group.instances.contains(&parent)));
             match group {
                 Some(index) => {
+                    if view.active_editor.is_none() {
+                        view.reset_ime();
+                    }
                     let group = &mut view.groups[index];
                     let parent = group.instances.iter().position(|&instance| Some(instance) == split_from).expect("the group holds the parent");
                     group.instances.insert(parent + 1, id);
                     group.active = parent + 1;
                     view.active_group = index;
                 }
-                None => {
-                    view.groups.push(Group { instances: vec![id], active: 0 });
-                    view.active_group = view.groups.len() - 1;
-                }
+                None => view.add_group(id),
             }
         }
         if let Some(receiver) = receiver {
@@ -1387,8 +1420,8 @@ impl Workbench {
 
     /// The focused terminal holds an input method's composition (`isKeyInComposition`).
     pub(super) fn terminal_composing(&self, window: &Window) -> bool {
-        self.terminal_view.focus.is_focused(window)
-            && self.terminal_view.active_instance_id().and_then(|id| self.terminal_view.instance(id)).is_some_and(|instance| instance.preedit.is_some())
+        cfg!(target_os = "macos") && self.terminal_view.focus.is_focused(window)
+            && self.terminal_view.active_instance_id().and_then(|id| self.terminal_view.instance(id)).is_some_and(|instance| instance.preedit().is_some())
     }
 
     /// terminalInstance.ts `attachCustomKeyEventHandler` and xterm.js `_keyDown`: a chord in progress and the
@@ -1794,8 +1827,24 @@ impl Workbench {
 
     pub(super) fn terminal_pane(&self, id: u32, border_left: bool, border: gpui::Rgba, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
+        // terminalInstance.ts `TerminalInstanceDragAndDropController` takes drops in the panel's terminals only: a terminal
+        // editor's go to editorDropTarget.ts's overlay, and the Test Results output is a `DetachedTerminal`, which has none.
+        let detached = self.terminal_view.detached.iter().any(|instance| instance.id == id);
+        let takes_drops = !detached && !self.terminal_view.editor_instances.contains(&id);
+        let drop_group = SharedString::from(format!("terminal-drop-{id}"));
+        let drop_overlay = takes_drops.then(|| {
+            let background = self.theme.color("terminal.dropBackground").unwrap_or(self.color("editorGroup.dropBackground"));
+            div()
+                .absolute()
+                .inset_0()
+                .bg(background)
+                .opacity(0.)
+                .group_drag_over::<ExternalPaths>(drop_group.clone(), |style| style.opacity(1.))
+                .group_drag_over::<DraggedItems>(drop_group.clone(), |style| style.opacity(1.))
+        });
         div()
             .id(("terminal-pane", id as usize))
+            .group(drop_group)
             .flex_1()
             .min_w_0()
             .h_full()
@@ -1810,6 +1859,17 @@ impl Workbench {
             .children(self.terminal_navigation_highlight(id))
             .children(self.terminal_decorations(id, cx))
             .children(self.terminal_initial_hint(id, cx))
+            .children(drop_overlay)
+            .when(takes_drops, |pane| {
+                pane.on_drop(cx.listener(move |workbench, paths: &ExternalPaths, window, cx| {
+                    cx.stop_propagation();
+                    workbench.drop_path_on_terminal(id, paths.paths().first(), window, cx);
+                }))
+                .on_drop(cx.listener(move |workbench, items: &DraggedItems, window, cx| {
+                    cx.stop_propagation();
+                    workbench.drop_path_on_terminal(id, items.paths.first(), window, cx);
+                }))
+            })
             .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
                 workbench.terminal_view.hovered = hovered.then_some(id);
                 if !hovered {
@@ -1840,8 +1900,8 @@ impl Workbench {
         let cursor_initialized = self.terminal_view.instance_mut(id).is_some_and(|instance| {
             instance.cursor_initialized |= focused || instance.term.mode().contains(TermMode::ALT_SCREEN);
             // A detached pane installs no input handler and draws no composition, so a stale one must not hide its cursor.
-            if !focused || detached {
-                instance.preedit = None;
+            if (!focused || detached) && instance.preedit().is_some() {
+                instance.reset_ime();
             }
             instance.cursor_initialized
         });
@@ -1908,7 +1968,7 @@ impl Workbench {
         }
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             grid::paint(xterm_bounds, instance, &look, window);
-            if focused && !detached && let Some(text) = &instance.preedit {
+            if focused && !detached && let Some(text) = instance.preedit() {
                 grid::paint_composition(xterm_bounds, instance, text, &look, window);
             }
             if let Some(sticky) = &sticky {
@@ -2017,6 +2077,18 @@ impl Workbench {
             actions = self.open_terminal_appearance_menu(id, actions);
         }
         self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+    }
+
+    /// terminalInstance.ts `TerminalInstanceDragAndDropController.onDrop`: the first dropped file or folder, from the
+    /// Explorer or the file manager, focuses the terminal and is typed at its prompt unexecuted (`sendPath(path, false)`).
+    fn drop_path_on_terminal(&mut self, id: u32, path: Option<&PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = path else { return };
+        self.terminal_view.set_active(id);
+        window.focus(&self.terminal_view.focus, cx);
+        let Some(instance) = self.terminal_view.instance_mut(id) else { return };
+        let path = instance.prepare_path_for_shell(&path.to_string_lossy());
+        instance.send_text(&path, false);
+        cx.notify();
     }
 
     fn terminal_mouse_down(&mut self, id: u32, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {

@@ -27,21 +27,21 @@
 ## Coverage
 
 <!-- coverage:start -->
-![647 of 677 items done. 412 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
+![648 of 678 items done. 412 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
 
-The [ledger](port/ledger.md) tracks 442 parts and 235 milestone tasks. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
+The [ledger](port/ledger.md) tracks 442 parts and 236 milestone tasks. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
 
 <details><summary>30 parts with open gaps · Area and milestone details</summary>
 
 Each part counts once, even when several issues describe its gaps.
 
-- `workbench/contrib/webview` · 7 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#444](https://github.com/rokartur/rscode/issues/444), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#366](https://github.com/rokartur/rscode/issues/366), [#14](https://github.com/rokartur/rscode/issues/14)
+- `workbench/contrib/webview` · 8 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#444](https://github.com/rokartur/rscode/issues/444), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#864](https://github.com/rokartur/rscode/issues/864), [#366](https://github.com/rokartur/rscode/issues/366), [#14](https://github.com/rokartur/rscode/issues/14)
 - `editor/browser` · 5 gaps · [#526](https://github.com/rokartur/rscode/issues/526), [#477](https://github.com/rokartur/rscode/issues/477), [#455](https://github.com/rokartur/rscode/issues/455), [#421](https://github.com/rokartur/rscode/issues/421), [#420](https://github.com/rokartur/rscode/issues/420)
-- `workbench/contrib/terminal` · 3 gaps · [#748](https://github.com/rokartur/rscode/issues/748), [#99](https://github.com/rokartur/rscode/issues/99)
+- `workbench/contrib/scm` · 3 gaps
+- `workbench/contrib/terminal` · 3 gaps · [#748](https://github.com/rokartur/rscode/issues/748), [#897](https://github.com/rokartur/rscode/issues/897), [#99](https://github.com/rokartur/rscode/issues/99)
 - `platform/files` · 2 gaps · [#631](https://github.com/rokartur/rscode/issues/631), [#301](https://github.com/rokartur/rscode/issues/301)
 - `platform/globalKeybindings` · 2 gaps
 - `workbench/contrib/codeEditor` · 2 gaps · [#370](https://github.com/rokartur/rscode/issues/370), [#326](https://github.com/rokartur/rscode/issues/326)
-- `workbench/contrib/scm` · 2 gaps
 - `workbench/parts/editor` · 2 gaps · [#601](https://github.com/rokartur/rscode/issues/601), [#341](https://github.com/rokartur/rscode/issues/341)
 - `workbench/parts/titlebar` · 2 gaps · [#282](https://github.com/rokartur/rscode/issues/282), [#564](https://github.com/rokartur/rscode/issues/564)
 - `workbench/services/themes` · 2 gaps · [#367](https://github.com/rokartur/rscode/issues/367), [#336](https://github.com/rokartur/rscode/issues/336)
@@ -83,7 +83,7 @@ Each part counts once, even when several issues describe its gaps.
 
 **Milestone tasks**
 
-- M23 Linux · 34 of 34 done
+- M23 Linux · 35 of 35 done
 - M24 Windows · 36 of 36 done
 - M21 uplift · 54 of 54 done
 - M29 uplift · 72 of 72 done
@@ -97,29 +97,30 @@ Left out on purpose: AI features, Microsoft services, telemetry, remote and tunn
 ## Translation
 
 <!-- translation:start -->
-![RSCode checks the language pack at 7162 of 7697 detected UI sites.](port/assets/translation.svg)
+![RSCode checks the language pack at 7233 of 7739 detected UI sites.](port/assets/translation.svg)
 
-A command in the palette and the same command in a menu count separately. Of 5592 distinct English messages, 5379 have at least one lookup. A pack entry can keep the English wording.
+A command in the palette and the same command in a menu count separately. Of 5623 distinct English messages, 5439 have at least one lookup. A pack entry can keep the English wording.
 
 <details><summary>Language packs and counting method</summary>
 
-The [offline inventory](port/tools/translation/readme-translation.ts) compares the core UI with VS Code 1.150.0. It skips extension text and parts marked removed or inapplicable. It flags 535 possible missing lookups and excludes 2171 unmatched strings pending review. Run `bun port/tools/translation/readme-translation.ts --inventory` to see each use.
+The [offline inventory](port/tools/translation/readme-translation.ts) compares the core UI with VS Code 1.151.0. It skips extension text and parts marked removed or inapplicable. It flags 506 possible missing lookups and excludes 2158 unmatched strings pending review. Run `bun port/tools/translation/readme-translation.ts --inventory` to see each use.
 
-- 中文(繁體) (`zh-tw`, v1.148.0) · 7069 of 7162 sites
-- 中文(简体) (`zh-cn`, v1.148.0) · 7069 of 7162 sites
-- 日本語 (`ja`, v1.148.0) · 7069 of 7162 sites
-- 한국어 (`ko`, v1.148.0) · 7069 of 7162 sites
-- Deutsch (`de`, v1.148.0) · 7069 of 7162 sites
-- français (`fr`, v1.148.0) · 7069 of 7162 sites
-- español (`es`, v1.148.0) · 7069 of 7162 sites
-- русский (`ru`, v1.148.0) · 7069 of 7162 sites
-- italiano (`it`, v1.148.0) · 7069 of 7162 sites
-- português (Brasil) (`pt-br`, v1.148.0) · 7069 of 7162 sites
-- Türkçe (`tr`, v1.148.0) · 7069 of 7162 sites
-- čeština (`cs`, v1.148.0) · 7069 of 7162 sites
-- polski (`pl`, v1.148.0) · 7069 of 7162 sites
-- norsk bokmål (`nb`, v1.0.0) · 7162 of 7162 sites
-- Tiếng Việt (`vi`, v1.0.0) · 7162 of 7162 sites
+- 中文(繁體) (`zh-tw`, v1.148.0) · 7141 of 7233 sites
+- 中文(简体) (`zh-cn`, v1.148.0) · 7141 of 7233 sites
+- 日本語 (`ja`, v1.148.0) · 7141 of 7233 sites
+- 한국어 (`ko`, v1.148.0) · 7141 of 7233 sites
+- Deutsch (`de`, v1.148.0) · 7141 of 7233 sites
+- français (`fr`, v1.148.0) · 7141 of 7233 sites
+- español (`es`, v1.148.0) · 7141 of 7233 sites
+- русский (`ru`, v1.148.0) · 7141 of 7233 sites
+- italiano (`it`, v1.148.0) · 7141 of 7233 sites
+- português (Brasil) (`pt-br`, v1.148.0) · 7141 of 7233 sites
+- Türkçe (`tr`, v1.148.0) · 7141 of 7233 sites
+- čeština (`cs`, v1.148.0) · 7141 of 7233 sites
+- polski (`pl`, v1.148.0) · 7141 of 7233 sites
+- Bahasa Indonesia (`id`, v1.0.0) · 7233 of 7233 sites
+- norsk bokmål (`nb`, v1.0.0) · 7233 of 7233 sites
+- Tiếng Việt (`vi`, v1.0.0) · 7233 of 7233 sites
 
 </details>
 <!-- translation:end -->

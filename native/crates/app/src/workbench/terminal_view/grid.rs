@@ -161,7 +161,7 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
     let cursor_shape = term.cursor_style().shape;
     let selection = term.selection_range();
     let cursor_row = cursor_point.line.0 + offset;
-    let cursor_shown = look.cursor_initialized && cursor_shape != CursorShape::Hidden && !(look.focused && look.cursor_blink_off) && instance.preedit.is_none();
+    let cursor_shown = look.cursor_initialized && cursor_shape != CursorShape::Hidden && !(look.focused && look.cursor_blink_off) && instance.preedit().is_none();
     let block_cursor = look.focused && cursor_shown && cursor_shape == CursorShape::Block;
     let mut contrast_cache: HashMap<([u32; 4], [u32; 4]), Option<Rgba>> = HashMap::new();
     let mut rows_text: Vec<RowText> = (0..rows).map(|_| RowText::default()).collect();

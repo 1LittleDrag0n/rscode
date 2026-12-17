@@ -535,12 +535,15 @@ fn the_next_command_waits_for_the_paste_prompt(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_answered_paste_focuses_its_own_terminal(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = paste_workbench(cx, "paste-target", "");
+    // A printable key goes through the painted panel's input handler on macOS.
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
     let (to_target, to_other) = (std::rc::Rc::default(), std::rc::Rc::<std::cell::RefCell<String>>::default());
     let (target, other) = workbench.update_in(cx, |workbench, window, cx| {
         let target = extension_terminal(workbench, crate::workbench::terminal_view::TerminalLocation::Panel { split_from: None }, std::rc::Rc::clone(&to_target), window, cx);
         let other = extension_terminal(workbench, crate::workbench::terminal_view::TerminalLocation::Panel { split_from: None }, to_other.clone(), window, cx);
         workbench.terminal_view.set_active(target);
-        workbench.sync_terminals_to_host();
+        workbench.show_terminal_tab(window, cx);
         (target, other)
     });
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\nb".into()));
@@ -565,20 +568,9 @@ fn the_answered_paste_focuses_its_own_terminal(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
     cx.run_until_parked();
     assert_eq!(heard_at_input.borrow().as_deref(), Some([serde_json::json!(target)].as_slice()), "the host hears the paste's terminal is active before the paste's input");
-    #[cfg(not(target_os = "macos"))]
-    {
-        cx.simulate_keystrokes("x");
-        cx.run_until_parked();
-        assert_eq!(to_target.borrow().as_str(), "a\rbx", "the paste and the next key reach the paste's terminal");
-    }
-    // On macOS a printable key goes to the input method of the painted pane, and this test never paints the panel
-    // holding the paste's terminal, so no input handler takes typed text: a key the terminal keeps itself.
-    #[cfg(target_os = "macos")]
-    {
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert_eq!(to_target.borrow().as_str(), "a\rb\r", "the paste and the next key reach the paste's terminal");
-    }
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    assert_eq!(to_target.borrow().as_str(), "a\rbx", "the paste and the next key reach the paste's terminal");
     assert_eq!(to_other.borrow().as_str(), "", "the terminal that became active meanwhile gets nothing");
     assert_eq!(pasted(), "", "nor does the terminal editor");
     std::fs::remove_dir_all(&dir).unwrap();
@@ -944,6 +936,42 @@ fn closing_the_only_window_stores_its_terminals_to_revive(cx: &mut TestAppContex
     assert!(buffers.contains("closed-with-the-window"));
     assert!(storage.get("terminal.integrated.layoutInfo").is_some(), "the close stored the panel's groups");
     drop(storage);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// terminalService.ts `_onWillShutdown`: a reload keeps the terminals under `enablePersistentSessions`, whatever
+/// `persistentSessionReviveProcess` says (rscode#897).
+#[gpui::test]
+fn a_reload_stores_the_terminals_to_revive(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-reload-{}", std::process::id()));
+    let cases = [
+        (serde_json::json!({}), true),
+        (serde_json::json!({ "terminal.integrated.persistentSessionReviveProcess": "never" }), true),
+        (serde_json::json!({ "terminal.integrated.enablePersistentSessions": false }), false),
+    ];
+    for (user_settings, kept) in cases {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), user_settings.to_string()).unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(vcx, |workbench, window, cx| {
+            workbench.skip_dialogs = true;
+            workbench.auxiliary_windows.main_window = Some(window.window_handle());
+            workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
+            let id = workbench.terminal_view.group_instances()[0][0];
+            let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
+            workbench.terminal_view.instance_mut(id).unwrap().process(b"before-the-reload\r\n", &colors);
+            workbench.shutdown(crate::workbench::lifecycle::ShutdownReason::Reload, window, cx, |_, _, _| {});
+        });
+        vcx.run_until_parked();
+        let storage = workbench.update(vcx, |workbench, _| workbench.workspace_storage.clone());
+        let storage = storage.lock().unwrap();
+        assert_eq!(storage.get("terminal.integrated.bufferState").is_some_and(|buffers| buffers.contains("before-the-reload")), kept, "{user_settings}");
+        assert_eq!(storage.get("terminal.integrated.layoutInfo").is_some(), kept, "{user_settings}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

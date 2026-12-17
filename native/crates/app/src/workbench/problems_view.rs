@@ -313,9 +313,10 @@ impl Workbench {
                     .into_any_element()
             },
             visible: |_| true,
-            // markersView.ts: the tab counts every marker the view shows.
+            // markers.contribution.ts `ActivityUpdater`: hints, such as an unused variable, do not count.
             badge: |workbench| {
-                let total = workbench.diagnostics.service.read(ReadOptions::default()).len();
+                let stats = workbench.diagnostics.service.statistics();
+                let total = stats.errors + stats.warnings + stats.infos;
                 Some(super::panel::NumberBadge { number: total, description: crate::nls::localize_args("vs/workbench/contrib/markers/browser/markers.contribution#totalProblems", "Total {0} Problems", &[&total.to_string()]) })
             },
         });
@@ -533,7 +534,7 @@ impl Workbench {
     /// listWidget.ts `isSelectionChangeEvent`: the multi-select modifier toggles the row in the selection, Shift
     /// selects the range from the anchor; returns false for a plain click, which selects and opens.
     fn problems_selection_click(&mut self, row: &Row, modifiers: gpui::Modifiers, cx: &mut Context<Self>) -> bool {
-        let multi = if self.list_click_mode().alt_multi_select { modifiers.alt } else { modifiers.platform };
+        let multi = self.list_click_mode().multi_select(modifiers);
         if !multi && !modifiers.shift {
             return false;
         }
@@ -1151,6 +1152,22 @@ mod tests {
         assert_eq!(shown(FilterOptions::new("", FilesExclude::ByRoot(Vec::new()), false, true, false)), ["missing semicolon"]);
     }
 
+    /// markers.contribution.ts `ActivityUpdater`: a file with one error and an unused variable has one problem.
+    #[gpui::test]
+    fn the_tab_badge_counts_no_hints(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, _, _) = crate::workbench::goto_symbol::tests::open(cx, "problems-badge", "one\ntwo\n");
+        workbench.update(cx, |workbench, _| {
+            let resource = workbench.editors.active().unwrap().document().uri_string();
+            let marker = |severity: u8| json!({ "severity": severity, "message": "m", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+            let badge = workbench.panel.views.iter().find(|view| view.id == MARKERS_CONTAINER_ID).unwrap().badge;
+            let mut count = |severities: &[u8]| {
+                workbench.diagnostics.service.change_one("test", &resource, &severities.iter().map(|severity| marker(*severity)).collect::<Vec<_>>(), false);
+                badge(workbench).unwrap().number
+            };
+            assert_eq!([count(&[ERROR, crate::markers::HINT]), count(&[ERROR, WARNING, INFO, crate::markers::HINT]), count(&[crate::markers::HINT])], [1, 3, 0]);
+        });
+    }
+
     /// markersView.ts `focus`: opening the view selects the first marker; Up, Down and Enter move through the rows.
     #[gpui::test]
     fn focusing_the_view_selects_the_first_marker_and_keys_move_the_selection(cx: &mut gpui::TestAppContext) {
@@ -1202,8 +1219,8 @@ mod tests {
         run(&workbench, cx, "problems.action.copyMessage");
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).unwrap(), "bad 1\nbad 2");
         workbench.update(cx, |workbench, cx| {
-            assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 0), gpui::Modifiers::command(), cx));
-            assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 2), gpui::Modifiers::command(), cx));
+            assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 0), crate::workbench::explorer_actions::list_multi_select_key(), cx));
+            assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 2), crate::workbench::explorer_actions::list_multi_select_key(), cx));
         });
         assert_eq!(selection(cx), [Row::Marker(resource.clone(), 1), Row::Marker(resource.clone(), 2)]);
         run(&workbench, cx, "problems.action.copyMessage");
@@ -1231,7 +1248,7 @@ mod tests {
         });
         run(&workbench, cx, "workbench.actions.view.problems");
         cx.simulate_keystrokes("shift-down");
-        workbench.update(cx, |workbench, cx| assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 0), gpui::Modifiers::command(), cx)));
+        workbench.update(cx, |workbench, cx| assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 0), crate::workbench::explorer_actions::list_multi_select_key(), cx)));
         cx.run_until_parked();
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.problems.selection.clone()), [Row::Marker(resource.clone(), 1)]);
         let resource_row = cx.debug_bounds("problems-resource-row").unwrap();
