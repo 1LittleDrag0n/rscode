@@ -450,6 +450,19 @@ fn a_tabs_sash_release_over_a_mouse_reporting_terminal_is_not_terminal_input(cx:
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
     assert!(received.borrow().is_empty(), "the sash owns the release");
+
+    // A redraw between the second press and release must not expose the pane to that release.
+    let position = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+    let button = MouseButton::Left;
+    let modifiers = Modifiers::none();
+    cx.simulate_event(gpui::MouseDownEvent { button, position, modifiers, click_count: 2, first_mouse: false });
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 500., "double click resets on release");
+    cx.simulate_event(gpui::MouseUpEvent { button, position, modifiers, click_count: 2 });
+    cx.run_until_parked();
+    assert!(tabs_width(cx) < 500.);
+    assert!(received.borrow().is_empty(), "the sash owns both clicks");
+
     cx.simulate_mouse_down(to, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     assert!(received.borrow().ends_with('m'), "a normal terminal click reports the release");
