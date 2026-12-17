@@ -107,7 +107,8 @@ impl Workbench {
     }
 
     /// Draw again only when a change in the available space changes the list's width.
-    pub(super) fn terminal_body_tracker(&self, TabsWidth { wanted, shown }: TabsWidth) -> impl IntoElement + use<> {
+    pub(super) fn terminal_body_tracker(&self, TabsWidth { wanted, shown }: TabsWidth, at_left: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let workbench = cx.entity();
         let body_width = self.terminal_view.tabs_sash.body_width.clone();
         canvas(
             move |bounds, window, cx| {
@@ -117,7 +118,7 @@ impl Workbench {
                     redraw_after_frame(window, cx);
                 }
             },
-            |_, _, _, _| {},
+            move |_, _, window, _| track_tabs_sash(workbench, at_left, window),
         )
         .absolute()
         .size_full()
@@ -190,57 +191,52 @@ impl Workbench {
         let ideal = ideal.ceil();
         self.store_terminal_tabs_width(part, if width.ceil() == ideal { NARROW_VIEW_WIDTH } else { ideal });
     }
+}
 
-    /// While the sash is dragged, its moves and release anywhere in the window.
-    pub(super) fn terminal_tabs_sash_drag(&self, at_left: bool, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        self.terminal_view.tabs_sash.drag.as_ref()?;
-        let workbench = cx.entity();
-        Some(
-            canvas(
-                |_, _, _| (),
-                move |_, _, window, _| {
-                    // Only the part that holds the terminal draws the moves.
-                    let part = window.current_view();
-                    let moved = workbench.clone();
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                        if !phase.capture() {
-                            return;
-                        }
-                        // SplitView disables pointer input to the panes while dragging. Otherwise a move
-                        // over the terminal updates its hover and can be sent to a mouse-reporting pty.
-                        cx.stop_propagation();
-                        moved.update(cx, |workbench, cx| {
-                            let sash = &mut workbench.terminal_view.tabs_sash;
-                            let maximum = maximum_width(sash.body_width.get());
-                            let Some(drag) = &mut sash.drag else { return };
-                            let delta = f32::from(event.position.x) - drag.from;
-                            let width = (drag.start + if at_left { delta } else { -delta }).round();
-                            let width = snapped_width(width).min(maximum);
-                            if drag.width != width {
-                                drag.width = width;
-                                gpui::App::notify(cx, part);
-                            }
-                        });
-                    });
-                    let released = workbench.clone();
-                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                        if !phase.capture() || event.button != MouseButton::Left {
-                            return;
-                        }
-                        released.update(cx, |workbench, cx| {
-                            let Some(drag) = workbench.terminal_view.tabs_sash.drag.take() else { return };
-                            if drag.width != drag.start {
-                                workbench.store_terminal_tabs_width(part, drag.width);
-                            }
-                            gpui::App::notify(cx, part);
-                        });
-                    });
-                },
-            )
-            .absolute()
-            .size_0(),
-        )
-    }
+/// Listen on every painted list. A press and release can both arrive before the next frame,
+/// so the rendered frame cannot tell us whether the sash is being dragged.
+fn track_tabs_sash(workbench: gpui::Entity<Workbench>, at_left: bool, window: &mut Window) {
+    let part = window.current_view();
+    let moved = workbench.clone();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        if !phase.capture() || moved.read(cx).terminal_view.tabs_sash.drag.is_none() {
+            return;
+        }
+        moved.update(cx, |workbench, cx| {
+            let sash = &mut workbench.terminal_view.tabs_sash;
+            if event.pressed_button != Some(MouseButton::Left) {
+                // A release while the view was hidden must not turn a later hover into a drag.
+                sash.drag = None;
+                gpui::App::notify(cx, part);
+                return;
+            }
+            // SplitView disables pointer input to the panes during the drag. A mouse-reporting
+            // program must receive neither the sash's motion nor its button release.
+            cx.stop_propagation();
+            let maximum = maximum_width(sash.body_width.get());
+            let Some(drag) = &mut sash.drag else { return };
+            let delta = f32::from(event.position.x) - drag.from;
+            let width = (drag.start + if at_left { delta } else { -delta }).round();
+            let width = snapped_width(width).min(maximum);
+            if drag.width != width {
+                drag.width = width;
+                gpui::App::notify(cx, part);
+            }
+        });
+    });
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        if !phase.capture() || event.button != MouseButton::Left || workbench.read(cx).terminal_view.tabs_sash.drag.is_none() {
+            return;
+        }
+        cx.stop_propagation();
+        workbench.update(cx, |workbench, cx| {
+            let Some(drag) = workbench.terminal_view.tabs_sash.drag.take() else { return };
+            if drag.width != drag.start {
+                workbench.store_terminal_tabs_width(part, drag.width);
+            }
+            gpui::App::notify(cx, part);
+        });
+    });
 }
 
 #[cfg(test)]

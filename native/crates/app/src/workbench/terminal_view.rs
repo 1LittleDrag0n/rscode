@@ -1787,9 +1787,8 @@ impl Workbench {
             .when_some(tabs, |body, width| {
                 let part = window.current_view();
                 let shown = width.shown;
-                body.child(self.terminal_body_tracker(width)).child(self.terminal_tabs_list(tabs_left, shown, part, cx)).child(self.terminal_tabs_sash(tabs_left, shown, part, cx))
+                body.child(self.terminal_body_tracker(width, tabs_left, cx)).child(self.terminal_tabs_list(tabs_left, shown, part, cx)).child(self.terminal_tabs_sash(tabs_left, shown, part, cx))
             })
-            .children(self.terminal_tabs_sash_drag(tabs_left, cx))
     }
 
     pub(super) fn terminal_pane(&self, id: u32, border_left: bool, border: gpui::Rgba, cx: &mut Context<Self>) -> impl IntoElement {
