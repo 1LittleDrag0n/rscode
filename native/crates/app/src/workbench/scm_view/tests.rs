@@ -119,6 +119,23 @@ fn same_named_repositories_show_their_shortened_parent_folders(cx: &mut TestAppC
     });
 }
 
+/// activity.ts `command.id ? command : undefined`: Git's sync item has an empty command id while a sync runs.
+#[gpui::test]
+fn a_status_bar_command_with_an_empty_id_is_not_clickable(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-status-empty-command", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo"), window, cx));
+        let commands = json!([{ "id": "git.checkout", "title": "main" }, { "id": "", "title": "$(sync~spin)" }]);
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "statusBarCommands": commands })], window, cx));
+    });
+    workbench.read_with(cx, |workbench, _| {
+        let entry = |id: &str| workbench.status_entries.iter().find(|entry| entry.entry_id == id).unwrap();
+        assert_eq!(entry("status.scm.0").command.as_ref().unwrap()["id"], "git.checkout");
+        assert_eq!(entry("status.scm.1").text, "$(sync~spin)");
+        assert_eq!(entry("status.scm.1").command, None);
+    });
+}
+
 #[gpui::test]
 fn scm_input_models_survive_the_release_of_host_models(cx: &mut TestAppContext) {
     let (workbench, _receiver, cx) = workbench_in("scm-input-model", cx);
