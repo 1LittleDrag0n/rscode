@@ -49,6 +49,9 @@ fn view_customizations_reuse_the_parsed_maps_until_profile_storage_changes(cx: &
     assert_eq!(imported["viewLocations"], json!({}));
     assert!(Rc::ptr_eq(&imported, &customizations(cx)));
 
+    profile.lock().unwrap().set(VIEWS_CUSTOMIZATIONS_KEY, json!({ "viewLocations": { OUTLINE_VIEW: SCM_CONTAINER } }).to_string());
+    assert_eq!(customizations(cx)["viewLocations"][OUTLINE_VIEW], SCM_CONTAINER);
+
     let next_profile = Arc::new(Mutex::new(Storage::in_memory()));
     workbench.update(cx, |workbench, _| workbench.restore_profile_state(next_profile.clone(), next_profile));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.container_location(SCM_CONTAINER)), Part::SideBar);
@@ -788,28 +791,14 @@ fn a_header_dragged_over_a_bar_item_shows_the_insert_line_on_its_side(cx: &mut T
     cx.simulate_mouse_move(item.center() - gpui::point(gpui::px(0.), quarter), gpui::MouseButton::Left, gpui::Modifiers::none());
     let before = cx.debug_bounds("bar-insert-before").expect("the line above SCM");
     assert_eq!((before.size.width, before.size.height, before.top()), (item.size.width, gpui::px(2.), item.top()));
+    // compositeBarActions.ts `updateFromDragging`: crossing the midpoint stays on the same side until the force zone.
+    let middle = gpui::point(item.center().x, item.top() + item.size.height * 0.55);
+    cx.simulate_mouse_move(middle, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert!(cx.debug_bounds("bar-insert-before").is_some());
     cx.simulate_mouse_move(item.center() + gpui::point(gpui::px(0.), quarter), gpui::MouseButton::Left, gpui::Modifiers::none());
     assert!(cx.debug_bounds("bar-insert-before").is_none() && cx.debug_bounds("bar-insert-after").is_some());
     cx.simulate_mouse_move(header, gpui::MouseButton::Left, gpui::Modifiers::none());
     assert!(cx.debug_bounds("bar-insert-after").is_none());
-    cx.simulate_mouse_up(header, gpui::MouseButton::Left, gpui::Modifiers::none());
-}
-
-/// compositeBarActions.ts `updateFromDragging`: the line's side flips only in the outer 40% zones.
-#[gpui::test]
-fn the_insert_line_keeps_its_side_until_the_pointer_enters_the_force_zone(cx: &mut TestAppContext) {
-    let (_workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
-    let header = cx.debug_bounds("pane-header-outline").unwrap().center();
-    let item = cx.debug_bounds(SCM_CONTAINER).unwrap();
-    let at = |fraction: f32| gpui::point(item.center().x, item.top() + item.size.height * fraction);
-    cx.simulate_mouse_down(header, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(header + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(at(0.2), gpui::MouseButton::Left, gpui::Modifiers::none());
-    assert!(cx.debug_bounds("bar-insert-before").is_some(), "the top force zone shows the line above");
-    cx.simulate_mouse_move(at(0.55), gpui::MouseButton::Left, gpui::Modifiers::none());
-    assert!(cx.debug_bounds("bar-insert-before").is_some(), "past the midpoint but before the bottom force zone the line stays above");
-    cx.simulate_mouse_move(at(0.8), gpui::MouseButton::Left, gpui::Modifiers::none());
-    assert!(cx.debug_bounds("bar-insert-after").is_some(), "the bottom force zone shows the line below");
     cx.simulate_mouse_up(header, gpui::MouseButton::Left, gpui::Modifiers::none());
 }
 
@@ -970,15 +959,4 @@ fn a_drop_past_the_items_goes_after_an_unpinned_last_item(cx: &mut TestAppContex
     cx.simulate_mouse_up(gap, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| ids(workbench)).last(), Some(&EXPLORER_CONTAINER));
-}
-
-#[gpui::test]
-fn view_customizations_parse_once_until_the_stored_value_changes(cx: &mut TestAppContext) {
-    let profile = Arc::new(Mutex::new(Storage::in_memory()));
-    let (workbench, cx) = open(profile.clone(), cx);
-    let first = workbench.read_with(cx, |workbench, _| workbench.view_customizations());
-    assert!(workbench.read_with(cx, |workbench, _| std::rc::Rc::ptr_eq(&first, &workbench.view_customizations())), "an unchanged value is not parsed again");
-    profile.lock().unwrap().set(VIEWS_CUSTOMIZATIONS_KEY, json!({ "viewLocations": { OUTLINE_VIEW: SCM_CONTAINER } }).to_string());
-    let changed = workbench.read_with(cx, |workbench, _| workbench.view_customizations());
-    assert_eq!(changed["viewLocations"][OUTLINE_VIEW], SCM_CONTAINER);
 }

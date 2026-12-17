@@ -814,6 +814,10 @@ fn model_commands_answer_for_a_model_in_another_group(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("other-group-model-commands", &["a.txt"], cx);
     move_active_editor_to_another_group(&workbench, cx);
     let uri = exthost::scan::file_uri(&dir.join("a.txt"));
+    // smartSelect.ts answers synchronously for the model when there are no providers.
+    let answer = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeSelectionRangeProvider", vec![uri.clone(), json!([{ "lineNumber": 1, "column": 2 }])], window, cx));
+    let crate::commands::Outcome::Ready(Ok(ranges)) = answer else { panic!("answered at once without providers") };
+    assert!(!ranges[0].as_array().unwrap().is_empty(), "{ranges}");
     let (highlights, symbols) = workbench.update_in(cx, |workbench, window, cx| {
         let highlights = workbench.execute_command("_executeDocumentHighlights", vec![uri.clone(), json!({ "lineNumber": 1, "column": 1 })], window, cx);
         let symbols = workbench.execute_command("_executeDocumentSymbolProvider", vec![uri], window, cx);
@@ -833,19 +837,6 @@ fn a_dirty_file_in_another_group_sets_dirty_working_copies(cx: &mut TestAppConte
     move_active_editor_to_another_group(&workbench, cx);
     let dirty = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["dirtyWorkingCopies"].clone());
     assert_eq!(dirty, json!(true));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// smartSelect.ts `_executeSelectionRangeProvider` takes the model from `modelService.getModel(resource)`: a file
-/// shown only in another group answers its ranges, not an empty list.
-#[gpui::test]
-fn selection_ranges_answer_for_a_model_in_another_group(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = workbench_with("other-group-selection-ranges", &["a.txt"], cx);
-    move_active_editor_to_another_group(&workbench, cx);
-    let uri = exthost::scan::file_uri(&dir.join("a.txt"));
-    let answer = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeSelectionRangeProvider", vec![uri, json!([{ "lineNumber": 1, "column": 2 }])], window, cx));
-    let crate::commands::Outcome::Ready(Ok(ranges)) = answer else { panic!("answered at once without providers") };
-    assert!(!ranges[0].as_array().unwrap().is_empty(), "{ranges}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
