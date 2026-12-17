@@ -232,6 +232,25 @@ fn the_output_view_shows_in_the_panel_and_takes_the_focus_from_the_groups(cx: &m
 }
 
 #[gpui::test]
+fn a_file_opens_in_an_editor_group_while_the_output_panel_has_the_focus(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("output-panel-open", &["a.txt"], cx);
+    std::fs::write(dir.join("renderer.log"), "started\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.output.register_window_log(dir.join("renderer.log"));
+        workbench.show_output_channel(crate::output::WINDOW_LOG_ID, false, window, cx);
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert_eq!(workbench.editors.id, crate::editor::PANEL_GROUP);
+        workbench.open_disk_resource("file", dir.join("b.txt"), false, window, cx);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_ne!(workbench.editors.id, crate::editor::PANEL_GROUP));
+    assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string(), "b.txt".to_string()]], 0));
+}
+
+#[gpui::test]
 fn close_editors_in_other_groups_leaves_the_active_group(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("close-others", &["a.txt"], cx);
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-\\"));
