@@ -169,8 +169,7 @@ impl Pty {
             return None;
         }
         let cmdline = std::fs::read(format!("/proc/{group}/cmdline")).ok()?;
-        let name = cmdline.split(|byte| *byte == 0).next()?;
-        Some(String::from_utf8_lossy(name).into_owned())
+        foreground_process_name(&cmdline)
     }
 
     /// node-pty `process` (pty.cc `pty_getproc`): the name of the terminal's foreground process group leader.
@@ -215,6 +214,12 @@ impl Pty {
         let path = unsafe { CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast()) };
         Some(path.to_string_lossy().into_owned())
     }
+}
+
+#[cfg(target_os = "linux")]
+fn foreground_process_name(cmdline: &[u8]) -> Option<String> {
+    let name = cmdline.split(|byte| *byte == 0).next()?;
+    Some(String::from_utf8_lossy(name).into_owned())
 }
 
 #[cfg(unix)]
@@ -323,6 +328,16 @@ fn args_to_command_line(file: &str, args: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::args_to_command_line;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_argv_zero_is_not_a_new_process_title() {
+        use super::foreground_process_name;
+
+        assert_eq!(foreground_process_name(b""), None);
+        assert_eq!(foreground_process_name(b"\0-c\0true\0"), None);
+        assert_eq!(foreground_process_name(b"/bin/sh\0-c\0true\0").as_deref(), Some("/bin/sh"));
+    }
 
     fn line(file: &str, args: &[&str]) -> String {
         args_to_command_line(file, &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
