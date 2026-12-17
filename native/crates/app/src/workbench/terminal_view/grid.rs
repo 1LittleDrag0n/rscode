@@ -226,7 +226,7 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
             let selection = if look.focused { colors.selection } else { colors.inactive_selection };
             window.paint_quad(fill(cell_bounds, selection));
         }
-        push_cell_text(content, column, fg, cell_bounds, &mut rows_text[row], &resolve, metrics, look.custom_glyphs, window);
+        push_cell_text(content, column, fg, cell_bounds, &mut rows_text[row], &resolve, look, window);
     }
 
     let baseline = |row: usize| {
@@ -342,7 +342,7 @@ pub fn paint_sticky_scroll(bounds: Bounds<Pixels>, instance: &TerminalInstance, 
             if cell.c != ' ' && cell.c != '\0' {
                 last_column = Some(column);
             }
-            push_cell_text(cell, column, fg, cell_bounds, &mut text, &resolve, metrics, look.custom_glyphs, window);
+            push_cell_text(cell, column, fg, cell_bounds, &mut text, &resolve, look, window);
         }
         if sticky.truncated && row + 1 == sticky.count {
             let column = last_column.map_or(0, |column| column + 2);
@@ -358,12 +358,13 @@ pub fn paint_sticky_scroll(bounds: Bounds<Pixels>, instance: &TerminalInstance, 
 }
 
 /// The cell's text joins its row's, shaped and painted later; Powerline custom glyphs, underline and strikethrough paint now.
-fn push_cell_text(cell: &Cell, column: usize, fg: Rgba, cell_bounds: Bounds<Pixels>, line: &mut RowText, resolve: &dyn Fn(Color, bool) -> Rgba, metrics: &CellMetrics, custom_glyphs: bool, window: &mut Window) {
+fn push_cell_text(cell: &Cell, column: usize, fg: Rgba, cell_bounds: Bounds<Pixels>, line: &mut RowText, resolve: &dyn Fn(Color, bool) -> Rgba, look: &Look, window: &mut Window) {
+    let metrics = look.metrics;
     let flags = cell.flags;
     if cell.c == ' ' || cell.c == '\0' || flags.contains(Flags::HIDDEN) {
         return;
     }
-    if !(custom_glyphs && cell.zerowidth().is_none() && paint_powerline_glyph(cell.c, cell_bounds, fg, window)) {
+    if !(custom_powerline(cell, look.custom_glyphs) && paint_powerline_glyph(cell.c, cell_bounds, fg, window)) {
         let start = line.text.len();
         line.text.push(cell.c);
         for &zero_width in cell.zerowidth().into_iter().flatten() {
@@ -383,10 +384,15 @@ fn push_cell_text(cell: &Cell, column: usize, fg: Rgba, cell_bounds: Bounds<Pixe
     }
 }
 
-/// xterm.js `CellColorResolver` / `RendererUtils.ts` `isPowerlineGlyph`: Powerline separators and box-drawing/block
+/// xterm.js `TextureAtlas.ts` / `RendererUtils.ts` `treatGlyphAsBackgroundColor`: Powerline separators and box-drawing/block
 /// characters keep their exact colors under `minimumContrastRatio` so segment transitions match adjacent backgrounds.
 fn skip_contrast_ratio(ch: char) -> bool {
     matches!(ch, '\u{2500}'..='\u{259F}' | '\u{E0A4}'..='\u{E0D6}')
+}
+
+/// Only a single separator can replace a text run. Keep combining marks with their base.
+fn custom_powerline(cell: &Cell, enabled: bool) -> bool {
+    enabled && matches!(cell.c, '\u{E0B0}'..='\u{E0BF}' | '\u{E0C4}'..='\u{E0C7}' | '\u{E0D2}' | '\u{E0D4}') && cell.zerowidth.is_empty()
 }
 
 /// xterm.js `CustomGlyphDefinitions.ts` (`terminal.integrated.customGlyphs`): draws Powerline geometric separators
@@ -396,34 +402,41 @@ fn paint_powerline_glyph(ch: char, bounds: Bounds<Pixels>, color: Rgba, window: 
     let (w, h) = (bounds.size.width, bounds.size.height);
     let my = t + h * 0.5;
     let stroke_w = px((f32::from(w) / 10.).max(1.));
-    let polygon = |points: &[gpui::Point<Pixels>]| {
-        let mut p = PathBuilder::fill();
-        p.add_polygon(points, true);
-        p.build()
-    };
-    let polyline = |points: &[gpui::Point<Pixels>]| {
-        let mut p = PathBuilder::stroke(stroke_w);
-        p.add_polygon(points, false);
-        p.build()
-    };
-    let half_circle = |mut p: PathBuilder, start_x: Pixels, peak_x: Pixels, ctrl_x: Pixels, close: bool| {
-        p.move_to(point(start_x, t));
-        p.cubic_bezier_to(point(peak_x, my), point(ctrl_x, t), point(peak_x, my - h * 0.22));
-        p.cubic_bezier_to(point(start_x, b), point(peak_x, my + h * 0.22), point(ctrl_x, b));
-        if close {
-            p.close();
+    // GPUI's fast::path_cache shares outlines and binned tiles across frames and whole-pixel moves.
+    let lines = |points: &[gpui::Point<Pixels>], filled: bool| {
+        let mut path = if filled { PathBuilder::fill() } else { PathBuilder::stroke(stroke_w) };
+        path.move_to(points[0]);
+        for &p in &points[1..] {
+            path.line_to(p);
         }
-        p.build()
+        if filled {
+            path.close();
+        }
+        path.build()
+    };
+    let polygon = |points: &[_]| lines(points, true);
+    let polyline = |points: &[_]| lines(points, false);
+    let half_circle = |start: Pixels, width: Pixels, filled: bool| {
+        let mut path = if filled { PathBuilder::fill() } else { PathBuilder::stroke(stroke_w) };
+        let (edge, peak, ctrl, tangent, dy) = if filled { (0., 1., 0.552, 1., 0.276) } else { (0.2, 0.78, 0.422, 0.8, 0.326) };
+        let x = |ratio: f32| start + width * ratio;
+        path.move_to(point(x(edge), t));
+        path.cubic_bezier_to(point(x(peak), my), point(x(ctrl), t), point(x(tangent), my - h * dy));
+        path.cubic_bezier_to(point(x(edge), b), point(x(tangent), my + h * dy), point(x(ctrl), b));
+        if filled {
+            path.close();
+        }
+        path.build()
     };
     let path = match ch {
         '\u{E0B0}' => polygon(&[point(l, t), point(r, my), point(l, b)]),
         '\u{E0B1}' => polyline(&[point(l, t), point(r, my), point(l, b)]),
         '\u{E0B2}' => polygon(&[point(r, t), point(l, my), point(r, b)]),
         '\u{E0B3}' => polyline(&[point(r, t), point(l, my), point(r, b)]),
-        '\u{E0B4}' => half_circle(PathBuilder::fill(), l, r, l + w * 0.55, true),
-        '\u{E0B5}' => half_circle(PathBuilder::stroke(stroke_w), l, r, l + w * 0.55, false),
-        '\u{E0B6}' => half_circle(PathBuilder::fill(), r, l, r - w * 0.55, true),
-        '\u{E0B7}' => half_circle(PathBuilder::stroke(stroke_w), r, l, r - w * 0.55, false),
+        '\u{E0B4}' => half_circle(l, w, true),
+        '\u{E0B5}' => half_circle(l, w, false),
+        '\u{E0B6}' => half_circle(r, -w, true),
+        '\u{E0B7}' => half_circle(r, -w, false),
         '\u{E0B8}' => polygon(&[point(l, t), point(r, b), point(l, b)]),
         '\u{E0B9}' | '\u{E0BF}' => polyline(&[point(l, t), point(r, b)]),
         '\u{E0BA}' => polygon(&[point(r, t), point(r, b), point(l, b)]),
@@ -440,13 +453,19 @@ fn paint_powerline_glyph(ch: char, bounds: Bounds<Pixels>, color: Rgba, window: 
             paint_pixel_grid(bounds, 3, 6, rows, ch == '\u{E0C7}', color, window);
             return true;
         }
-        '\u{E0D2}' => polygon(&[point(l, t), point(r, t), point(r, b), point(l, b), point(r, my)]),
-        '\u{E0D4}' => polygon(&[point(r, t), point(l, t), point(l, b), point(r, b), point(l, my)]),
+        '\u{E0D2}' | '\u{E0D4}' => {
+            let x = |ratio: f32| if ch == '\u{E0D2}' { l + w * ratio } else { r - w * ratio };
+            let mut path = PathBuilder::fill();
+            let top = t + h * 0.4552;
+            let bottom = t + h * 0.5448;
+            path.add_polygon(&[point(x(0.9764), t), point(x(0.3179), top), point(x(0.), top), point(x(0.), t)], true);
+            path.add_polygon(&[point(x(1.), b), point(x(0.), b), point(x(0.), bottom), point(x(0.3091), bottom)], true);
+            path.build()
+        }
         _ => return false,
     };
-    if let Ok(path) = path {
-        window.paint_path(path, color);
-    }
+    let Ok(path) = path else { return false };
+    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| window.paint_path(path, color));
     true
 }
 
@@ -634,7 +653,34 @@ pub fn cell_at(bounds: Bounds<Pixels>, position: gpui::Point<Pixels>, instance: 
 
 #[cfg(test)]
 mod tests {
-    use super::skip_contrast_ratio;
+    use super::{custom_powerline, skip_contrast_ratio};
+    use ghostty_vt::Cell;
+
+    #[gpui::test]
+    fn styled_cells_keep_the_measured_fallback_chain(cx: &mut gpui::TestAppContext) {
+        use gpui::{FontFallbacks, FontWeight};
+        let fallbacks = FontFallbacks::from_fonts(vec!["Symbols Nerd Font Mono".into(), "MesloLGS NF".into()]);
+        cx.add_empty_window().update(|window, _| {
+            let metrics = super::CellMetrics::measure(window, "Menlo".into(), Some(fallbacks.clone()), 12., 1., 0., FontWeight::NORMAL, FontWeight::BOLD);
+            for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                assert_eq!(metrics.font(bold, italic).fallbacks.as_ref(), Some(&fallbacks));
+            }
+        });
+    }
+
+    #[test]
+    fn custom_glyphs_only_replace_single_powerline_separators() {
+        for c in ['\u{E0B0}', '\u{E0B5}', '\u{E0BF}', '\u{E0C4}', '\u{E0D2}', '\u{E0D4}'] {
+            let mut cell = Cell { c, ..Cell::default() };
+            assert!(custom_powerline(&cell, true));
+            assert!(!custom_powerline(&cell, false));
+            cell.zerowidth.push('\u{301}');
+            assert!(!custom_powerline(&cell, true));
+        }
+        for c in ['x', '\u{E0A0}', '\u{E0D6}', '\u{E0D7}', '\u{F303}'] {
+            assert!(!custom_powerline(&Cell { c, ..Cell::default() }, true));
+        }
+    }
 
     #[test]
     fn powerline_and_box_drawing_skip_minimum_contrast_ratio() {

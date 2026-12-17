@@ -1861,6 +1861,7 @@ impl Workbench {
         }
         let link_underline = self.terminal_link_underline(id).map(<[_]>::to_vec).unwrap_or_default();
         let overview_ruler = self.terminal_overview_ruler(id);
+        let detached = self.terminal_view.detached.iter().any(|instance| instance.id == id);
         let look = Look {
             colors: &colors,
             metrics: &metrics,
@@ -1870,7 +1871,7 @@ impl Workbench {
             cursor_inactive_style: cursor_inactive_style.as_str().unwrap_or("outline"),
             cursor_width: self.setting("terminal.integrated.cursorWidth").as_f64().unwrap_or(1.) as f32,
             minimum_contrast_ratio: self.setting("terminal.integrated.minimumContrastRatio").as_f64().unwrap_or(4.5),
-            custom_glyphs: self.setting("terminal.integrated.customGlyphs").as_bool().unwrap_or(true),
+            custom_glyphs: !detached && self.setting("terminal.integrated.customGlyphs") != false && self.setting("terminal.integrated.gpuAcceleration") != "off",
             draw_bold_text_in_bright_colors: self.setting("terminal.integrated.drawBoldTextInBrightColors") == true,
             scrollbar_width,
             hovered: self.terminal_view.hovered == Some(id),
@@ -1885,7 +1886,6 @@ impl Workbench {
         let fixed_cols = self.terminal_view.instance(id).and_then(|instance| instance.fixed_cols);
         // `_evaluateColsAndRows`: a fixed width leaves 5px for its horizontal scroll bar.
         let scroll_bar_height = if fixed_cols.is_some() { 5. } else { 0. };
-        let detached = self.terminal_view.detached.iter().any(|instance| instance.id == id);
         let padded = self.setting("workbench.experimental.modernUI") == true && !self.terminal_view.editor_instances.contains(&id) && !detached;
         let padding_block = if padded { grid::PADDING_BLOCK } else { 0. };
         let pane_height = f32::from(bounds.size.height);
@@ -1954,7 +1954,6 @@ impl Workbench {
 
     /// `TerminalConfigurationService.getFont`: `terminal.integrated.fontFamily`, else the editor's font.
     fn terminal_metrics(&mut self, window: &Window) -> CellMetrics {
-        // `getFont` appends `monospace`: `resolve_family_with_fallbacks` ends every list in `monospace_families()`.
         let family = match self.setting("terminal.integrated.fontFamily") {
             Value::String(family) if !family.is_empty() => family,
             _ => self.global_editor_option(&super::editor_options::FONT_FAMILY),
