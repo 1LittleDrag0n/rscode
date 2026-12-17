@@ -23,13 +23,13 @@ export const Route = createRootRoute({
 });
 
 // In the head, so it runs before first paint: the detected platform's button never swaps in late.
-const detectPlatform = `document.documentElement.dataset.platform=(${platformOf})(navigator.userAgent)`;
+const detectPlatform = `document.documentElement.dataset.platform=(${platformOf})(navigator.userAgent,navigator.maxTouchPoints)`;
 
 function Root() {
   return (
     <html
       lang="en"
-      data-platform="macos"
+      data-platform="unknown"
       suppressHydrationWarning
       className="bg-page font-sans text-fg"
     >
