@@ -656,6 +656,42 @@ fn smooth_scrolling_preserves_alternate_screen_arrows_and_mouse_reports(cx: &mut
     assert!(workbench.read_with(cx, |workbench, _| workbench.terminal_view.smooth_scrolling.is_empty()));
 }
 
+#[gpui::test]
+fn a_trackpad_delta_is_added_to_the_pending_wheel_destination(cx: &mut gpui::TestAppContext) {
+    let (workbench, id, cx) = terminal_with_smooth_scrolling(cx);
+    wheel(&workbench, id, -4., cx);
+    let (position, target, delta) = workbench.read_with(cx, |workbench, _| {
+        let view = &workbench.terminal_view;
+        let cell = view.metrics.as_ref().unwrap().cell_height;
+        (view.pane_bounds[&id].center(), view.smooth_scrolling[&id].animation.to.0 as usize, -5. * cell * 40. / super::SCROLL_WHEEL_SENSITIVITY)
+    });
+    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(delta))), ..Default::default() });
+    cx.run_until_parked();
+    assert_eq!(viewport_y(&workbench, id, cx), target + 5);
+    advance_scroll(128, cx);
+    assert_eq!(viewport_y(&workbench, id, cx), target + 5);
+}
+
+#[gpui::test]
+fn disabling_smooth_scrolling_keeps_the_current_wheel_animation(cx: &mut gpui::TestAppContext) {
+    let (workbench, id, cx) = terminal_with_smooth_scrolling(cx);
+    wheel(&workbench, id, -3., cx);
+    let target = workbench.read_with(cx, |workbench, _| {
+        let mut user = config::model::ConfigurationModel::default();
+        user.set_value("terminal.integrated.smoothScrolling", false.into());
+        workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
+        workbench.terminal_view.smooth_scrolling[&id].animation.to.0 as usize
+    });
+    advance_scroll(40, cx);
+    let middle = viewport_y(&workbench, id, cx);
+    assert!(0 < middle && middle < target);
+    advance_scroll(88, cx);
+    assert_eq!(viewport_y(&workbench, id, cx), target);
+    wheel(&workbench, id, -3., cx);
+    assert!(viewport_y(&workbench, id, cx) > target);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.terminal_view.smooth_scrolling.is_empty()));
+}
+
 /// scrollable.ts setScrollPositionNow cancels a pending animation even at the same row.
 #[gpui::test]
 fn pressing_the_terminal_slider_before_the_first_frame_stops_smooth_scrolling(cx: &mut gpui::TestAppContext) {
