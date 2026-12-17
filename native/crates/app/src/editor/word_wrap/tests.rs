@@ -371,6 +371,17 @@ fn view_lines_map_wrapped_and_folded_lines() {
     assert_eq!(editor.view_line(2), 6);
 }
 
+/// viewModelLines.ts `convertModelPositionToViewPosition` validates the position: an overview ruler mark past the last
+/// line (rscode#1022) covers the rows of the last line instead of indexing past the line breaks.
+#[test]
+fn a_line_past_the_end_takes_the_last_view_lines() {
+    let mut group = editor("x\naaaa bbbb cccc", 6);
+    let editor = group.active_mut().unwrap();
+    // "x", "aaaa |bbbb |cccc".
+    assert_eq!((editor.view_line(2), editor.last_view_line(2)), (1, 3));
+    assert_eq!(editor.view_lines_of(1, 7), (1, 3));
+}
+
 #[test]
 fn cursor_moves_go_by_view_lines() {
     let mut group = editor("aaaa bbbb cccc\nxy", 6);

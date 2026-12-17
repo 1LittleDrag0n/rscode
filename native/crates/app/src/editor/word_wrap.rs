@@ -490,8 +490,10 @@ impl OpenEditor {
         starts[..line_count].partition_point(|&start| start <= view_line) - 1
     }
 
-    /// The last view line of model line `line`, the first when it does not wrap or is hidden.
+    /// The last view line of model line `line`, the first when it does not wrap or is hidden. A line past the end
+    /// takes the last line, as `convertModelPositionToViewPosition` validates its position first.
     pub fn last_view_line(&self, line: usize) -> usize {
+        let line = line.min(self.document().lines.len().saturating_sub(1));
         let view_line = self.view_line(line);
         match self.wraps() && !self.folding.is_hidden(line) {
             true => view_line + self.word_wrap.view_line_count_of(line) - 1,
