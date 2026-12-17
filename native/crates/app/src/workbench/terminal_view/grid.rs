@@ -583,25 +583,42 @@ struct CellText {
     italic: bool,
 }
 
+fn row_runs(line: &RowText, metrics: &CellMetrics, runs: &mut Vec<TextRun>) {
+    runs.clear();
+    // xterm.js GlyphRenderer.ts asks the atlas for each cell independently. On Linux,
+    // CosmicTextSystem's pick_covering_slot prefers the last fallback over earlier faces
+    // until the primary covers a character again. Restart at distinct adjacent non-ASCII
+    // cells, keeping each cell's combining marks and ZWJ sequence together.
+    let reset_fallback = cfg!(target_os = "linux") && line.text.len() != line.cells.len() && metrics.fallbacks.is_some();
+    let bytes = line.text.as_bytes();
+    let mut run_style = None;
+    for (index, cell) in line.cells.iter().enumerate() {
+        let end = line.cells.get(index + 1).map_or(line.text.len(), |next| next.start);
+        let style = (cell.bold, cell.italic);
+        let restart = reset_fallback && index > 0 && !bytes[cell.start].is_ascii() && {
+            let previous = line.cells[index - 1].start;
+            !bytes[previous].is_ascii() && bytes[previous..cell.start] != bytes[cell.start..end]
+        };
+        match runs.last_mut() {
+            Some(run) if run_style == Some(style) && !restart => run.len += end - cell.start,
+            _ => {
+                // WindowTextSystem::font_runs merges identical fonts and decorations. Alternate
+                // layout colors to retain the boundary. paint_row_text uses the cell's actual fg.
+                let color = if reset_fallback && runs.len() % 2 == 1 { Hsla::black() } else { Hsla::default() };
+                runs.push(TextRun { len: end - cell.start, font: metrics.font(cell.bold, cell.italic), color, background_color: None, underline: None, strikethrough: None });
+                run_style = Some(style);
+            }
+        }
+    }
+}
+
 /// Shapes a row's text in one pass and paints each glyph at its cell, as xterm draws every cell on the grid
 /// whatever the font's advance.
 fn paint_row_text(line: RowText, left: Pixels, baseline: Pixels, metrics: &CellMetrics, runs: &mut Vec<TextRun>, window: &mut Window) {
     if line.cells.is_empty() {
         return;
     }
-    runs.clear();
-    let mut run_style = None;
-    for (index, cell) in line.cells.iter().enumerate() {
-        let end = line.cells.get(index + 1).map_or(line.text.len(), |next| next.start);
-        let style = (cell.bold, cell.italic);
-        match runs.last_mut() {
-            Some(run) if run_style == Some(style) => run.len += end - cell.start,
-            _ => {
-                runs.push(TextRun { len: end - cell.start, font: metrics.font(cell.bold, cell.italic), color: Hsla::default(), background_color: None, underline: None, strikethrough: None });
-                run_style = Some(style);
-            }
-        }
-    }
+    row_runs(&line, metrics, runs);
     let font_size = px(metrics.font_size);
     // We paint decorations ourselves. layout_line also avoids converting a cached row into a SharedString.
     let shaped = window.text_system().layout_line(line.text, font_size, runs, None);
@@ -666,6 +683,67 @@ mod tests {
                 assert_eq!(metrics.font(bold, italic).fallbacks.as_ref(), Some(&fallbacks));
             }
         });
+    }
+
+    fn row(cells: &[&str]) -> super::RowText {
+        let mut line = super::RowText::default();
+        for (column, text) in cells.iter().enumerate() {
+            line.cells.push(super::CellText { start: line.text.len(), column, fg: Default::default(), bold: false, italic: false });
+            line.text.push_str(text);
+        }
+        line
+    }
+
+    #[gpui::test]
+    fn fallback_boundaries_keep_ascii_and_whole_cells_together(cx: &mut gpui::TestAppContext) {
+        use gpui::{FontFallbacks, FontWeight};
+        let fallbacks = FontFallbacks::from_fonts(vec!["Symbols Nerd Font Mono".into(), "MesloLGS NF".into()]);
+        let mut metrics = cx.add_empty_window().update(|window, _| {
+            super::CellMetrics::measure(window, "Menlo".into(), Some(fallbacks), 12., 1., 0., FontWeight::NORMAL, FontWeight::BOLD)
+        });
+        let mut runs = Vec::new();
+        super::row_runs(&row(&["a", "b", "c"]), &metrics, &mut runs);
+        assert_eq!(runs.len(), 1);
+        let mut line = row(&["a", "👩‍💻", "⟳", "⟳", "é\u{301}", "b"]);
+        line.cells.last_mut().unwrap().bold = true;
+        super::row_runs(&line, &metrics, &mut runs);
+        let lengths: Vec<_> = runs.iter().map(|run| run.len).collect();
+        if cfg!(target_os = "linux") {
+            assert_eq!(lengths, ["a👩‍💻".len(), "⟳⟳".len(), "é\u{301}".len(), 1]);
+        } else {
+            assert_eq!(lengths, [line.text.len() - 1, 1]);
+        }
+        assert_eq!(runs.last().unwrap().font.weight, FontWeight::BOLD);
+        metrics.fallbacks = None;
+        super::row_runs(&line, &metrics, &mut runs);
+        assert_eq!(runs.len(), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn adjacent_cells_choose_the_same_fallback_as_in_isolation(cx: &mut gpui::TestAppContext) {
+        use gpui::{FontFallbacks, FontWeight, TextSystem, WindowTextSystem, px};
+
+        let platform = gpui_platform::current_text_system();
+        let families = platform.all_font_names();
+        if !["DejaVu Sans Mono", "DejaVu Serif", "DejaVu Sans"].iter().all(|name| families.iter().any(|family| family == name)) {
+            return;
+        }
+        let text = WindowTextSystem::new(std::sync::Arc::new(TextSystem::new(platform)));
+        let fallbacks = FontFallbacks::from_fonts(vec!["DejaVu Serif".into(), "DejaVu Sans".into()]);
+        let metrics = cx.add_empty_window().update(|window, _| {
+            super::CellMetrics::measure(window, "DejaVu Sans Mono".into(), Some(fallbacks), 12., 1., 0., FontWeight::NORMAL, FontWeight::BOLD)
+        });
+        let glyph = |cells: &[&str]| {
+            let line = row(cells);
+            let mut runs = Vec::new();
+            super::row_runs(&line, &metrics, &mut runs);
+            let layout = text.layout_line(line.text, px(metrics.font_size), &runs, None);
+            let run = layout.runs.last().unwrap();
+            (run.font_id, run.glyphs.last().unwrap().id)
+        };
+        // Sans has the emoji. Both Serif and Sans have the arrow, so Serif should win.
+        assert_eq!(glyph(&["😀", "⟳"]), glyph(&["⟳"]));
     }
 
     #[test]
