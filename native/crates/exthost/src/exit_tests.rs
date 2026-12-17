@@ -55,7 +55,7 @@ fn a_dropped_host_deactivates_before_it_exits() {
     let script = r#"sleep 30 & echo $! > "$DIR/child.pid"; [ "$(dd bs=1 skip=13 count=1 2>/dev/null | od -An -tu1)" -eq 3 ] || exit 1; sleep 1; echo deactivated > "$DIR/log""#;
     let (host, pid) = fake_host(script, &dir, GRACE_TIME);
     let grandchild: i32 = written(&dir, "child.pid").trim().parse().unwrap();
-    let reaped = host.lifetime.as_ref().unwrap().0.clone();
+    let reaped = host.process.child.lock().unwrap().resources.as_ref().unwrap()._lifetime.as_ref().unwrap().0.clone();
     let started = Instant::now();
     drop(host);
     let dropped_in = started.elapsed();
@@ -177,4 +177,79 @@ fn quit_reaps_hosts_paused_during_startup() {
         }
     }
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn quit_deactivates_an_initialized_host_while_its_session_waits_for_a_reply() {
+    const ROLE: &str = "RSCODE_TEST_BLOCKED_SESSION";
+    if std::env::var_os(ROLE).is_none() {
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["exit_tests::quit_deactivates_an_initialized_host_while_its_session_waits_for_a_reply", "--exact", "--nocapture"])
+            .env(ROLE, "1").output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        return;
+    }
+    let dir = test_dir("blocked-session");
+    let entry = dir.join("host.cjs");
+    std::fs::write(&entry, r#"
+        const fs = require('fs');
+        const socket = require('net').connect(process.env.VSCODE_EXTHOST_IPC_HOOK, () => message(1, 2));
+        function message(id, type) {
+            socket.write(Buffer.from([1,0,0,0,id,0,0,0,0,0,0,0,1,type]));
+        }
+        let bytes = Buffer.alloc(0);
+        socket.on('data', chunk => {
+            bytes = Buffer.concat([bytes, chunk]);
+            while (bytes.length >= 13) {
+                const end = 13 + bytes.readUInt32BE(9);
+                if (bytes.length < end) break;
+                if (bytes[0] === 1) {
+                    if (bytes.readUInt32BE(1) === 1) message(2, 1); // INITIALIZED after init data
+                    else if (end === 14 && bytes[13] === 3) {
+                        setTimeout(() => { fs.writeFileSync(process.env.DIR + '/log', 'deactivated'); process.exit(0); }, 100);
+                    } else fs.writeFileSync(process.env.DIR + '/pid', String(process.pid));
+                }
+                bytes = bytes.subarray(end);
+            }
+        });
+        setInterval(() => { if (!fs.existsSync(__filename)) process.exit(1); }, 100);
+    "#).unwrap();
+    let env = vec![("DIR".into(), dir.to_str().unwrap().to_owned())];
+    let session = std::thread::spawn(move || {
+        let host = ExtensionHost::start(HostOptions { runtime: Runtime::Node, entry: &entry, extra_env: env, extra_args: vec![], inbox: Inbox::default() }, &serde_json::json!({})).unwrap();
+        session::Session::new(host).request("ExtHostExtensionService", "$test_latency", vec![], None).is_err()
+    });
+    let pid = written(&dir, "pid").trim().parse::<i32>().expect("session is awaiting its RPC");
+    wait_for_exits();
+    let deactivation = read(&dir, "log");
+    let reaped = !alive(pid);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(reaped, "quit returned with the initialized host alive");
+    assert_eq!(deactivation, "deactivated");
+    assert!(session.join().unwrap());
+}
+
+#[test]
+fn a_blocked_protocol_writer_cannot_delay_drop_or_forced_reaping() {
+    let dir = test_dir("blocked-writer");
+    let (host, pid) = fake_host(r#"trap '' TERM; echo up > "$DIR/up"; exec sleep 30"#, &dir, Duration::from_millis(100));
+    assert_eq!(written(&dir, "up"), "up\n");
+    let writer = host.process.writer.clone();
+    let blocked = writer.lock().unwrap();
+    let (dropped, done) = channel();
+    let session = std::thread::spawn(move || {
+        drop(host);
+        dropped.send(()).unwrap();
+    });
+    let prompt = done.recv_timeout(Duration::from_secs(1)).is_ok();
+    let deadline = Instant::now() + KILL_WAIT + Duration::from_secs(2);
+    while alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let reaped = !alive(pid);
+    drop(blocked);
+    session.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(prompt, "drop waited for the protocol writer");
+    assert!(reaped, "a blocked Terminate write prevented forced reaping");
 }

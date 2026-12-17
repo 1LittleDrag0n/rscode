@@ -326,21 +326,15 @@ const EXIT_BOUND: Duration = GRACE_TIME.saturating_add(KILL_WAIT).saturating_add
 /// end on their own when their pipes to it close, as they are under VS Code. `wait_for_exits` waits for them all, and
 /// the thread that spawned a host ends only once it was reaped (`SPAWNED`).
 pub struct ExtensionHost {
-    /// Taken by the drop's exit thread.
-    child: Option<(Child, BackgroundJob)>,
-    /// Set once the process was reaped; None for `silent`'s stand-in, which is not counted.
-    lifetime: Option<HostLifetime>,
-    writer: Arc<Mutex<WriterState>>,
+    process: Arc<RunningHost>,
     incoming: Receiver<Incoming>,
-    terminated: AtomicBool,
-    /// Zero for `silent`'s stand-in process, which never hears Terminate: killed on drop.
-    grace: Duration,
 }
 
 #[derive(Default)]
 struct Hosts {
     shutting_down: bool,
     live: usize,
+    running: Vec<Arc<RunningHost>>,
     /// During the handshake shutdown must be able to interrupt even a blocked write of init data.
     starting: std::collections::HashMap<u32, HandshakeProcess>,
 }
@@ -440,7 +434,7 @@ struct HandshakeProcess {
 /// Owns the starting child until the final handshake message. Quit can signal the child while the
 /// launching thread is accepting, reading READY/INITIALIZED or writing init data.
 struct StartingHost {
-    pid: u32,
+    pid: Option<u32>,
 }
 
 impl StartingHost {
@@ -454,20 +448,24 @@ impl StartingHost {
             anyhow::bail!("extension hosts are shutting down");
         }
         hosts.starting.insert(pid, HandshakeProcess { child, job, incoming: inbox.sender.clone() });
-        Ok(Self { pid })
+        Ok(Self { pid: Some(pid) })
     }
 
-    fn finish(self) -> anyhow::Result<(Child, BackgroundJob)> {
+    fn finish(mut self, lifetime: &mut Option<HostLifetime>, writer: Arc<Mutex<WriterState>>) -> anyhow::Result<Arc<RunningHost>> {
         let mut hosts = HOSTS.0.lock().unwrap();
         anyhow::ensure!(!hosts.shutting_down, "extension hosts are shutting down");
-        let host = hosts.starting.remove(&self.pid).expect("registered starting child");
-        Ok((host.child, host.job))
+        let pid = self.pid.take().expect("pending handshake");
+        let host = hosts.starting.remove(&pid).expect("registered starting child");
+        let process = RunningHost::new(host.child, host.job, lifetime.take(), writer, GRACE_TIME);
+        hosts.running.push(process.clone());
+        Ok(process)
     }
 }
 
 impl Drop for StartingHost {
     fn drop(&mut self) {
-        let child = HOSTS.0.lock().unwrap().starting.remove(&self.pid);
+        let Some(pid) = self.pid else { return };
+        let child = HOSTS.0.lock().unwrap().starting.remove(&pid);
         if let Some(mut host) = child {
             kill_and_wait(&mut host.child);
         }
@@ -484,48 +482,119 @@ pub fn wait_for_exits() {
         let _ = host.child.kill();
         let _ = host.incoming.send(Incoming::Closed);
     }
+    let running = hosts.running.clone();
+    drop(hosts);
+    for host in running {
+        host.stop();
+    }
+    let mut hosts = HOSTS.0.lock().unwrap();
     while hosts.live > 0 {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
+            // The deadline escalates shutdown even if an exit thread has not run yet. Reap
+            // through the owned child handles before main exits.
+            for host in hosts.starting.values_mut() {
+                kill_and_wait(&mut host.child);
+            }
+            let remaining = hosts.running.clone();
+            drop(hosts);
+            for process in remaining {
+                kill_and_wait(&mut process.child.lock().unwrap().child);
+                process.finish();
+            }
             return;
         }
         hosts = HOSTS.1.wait_timeout(hosts, left).unwrap().0;
     }
 }
 
-/// True once `child` exited within `timeout`.
-fn exits_within(child: &mut Child, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return true;
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return false;
-        }
-        std::thread::sleep(left.min(Duration::from_millis(20)));
-    }
+/// Retain the Windows job through reaping. Close its handle before notifying quit and the spawning thread.
+struct ExitResources {
+    _job: BackgroundJob,
+    _lifetime: Option<HostLifetime>,
 }
 
-/// utilityProcess.ts `waitForExit(maxWaitTimeMs)`: the host has `grace` to exit, then `kill()`, which is SIGTERM to
-/// the process alone on POSIX (Electron's `UtilityProcessWrapper::Kill`, `base::Process::Terminate`) and
-/// TerminateProcess on Windows; Chromium reaps it with SIGKILL after `KILL_WAIT` if it ignored the SIGTERM.
-fn reap(mut child: Child, grace: Duration) {
-    if exits_within(&mut child, grace) {
-        return;
+struct ManagedChild {
+    child: Child,
+    resources: Option<ExitResources>,
+}
+
+/// The session and app shutdown share ownership after INITIALIZED. Neither needs the other thread
+/// to make progress to start the shutdown timer. All waits and signals use the same child handle.
+struct RunningHost {
+    child: Mutex<ManagedChild>,
+    writer: Arc<Mutex<WriterState>>,
+    stopping: AtomicBool,
+    grace: Duration,
+}
+
+impl RunningHost {
+    fn new(child: Child, job: BackgroundJob, lifetime: Option<HostLifetime>, writer: Arc<Mutex<WriterState>>, grace: Duration) -> Arc<Self> {
+        let resources = Some(ExitResources { _job: job, _lifetime: lifetime });
+        Arc::new(Self { child: Mutex::new(ManagedChild { child, resources }), writer, stopping: AtomicBool::new(false), grace })
     }
-    #[cfg(unix)]
-    {
-        let pid = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
-        // SAFETY: signals our own unreaped child, whose pid cannot have been reused.
-        unsafe { libc::kill(pid, libc::SIGTERM) };
-        if exits_within(&mut child, KILL_WAIT) {
+
+    fn stop(self: &Arc<Self>) {
+        if self.stopping.swap(true, Ordering::Relaxed) {
             return;
         }
+        if self.grace.is_zero() {
+            // The test-only silent host has no protocol consumer.
+            kill_and_wait(&mut self.child.lock().unwrap().child);
+            self.finish();
+            return;
+        }
+        let deadline = Instant::now() + self.grace;
+        let process = self.clone();
+        std::thread::Builder::new().name("exthost-exit".into()).spawn(move || {
+            process.reap(deadline);
+            process.finish();
+        }).expect("spawn exthost exit thread");
+        let writer = self.writer.clone();
+        std::thread::Builder::new().name("exthost-terminate".into()).spawn(move || {
+            send_regular(&writer, vec![MESSAGE_TERMINATE]);
+        }).expect("spawn exthost terminate thread");
     }
-    let _ = child.kill();
-    let _ = child.wait();
+
+    fn finish(self: &Arc<Self>) {
+        HOSTS.0.lock().unwrap().running.retain(|host| !Arc::ptr_eq(host, self));
+        // Release outside both locks: dropping the lifetime takes the registry lock.
+        let resources = self.child.lock().unwrap().resources.take();
+        drop(resources);
+    }
+
+    fn exited_by(&self, deadline: Instant) -> bool {
+        loop {
+            if matches!(self.child.lock().unwrap().child.try_wait(), Ok(Some(_))) {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(20)));
+        }
+    }
+
+    fn reap(&self, deadline: Instant) {
+        if self.exited_by(deadline) {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let mut child = self.child.lock().unwrap();
+            if matches!(child.child.try_wait(), Ok(None)) {
+                let pid = libc::pid_t::try_from(child.child.id()).expect("a pid fits pid_t");
+                // SAFETY: this is our unreaped child. Holding its lock excludes every concurrent wait through the signal.
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+            }
+            drop(child);
+            if self.exited_by(deadline + KILL_WAIT) {
+                return;
+            }
+        }
+        kill_and_wait(&mut self.child.lock().unwrap().child);
+    }
 }
 
 pub struct HostOptions<'a> {
@@ -541,7 +610,7 @@ impl ExtensionHost {
     /// Starts the host and completes the handshake with `init_data` (an `IExtensionHostInitData`).
     pub fn start(options: HostOptions, init_data: &serde_json::Value) -> anyhow::Result<Self> {
         check_bun_version(options.runtime)?;
-        let lifetime = HostLifetime::register()?;
+        let mut lifetime = Some(HostLifetime::register()?);
         #[cfg(unix)]
         let socket_path = std::env::temp_dir().join(format!("vscode-gpui-exthost-{}-{}.sock", std::process::id(), unique()));
         // A killed earlier process with the same (reused) pid leaves its socket file; bind fails with EADDRINUSE.
@@ -563,34 +632,30 @@ impl ExtensionHost {
             .env("DO_NOT_TRACK", "1")
             .envs(options.extra_env);
         hide_console(&mut command);
-        let result = Self::handshake(&mut command, &mut listener, options.inbox, init_data);
+        let result = Self::handshake(&mut command, &mut listener, options.inbox, init_data, &mut lifetime);
         // The listener accepts exactly one connection. Remove its name even when spawn or the handshake failed.
         #[cfg(unix)]
         let _ = std::fs::remove_file(socket_path);
-        let mut host = result?;
-        host.lifetime = Some(lifetime);
-        Ok(host)
+        result
     }
 
-    fn handshake(command: &mut Command, listener: &mut Listener, inbox: Inbox, init_data: &serde_json::Value) -> anyhow::Result<Self> {
+    fn handshake(command: &mut Command, listener: &mut Listener, inbox: Inbox, init_data: &serde_json::Value, lifetime: &mut Option<HostLifetime>) -> anyhow::Result<Self> {
         let starting = StartingHost::spawn(command, &inbox)?;
         let stream = accept_with_timeout(listener, Duration::from_secs(30))?;
         let reader_stream = stream.try_clone()?;
         let writer = Arc::new(Mutex::new(WriterState { stream, outgoing_id: 0, incoming_id: 0 }));
         let Inbox { sender, receiver: incoming } = inbox;
         spawn_reader(reader_stream, writer.clone(), sender);
-        let mut host = ExtensionHost { child: None, lifetime: None, writer, incoming, terminated: AtomicBool::new(false), grace: GRACE_TIME };
-        host.expect_one_byte(MESSAGE_READY)?;
-        host.send(serde_json::to_vec(init_data)?);
-        host.expect_one_byte(MESSAGE_INITIALIZED)?;
-        host.child = Some(starting.finish()?);
-        Ok(host)
+        Self::expect_one_byte(&incoming, MESSAGE_READY)?;
+        send_regular(&writer, serde_json::to_vec(init_data)?);
+        Self::expect_one_byte(&incoming, MESSAGE_INITIALIZED)?;
+        Ok(Self { process: starting.finish(lifetime, writer)?, incoming })
     }
 
-    fn expect_one_byte(&self, expected: u8) -> anyhow::Result<()> {
+    fn expect_one_byte(incoming: &Receiver<Incoming>, expected: u8) -> anyhow::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            match self.incoming.recv_timeout(deadline.saturating_duration_since(Instant::now()))? {
+            match incoming.recv_timeout(deadline.saturating_duration_since(Instant::now()))? {
                 Incoming::Message(bytes) if bytes == [expected] => return Ok(()),
                 Incoming::Message(bytes) => anyhow::bail!("expected handshake message {expected}, got {bytes:?}"),
                 Incoming::Closed => anyhow::bail!("extension host closed the socket during the handshake"),
@@ -602,10 +667,7 @@ impl ExtensionHost {
 
     /// Sends one Regular message (an RPC message after the handshake).
     pub fn send(&self, data: Vec<u8>) {
-        let mut writer = self.writer.lock().unwrap();
-        writer.outgoing_id += 1;
-        let frame = Frame { kind: FrameType::Regular, id: writer.outgoing_id, ack: writer.incoming_id, data };
-        write_frame(&mut writer.stream, &frame);
+        send_regular(&self.process.writer, data);
     }
 
     pub fn recv_timeout(&self, timeout: Duration) -> Option<Incoming> {
@@ -618,24 +680,28 @@ impl ExtensionHost {
 
     /// `MessageType.Terminate`: the host deactivates its extensions (at most 5 s) and exits.
     pub fn terminate(&self) {
-        if !self.terminated.swap(true, Ordering::Relaxed) {
-            self.send(vec![MESSAGE_TERMINATE]);
-        }
+        self.process.stop();
     }
 
-    /// True once Terminate went out: localProcessExtensionHost.ts `disconnect` drops the host's protocol then.
+    /// True once shutdown started, including when the protocol writer is blocked.
     pub fn terminated(&self) -> bool {
-        self.terminated.load(Ordering::Relaxed)
+        self.process.stopping.load(Ordering::Relaxed)
     }
 
     /// The host process's id.
     pub fn pid(&self) -> u32 {
-        self.child.as_ref().expect("the child is taken only on drop").0.id()
+        self.process.child.lock().unwrap().child.id()
     }
 
-    /// Waits for the host process to exit (one that closed its socket) and gives its status.
+    /// Read the exit status without holding the child lock across a blocking wait. The reaper
+    /// may need the same handle to end a host that closed its socket and then hung.
     pub fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        self.child.as_mut().expect("the child is taken only on drop").0.wait()
+        loop {
+            if let Some(status) = self.process.child.lock().unwrap().child.try_wait()? {
+                return Ok(status);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// A host that never sends anything, over a socket pair whose other end is `peer`.
@@ -651,7 +717,7 @@ impl ExtensionHost {
         command.args(args).stdout(std::process::Stdio::null());
         hide_console(&mut command);
         let (child, job) = BackgroundJob::spawn(&mut command).unwrap();
-        (ExtensionHost { child: Some((child, job)), lifetime: None, writer, incoming, terminated: AtomicBool::new(false), grace: Duration::ZERO }, peer)
+        (ExtensionHost { process: RunningHost::new(child, job, None, writer, Duration::ZERO), incoming }, peer)
     }
 }
 
@@ -663,32 +729,21 @@ impl ExtensionHost {
         let Inbox { sender, receiver: incoming } = inbox;
         spawn_reader(stream, writer.clone(), sender);
         let lifetime = Some(HostLifetime::register().unwrap());
-        ExtensionHost { child: Some((child, BackgroundJob {})), lifetime, writer, incoming, terminated: AtomicBool::new(false), grace }
+        ExtensionHost { process: RunningHost::new(child, BackgroundJob {}, lifetime, writer, grace), incoming }
     }
 }
 
 impl Drop for ExtensionHost {
     fn drop(&mut self) {
-        let Some((mut child, job)) = self.child.take() else { return };
-        self.terminate();
-        let lifetime = self.lifetime.take();
-        if self.grace.is_zero() {
-            kill_and_wait(&mut child);
-            return;
-        }
-        // The window's thread (or the session's) goes on at once: the grace runs here, as the main process's
-        // `waitForExit` runs apart from the closed window.
-        let grace = self.grace;
-        std::thread::Builder::new()
-            .name("exthost-exit".into())
-            .spawn(move || {
-                // Closing the Windows job ends its descendants, so retain it through deactivation.
-                let _job = job;
-                reap(child, grace);
-                drop(lifetime);
-            })
-            .expect("spawn exthost exit thread");
+        self.process.stop();
     }
+}
+
+fn send_regular(writer: &Mutex<WriterState>, data: Vec<u8>) {
+    let mut writer = writer.lock().unwrap();
+    writer.outgoing_id += 1;
+    let frame = Frame { kind: FrameType::Regular, id: writer.outgoing_id, ack: writer.incoming_id, data };
+    write_frame(&mut writer.stream, &frame);
 }
 
 fn spawn_reader(mut stream: Stream, writer: Arc<Mutex<WriterState>>, sender: Sender<Incoming>) {
