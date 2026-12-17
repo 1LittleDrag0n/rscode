@@ -118,7 +118,7 @@ fn open_process_explorer(workbench: WeakEntity<Workbench>, storage: Arc<Mutex<St
         titlebar: Some(TitlebarOptions { title: Some(localize_key(Some("vs/workbench/contrib/processExplorer/browser/processExplorerEditorInput#processExplorerInputName"), "Process Explorer").into()), appears_transparent: false, traffic_light_position: None }),
         // `alwaysOnTop`: an NSPanel at the floating window level.
         kind: WindowKind::Floating,
-        app_id: crate::product::linux_desktop_name(),
+        app_id: crate::app_icon::window_app_id(),
         icon: crate::app_icon::window_icon(),
         ..Default::default()
     };
