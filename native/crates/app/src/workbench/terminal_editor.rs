@@ -202,8 +202,6 @@ impl Workbench {
             self.activate_group(group);
             self.editors.activate(index);
         }
-        self.editors_changed(cx);
-
         // A tab covered by this reveal can no longer receive input.
         let visible = focused.filter(|&previous| {
             if self.terminal_view.group_active_instance_id() == Some(previous) {
@@ -212,7 +210,8 @@ impl Workbench {
                 groups.iter().any(|&group| self.editors.group_active_tab(group).and_then(terminal_editor_id) == Some(previous))
             }
         });
-        self.terminal_view.set_active(visible.unwrap_or(id));
+        // Temporarily activating another terminal would cancel the focused pane's input method composition.
+        self.editors_changed_with_terminal(Some(visible.unwrap_or(id)), cx);
         self.terminal_view.last_active_editor = Some(id);
         if !preserve_focus {
             if let Some(target) = self.group_window(group).filter(|target| *target != window.window_handle()) {
@@ -245,8 +244,8 @@ impl Workbench {
 
     /// After a change of the editors: the active terminal editor's instance is the active one
     /// (`onDidActiveEditorChange`), and the terminal of a closed terminal editor is killed (`TerminalEditorInput.dispose`).
-    pub(super) fn sync_terminal_editors(&mut self, cx: &mut Context<Self>) {
-        match self.active_terminal_editor() {
+    pub(super) fn sync_terminal_editors(&mut self, terminal: Option<u32>, cx: &mut Context<Self>) {
+        match terminal.or_else(|| self.active_terminal_editor()) {
             Some(id) => self.terminal_view.set_active(id),
             None => self.terminal_view.active_editor = None,
         }

@@ -1393,6 +1393,11 @@ impl Workbench {
 
     /// Keeps the Explorer selection and the extension host in step with the group.
     fn editors_changed(&mut self, cx: &mut Context<Self>) {
+        self.editors_changed_with_terminal(None, cx);
+    }
+
+    /// A terminal reveal can keep input in a different visible pane. Use its owner throughout the update.
+    fn editors_changed_with_terminal(&mut self, terminal: Option<u32>, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.editors.closed_last_editor) {
             self.close_group_if_empty(self.editors.id);
         }
@@ -1411,7 +1416,7 @@ impl Workbench {
         self.notebook_variables_editor_changed(cx);
         self.drop_closed_search_editors();
         self.drop_closed_playground();
-        self.sync_terminal_editors(cx);
+        self.sync_terminal_editors(terminal, cx);
         self.sync_preferences_editors(cx);
         self.load_search_editor_widget();
         self.find_editor_changed();
