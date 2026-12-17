@@ -541,6 +541,29 @@ mod tests {
         TerminalIme::new(workbench.downgrade(), workbench.read(cx).terminal_view.instance(id).unwrap(), Bounds::default())
     }
 
+    /// terminalView.ts onDidChangeBodyVisibility resets focus when another view hides the terminal.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn opening_output_without_focus_ends_hidden_panel_composition(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, mut ime, received) = macos_terminal(cx);
+        cx.update(|window, cx| ime.replace_and_mark_text_in_range(None, "한", None, window, cx));
+        cx.run_until_parked();
+        assert_eq!(preedit(&workbench, ime.id, cx).as_deref(), Some("한"));
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_panel_view(crate::workbench::output_view::OUTPUT_VIEW_ID, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(!workbench.read(cx).terminal_view_visible());
+            assert!(!workbench.read(cx).terminal_composing(window), "hidden composition must not block keybindings");
+            assert_eq!(ime.marked_text_range(window, cx), None);
+            workbench.update(cx, |workbench, cx| workbench.show_terminal_tab(window, cx));
+            ime.replace_text_in_range(None, "한", window, cx);
+        });
+        assert!(received.borrow().is_empty(), "a hidden pane cannot accept a delayed commit");
+    }
+
     /// terminalEditorService.ts onDidActiveEditorChange: the outgoing editor may never draw unfocused.
     #[cfg(target_os = "macos")]
     #[gpui::test]
