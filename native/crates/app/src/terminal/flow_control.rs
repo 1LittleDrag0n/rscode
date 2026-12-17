@@ -17,6 +17,8 @@ struct State {
     paused: bool,
     resumes: u64,
     closed: bool,
+    #[cfg(unix)]
+    cancel: Option<std::io::PipeWriter>,
 }
 
 #[derive(Default)]
@@ -28,6 +30,14 @@ pub struct FlowControl {
 impl FlowControl {
     pub fn new() -> Arc<Self> {
         Arc::default()
+    }
+
+    /// Closing the only writer wakes every poll on this session, even if the child ignores HUP.
+    #[cfg(unix)]
+    pub(super) fn cancellation_pipe(&self) -> std::io::Result<std::io::PipeReader> {
+        let (stop, cancel) = std::io::pipe()?;
+        self.state.lock().unwrap().cancel = Some(cancel);
+        Ok(stop)
     }
 
     /// Count and enqueue under the same lock that seals the stream before Exit. Only the reader waits.
@@ -71,13 +81,18 @@ impl FlowControl {
         if state.resumes != resumes {
             (state, _) = self.changed.wait_timeout_while(state, grace, |s| !s.closed).unwrap();
         }
-        state.closed = true;
-        self.changed.notify_all();
+        self.close_locked(&mut state);
     }
 
     /// EOF, cancellation of the pump, and disposal of the PTY all release both waiters.
     pub fn close(&self) {
-        self.state.lock().unwrap().closed = true;
+        self.close_locked(&mut self.state.lock().unwrap());
+    }
+
+    fn close_locked(&self, state: &mut State) {
+        state.closed = true;
+        #[cfg(unix)]
+        drop(state.cancel.take());
         self.changed.notify_all();
     }
 

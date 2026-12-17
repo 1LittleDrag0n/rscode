@@ -151,6 +151,44 @@ fn dropping_either_end_releases_a_paused_reader_and_reuse_rejects_stale_events()
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn disposal_releases_an_idle_reader_while_the_child_ignores_hangup() {
+    let launch = shell("trap '' HUP; printf ready; exec sleep 2", "");
+    let (instance, receiver) = TerminalInstance::new(1, launch, 40, 5, Config::default());
+    let mut receiver = receiver.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while receiver.flow.unacked() < 5 {
+        assert!(Instant::now() < deadline, "child did not install its signal handler");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    drop(instance);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    // Only the pump and the waiter should remain, before the child exits on its own.
+    while Arc::strong_count(&receiver.flow) > 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let owners = Arc::strong_count(&receiver.flow);
+    let (output, code) = read_until_exit(&mut receiver);
+    assert_eq!(output, b"ready");
+    assert_eq!(code, Some(0));
+    assert_eq!(owners, 2, "idle reader still owns the session");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_exec_releases_every_pty_worker() {
+    let flow = FlowControl::new();
+    let (events, _receiver) = unbounded();
+    let missing = PathBuf::from("/dev/null/no-shell");
+    assert!(Pty::spawn(&missing, &[], &std::env::temp_dir(), &HashMap::new(), 40, 5, false, events, flow.clone()).is_err());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Arc::strong_count(&flow) != 1 {
+        assert!(Instant::now() < deadline, "worker survived failed exec");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// childProcessMonitor.ts `hasChildProcesses`: a background job of the shell counts, a shell alone does not.
 #[test]
 fn a_background_job_is_a_child_process_of_the_shell() {

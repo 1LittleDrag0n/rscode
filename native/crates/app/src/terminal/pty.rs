@@ -67,15 +67,13 @@ impl Pty {
                 Ok(())
             });
         }
-        let (stop, cancel) = io::pipe()?;
-        let child = command.spawn()?;
-        let pid = child.id() as i32;
+        let stop = flow_control.cancellation_pipe()?;
         let master = File::from(master);
         let mut reader = master.try_clone()?;
         let data_events = events.clone();
         let wait_flow = flow_control.clone();
         let signalable = Arc::new(Mutex::new(true));
-        let pty = Pty { master, pid, signalable: signalable.clone(), flow: flow_control.clone() };
+        let mut pty = Pty { master, pid: 0, signalable: signalable.clone(), flow: flow_control.clone() };
         std::thread::Builder::new().name("pty-read".into()).spawn(move || {
             // An inherited slave can keep a blocking read alive even after the shell has exited.
             let mut fds = [reader.as_raw_fd(), stop.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
@@ -100,8 +98,12 @@ impl Pty {
             }
             flow_control.close();
         })?;
+        // Start every worker before launching the child. On failure the PTY closes the
+        // cancellation pipe and dropping the sender releases the waiter with no child to reap.
+        let (started, launch) = std::sync::mpsc::channel::<std::process::Child>();
         std::thread::Builder::new().name("pty-wait".into()).spawn(move || {
-            let mut child = child;
+            let Ok(mut child) = launch.recv() else { return };
+            let pid = child.id() as i32;
             // Keep the pid reserved until every in-flight kill has finished. Never hold the lock
             // during a blocking wait, since kill may be what makes the child exit.
             let mut info = std::mem::MaybeUninit::uninit();
@@ -116,9 +118,12 @@ impl Pty {
             let code = child.wait().ok().and_then(|status| status.code());
             // unixTerminal.ts DESTROY_SOCKET_TIMEOUT_MS. Closing the pipe releases an idle poll.
             wait_flow.drain(std::time::Duration::from_millis(200));
-            drop(cancel);
             let _ = events.unbounded_send(PtyEvent::Exit(code));
         })?;
+        let child = command.spawn()?;
+        pty.pid = child.id() as i32;
+        // The waiter only receives once and cannot exit before this send.
+        started.send(child).unwrap();
         Ok(pty)
     }
 
