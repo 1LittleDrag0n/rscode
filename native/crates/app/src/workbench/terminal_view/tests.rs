@@ -401,6 +401,61 @@ fn dragging_the_tabs_sash_resizes_the_list_and_stores_its_width(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn a_quick_tabs_sash_click_does_not_capture_later_pointer_moves(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    let position = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+    let button = MouseButton::Left;
+    let modifiers = Modifiers::none();
+    cx.simulate_mouse_move(position, None, modifiers);
+    // No new frame and hence no new mouse listeners between the press and release.
+    cx.update(|window, cx| {
+        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }), cx);
+        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(position - gpui::point(px(100.), px(0.)), None, modifiers);
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 120.);
+    assert_eq!(stored_tabs_width(super::tabs_sash::WIDTH_HORIZONTAL_KEY, &workbench, cx), None);
+}
+
+#[gpui::test]
+fn a_tabs_sash_release_over_a_mouse_reporting_terminal_is_not_terminal_input(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    cx.simulate_resize(size(px(1800.), px(768.)));
+    let received = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let sink = received.clone();
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        let id = workbench.add_terminal(launch, None, window, cx);
+        let instance = workbench.terminal_view.instance_mut(id).unwrap();
+        instance.term.advance(b"\x1b[?1000h\x1b[?1006h");
+        instance.process_input = Some(Box::new(move |text| sink.borrow_mut().push_str(text)));
+        workbench.show_terminal_tab(window, cx);
+        id
+    });
+    cx.run_until_parked();
+    let from = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+    let to = from - gpui::point(px(600.), px(0.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 500.);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.terminal_view.pane_bounds[&id].contains(&to)));
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(received.borrow().is_empty(), "the sash owns the release");
+    cx.simulate_mouse_down(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    assert!(received.borrow().ends_with('m'), "a normal terminal click reports the release");
+}
+
+#[gpui::test]
 fn the_tabs_sash_is_at_the_right_of_a_list_at_the_left(cx: &mut gpui::TestAppContext) {
     let (workbench, cx) = workbench_with_terminals(2, cx);
     workbench.update(cx, |workbench, cx| {
