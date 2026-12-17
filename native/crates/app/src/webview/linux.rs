@@ -48,6 +48,10 @@ thread_local! {
     static SUPPORTED: OnceCell<bool> = const { OnceCell::new() };
     /// Every live view, for `pump_gtk` to upload what GTK painted and to hand keys to the one with the keyboard.
     static VIEWS: RefCell<Vec<Weak<Offscreen>>> = const { RefCell::new(Vec::new()) };
+    /// The straight-alpha rows `Offscreen::upload` hands GPUI. Every upload runs on this thread, one after another
+    /// (`upload_painted`), so the views share one buffer, as large as the largest region, kept between uploads so a
+    /// frame allocates nothing and freed with the last view.
+    static PIXELS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 /// GTK lives on the thread that initialized it: GPUI's main thread, which unit tests do not run on.
@@ -195,6 +199,16 @@ impl Drop for Offscreen {
     fn drop(&mut self) {
         if let Some((texture, _)) = self.state.get_mut().texture.take() {
             texture.remove();
+        }
+        // With the last view gone nothing uploads until a webview opens again, so the shared rows go too. The
+        // `try_` forms keep a view dropped while the thread's locals are torn down from panicking.
+        let last = VIEWS.try_with(|views| views.try_borrow().is_ok_and(|views| views.iter().all(|view| view.strong_count() == 0))).unwrap_or(false);
+        if last {
+            let _ = PIXELS.try_with(|pixels| {
+                if let Ok(mut pixels) = pixels.try_borrow_mut() {
+                    *pixels = Vec::new();
+                }
+            });
         }
     }
 }
@@ -361,7 +375,8 @@ impl Offscreen {
 
     /// Copies what GTK painted inside the shown part into the texture.
     fn upload(&self, window: &mut Window, cx: &mut App) {
-        let mut state = self.state.borrow_mut();
+        let mut guard = self.state.borrow_mut();
+        let state = &mut *guard;
         let Some(damage) = state.damage.take() else { return };
         let shown = state.shown;
         if shown.is_empty() {
@@ -372,30 +387,37 @@ impl Offscreen {
         if region.is_empty() {
             return;
         }
-        let Some((bytes, stride)) = self.read(region) else { return };
-        if rebuild {
-            if let Some((texture, _)) = state.texture.take() {
-                window.remove_dynamic_texture(texture);
+        PIXELS.with_borrow_mut(|pixels| {
+            let Some(stride) = self.read(region, pixels) else { return };
+            if rebuild {
+                if let Some((texture, _)) = state.texture.take() {
+                    window.remove_dynamic_texture(texture);
+                }
+                state.texture = window.create_dynamic_texture(shown.size, pixels, stride).ok().map(|texture| (texture, shown.size));
+                // The view painting the texture paints the new one; the rest of the window is as it was.
+                match state.painted_in {
+                    Some(view) => cx.notify(view),
+                    None => window.refresh(),
+                }
+                return;
             }
-            state.texture = window.create_dynamic_texture(shown.size, &bytes, stride).ok().map(|texture| (texture, shown.size));
-            // The view painting the texture paints the new one; the rest of the window is as it was.
-            match state.painted_in {
-                Some(view) => cx.notify(view),
-                None => window.refresh(),
+            let (texture, _) = state.texture.expect("not rebuilt");
+            let at = Bounds::new(point(region.origin.x - shown.origin.x, region.origin.y - shown.origin.y), region.size);
+            if window.update_dynamic_texture(texture, at, pixels, stride).is_err() {
+                // The renderer still holds earlier uploads; this region goes again after the next frame.
+                state.damage = Some(region);
             }
-            return;
-        }
-        let (texture, _) = state.texture.expect("not rebuilt");
-        let at = Bounds::new(point(region.origin.x - shown.origin.x, region.origin.y - shown.origin.y), region.size);
-        if window.update_dynamic_texture(texture, at, &bytes, stride).is_err() {
-            // The renderer still holds earlier uploads; this region goes again after the next frame.
-            state.damage = Some(region);
-        }
+        });
     }
 
-    /// The view's pixels in `region` (device pixels) as straight-alpha BGRA rows, and their stride.
-    fn read(&self, region: Bounds<DevicePixels>) -> Option<(Vec<u8>, u32)> {
+    /// The view's pixels in `region` (device pixels) as straight-alpha BGRA rows into `out`, and their stride. GTK
+    /// paints an offscreen window into an image surface in device pixels, whose rows are copied straight out of it;
+    /// any other surface is painted into one first.
+    fn read(&self, region: Bounds<DevicePixels>, out: &mut Vec<u8>) -> Option<u32> {
         let surface = self.window.surface()?;
+        if let Some(stride) = read_image(&surface, region, out) {
+            return Some(stride);
+        }
         let mut image = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, region.size.width.0, region.size.height.0).ok()?;
         {
             let context = gtk::cairo::Context::new(&image).ok()?;
@@ -408,17 +430,10 @@ impl Offscreen {
         }
         image.flush();
         let stride = image.stride() as u32;
-        let mut bytes = image.data().ok()?.to_vec();
-        // Cairo's ARGB32 is BGRA in memory, premultiplied; GPUI's sprites take straight alpha.
-        for pixel in bytes.chunks_exact_mut(4) {
-            let alpha = u32::from(pixel[3]);
-            if alpha != 0 && alpha != 255 {
-                for channel in &mut pixel[..3] {
-                    *channel = (u32::from(*channel) * 255 / alpha).min(255) as u8;
-                }
-            }
-        }
-        Some((bytes, stride))
+        out.clear();
+        out.extend_from_slice(&image.data().ok()?);
+        unpremultiply_bgra(out);
+        Some(stride)
     }
 
     fn take_keyboard(&self) {
@@ -637,6 +652,58 @@ fn keyval_from_name(name: &str) -> Option<u32> {
     // SAFETY: a pure lookup of a NUL-terminated name.
     let keyval = unsafe { gdk::ffi::gdk_keyval_from_name(name.as_ptr()) };
     (keyval != 0xff_ffff).then_some(keyval)
+}
+
+/// `region` (device pixels) of `surface` as straight-alpha BGRA rows into `out`, and their stride, when `surface` is an
+/// ARGB32 image surface holding all of `region`: its rows are copied straight out, without the paint, the surface and
+/// the copy a cairo readback costs per upload. Else none, for `Offscreen::read` to paint it.
+fn read_image(surface: &gtk::cairo::Surface, region: Bounds<DevicePixels>, out: &mut Vec<u8>) -> Option<u32> {
+    let image = gtk::cairo::ImageSurface::try_from(surface.clone()).ok()?;
+    if image.format() != gtk::cairo::Format::ARgb32 {
+        return None;
+    }
+    let [x, y, width, height] = [region.origin.x.0, region.origin.y.0, region.size.width.0, region.size.height.0].map(|value| usize::try_from(value).ok());
+    let (x, y, width, height) = (x?, y?, width?, height?);
+    if width == 0 || height == 0 || x + width > usize::try_from(image.width()).ok()? || y + height > usize::try_from(image.height()).ok()? {
+        return None;
+    }
+    let stride = usize::try_from(image.stride()).ok()?;
+    let row = width * 4;
+    out.clear();
+    out.reserve(row * height);
+    image
+        .with_data(|data| {
+            for line in data.chunks_exact(stride).skip(y).take(height) {
+                out.extend_from_slice(&line[x * 4..x * 4 + row]);
+            }
+        })
+        .ok()?;
+    unpremultiply_bgra(out);
+    u32::try_from(row).ok()
+}
+
+/// Cairo's ARGB32 is BGRA in memory, premultiplied; GPUI's sprites take straight alpha. A lookup per channel instead
+/// of a division: `UNPREMULTIPLY[a][c]` is `c * 255 / a`, at most 255.
+fn unpremultiply_bgra(bytes: &mut [u8]) {
+    static UNPREMULTIPLY: OnceLock<Box<[[u8; 256]; 256]>> = OnceLock::new();
+    let table = UNPREMULTIPLY.get_or_init(|| {
+        let mut table = Box::new([[0u8; 256]; 256]);
+        for (alpha, row) in table.iter_mut().enumerate().skip(1) {
+            for (channel, straight) in row.iter_mut().enumerate() {
+                *straight = (channel * 255 / alpha).min(255) as u8;
+            }
+        }
+        table
+    });
+    for pixel in bytes.chunks_exact_mut(4) {
+        let alpha = pixel[3];
+        if alpha != 0 && alpha != 255 {
+            let row = &table[usize::from(alpha)];
+            for channel in &mut pixel[..3] {
+                *channel = row[usize::from(*channel)];
+            }
+        }
+    }
 }
 
 /// `rect` without `hole`: up to four rects around it.
@@ -1062,7 +1129,41 @@ mod tests {
     use gpui::{Modifiers, MouseButton};
     use gtk::gdk;
 
-    use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxied_host, proxy_credentials};
+    use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxied_host, proxy_credentials, read_image, unpremultiply_bgra};
+
+    #[test]
+    fn unpremultiply_matches_the_division_for_every_alpha_and_channel() {
+        for alpha in 0..=255u32 {
+            let mut bytes: Vec<u8> = (0..=255u8).flat_map(|channel| [channel, channel, channel, alpha as u8]).collect();
+            unpremultiply_bgra(&mut bytes);
+            for (channel, pixel) in bytes.chunks_exact(4).enumerate() {
+                let expected = if alpha == 0 || alpha == 255 { channel as u32 } else { (channel as u32 * 255 / alpha).min(255) };
+                assert_eq!(pixel, [expected as u8, expected as u8, expected as u8, alpha as u8], "alpha {alpha}, channel {channel}");
+            }
+        }
+    }
+
+    #[test]
+    fn read_image_copies_the_region_rows_as_straight_alpha() {
+        use gpui::{Bounds, DevicePixels, point, size};
+        let mut image = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 5, 4).unwrap();
+        let stride = image.stride() as usize;
+        {
+            let mut data = image.data().unwrap();
+            for y in 0..4 {
+                for x in 0..5 {
+                    let at = y * stride + x * 4;
+                    data[at..at + 4].copy_from_slice(&[(10 * y + x) as u8, 1, 2, if x == 3 { 128 } else { 255 }]);
+                }
+            }
+        }
+        let region = Bounds::new(point(DevicePixels(2), DevicePixels(1)), size(DevicePixels(2), DevicePixels(2)));
+        let mut out = vec![9; 3];
+        assert_eq!(read_image(&image, region, &mut out), Some(8));
+        assert_eq!(out, [12, 1, 2, 255, 25, 1, 3, 128, 22, 1, 2, 255, 45, 1, 3, 128]);
+        let outside = Bounds::new(point(DevicePixels(4), DevicePixels(3)), size(DevicePixels(2), DevicePixels(1)));
+        assert_eq!(read_image(&image, outside, &mut out), None);
+    }
 
     #[test]
     fn proxied_host_names_the_hosts_the_proxy_answers_with_its_own_certificate() {
