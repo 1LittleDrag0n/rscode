@@ -43,6 +43,8 @@ pub(super) struct ContributedView {
 
 #[derive(Default)]
 pub(super) struct TreeViews {
+    pub(super) extension_icons: crate::product_icons::ExtensionIcons,
+    icon_load: Option<Task<()>>,
     pub views: Vec<ContributedView>,
     pub containers: Vec<super::view_containers::ViewContainer>,
     trees: HashMap<String, CustomTree>,
@@ -247,6 +249,22 @@ impl Workbench {
         self.tree_views.views = contributed_views(extensions);
         self.tree_views.containers = containers;
         self.load_raster_icons(cx);
+        // Dropping the previous task prevents a late font load from restoring uninstalled icons.
+        self.tree_views.icon_load = None;
+        let contributors: Vec<_> = extensions.iter().filter(|extension| extension.description["contributes"]["icons"].is_object()).cloned().collect();
+        if contributors.is_empty() {
+            self.tree_views.extension_icons = Default::default();
+        } else {
+            // Keep the current icons visible until the replacement is ready.
+            let load = cx.background_executor().spawn(async move { crate::product_icons::ExtensionIcons::load(&contributors) });
+            self.tree_views.icon_load = Some(cx.spawn(async move |workbench, cx| {
+                let icons = load.await;
+                let _ = workbench.update(cx, |workbench, cx| {
+                    workbench.tree_views.extension_icons = icons;
+                    cx.notify();
+                });
+            }));
+        }
         *self.movable_views_cache.borrow_mut() = None;
         self.dispose_removed_view_commands();
         self.register_view_container_commands();
@@ -268,7 +286,8 @@ impl Workbench {
     /// viewContainerModel.ts `visibleViewDescriptors`: the container's contributed views whose `when` holds and
     /// that are not hidden.
     pub(super) fn shown_views_of(&self, container: &str) -> Vec<&'static str> {
-        let views = self.tree_views.views.iter().filter(|view| view.container == container && view.when.as_ref().is_none_or(|when| when.evaluate(&self.context_keys)) && !self.view_hidden(container, view.id));
+        let context = self.view_when_context();
+        let views = self.tree_views.views.iter().filter(|view| view.container == container && view.when.as_ref().is_none_or(|when| when.evaluate(&context)) && !self.view_hidden(container, view.id));
         views.map(|view| view.id).collect()
     }
 

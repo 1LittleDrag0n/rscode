@@ -134,6 +134,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	const tsExtension = join(app, 'extensions/typescript-language-features');
 	install(join(extensionsDir, 'json-language-features'), ['vscode-languageclient'], tsExtension);
 	const tsrs = await copyTsrs(tsExtension, platform, arch);
+	writeDistEntry(tsExtension);
 	install(extensionsDir, ['typescript'], join(app, 'extensions'));
 	// The extension host bundle keeps its packages external; codicons and ripgrep are read by the workbench and search,
 	// vscode-languagedetection by the language detection worker.
@@ -172,6 +173,14 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	const dangling = (await Bun.$`find ${app} -type l ${['!', '-exec', 'test', '-e', '{}', ';', '-print', '-delete']}`.text()).split('\n').filter(Boolean);
 	console.log(`removed ${dangling.length} links to packages that are not shipped`);
 	return copiedEntries;
+}
+
+// Upstream's release build ships typescript-language-features as dist/extension.js; the port ships its `out`, where
+// port/patches/extensions-typescript-language-features.patch adds tsrs. vue.volar finds the extension by resolving
+// dist/extension.js (rscode#422), so that path loads out/extension.js.
+export function writeDistEntry(extension: string) {
+	mkdirSync(join(extension, 'dist'), { recursive: true });
+	writeFileSync(join(extension, 'dist/extension.js'), "module.exports = require('../out/extension.js');\n");
 }
 
 function notice(title: string, url: string, license: string) {
