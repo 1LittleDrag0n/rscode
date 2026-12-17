@@ -348,6 +348,11 @@ impl TerminalView {
 
     /// `terminalGroupService.createGroup(instance)`: the instance becomes the active group of its own.
     pub(super) fn add_group(&mut self, id: u32) {
+        // The first panel instance becomes the last active terminal even without show().
+        // A focused editor still receives keys through active_editor.
+        if self.groups.is_empty() {
+            self.last_active_editor = None;
+        }
         self.groups.push(Group { instances: vec![id], active: 0 });
         self.active_group = self.groups.len() - 1;
     }
@@ -753,10 +758,7 @@ impl Workbench {
                     group.active = parent + 1;
                     view.active_group = index;
                 }
-                None => {
-                    view.groups.push(Group { instances: vec![id], active: 0 });
-                    view.active_group = view.groups.len() - 1;
-                }
+                None => view.add_group(id),
             }
         }
         if let Some(receiver) = receiver {
