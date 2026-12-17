@@ -128,13 +128,21 @@ fn osc99_queries_share_the_reply_budget_and_leave_room_for_ctrl_c(cx: &mut gpui:
         let launch = crate::terminal::ShellLaunchConfig {
             executable: "/bin/sleep".into(), args: vec!["30".into()], cwd: std::env::temp_dir(), ..Default::default()
         };
-        let id = workbench.add_terminal(launch, None, window, cx);
-        let instance = workbench.terminal_view.instance_mut(id).unwrap();
+        // The GPUI test pump drops its receiver immediately. Keep it alive here so that
+        // cancellation cannot race the blocked-writer fixture.
+        let id = workbench.terminal_view.reserve_id();
+        let (mut instance, receiver) = crate::terminal::TerminalInstance::new(id, launch, 80, 24, workbench.terminal_config());
+        let _receiver = receiver.expect("the process launched");
         let writer = instance.stall_pty_writer();
+        let interactions = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = interactions.clone();
+        instance.on_input = Some(Box::new(move || counter.set(counter.get() + 1)));
+        instance.recording = Some(crate::terminal::Recording { events: Vec::new(), last_event: std::time::Instant::now() });
         instance.osc99_sequences.push("i=q:p=alive;".into());
         for _ in 0..64 {
             instance.osc99_sequences.extend(["i=q:p=?;".into(), "i=q:p=alive;".into()]);
         }
+        workbench.terminal_view.instances.push(instance);
         workbench.terminal_osc99(id, window, cx);
         workbench.terminal_view.instance_mut(id).unwrap().input("\x03");
         let (first, cost) = writer.try_recv().unwrap();
@@ -142,6 +150,9 @@ fn osc99_queries_share_the_reply_budget_and_leave_room_for_ctrl_c(cx: &mut gpui:
         assert!(cost > 0);
         assert_eq!(writer.try_recv().unwrap(), (vec![3], 0));
         assert!(writer.try_recv().is_err());
+        assert_eq!(interactions.get(), 2, "only the accepted reply and Ctrl+C reached the process");
+        let recording = workbench.terminal_view.instance_mut(id).unwrap().recording.take().unwrap();
+        assert_eq!(recording.events.len(), 2);
     });
 }
 
@@ -160,6 +171,29 @@ fn osc99_answers_reach_extension_ptys_as_sent_text(cx: &mut gpui::TestAppContext
         assert_eq!(reply, "\x1b]99;i=q:p=alive;\x1b\\");
         let recording = workbench.terminal_view.instance_mut(id).unwrap().recording.take().unwrap();
         assert_eq!(recording.events, [serde_json::json!({ "type": "sendText", "data": reply })]);
+    });
+}
+
+#[gpui::test]
+fn osc99_pending_notifications_do_not_follow_a_reused_terminal(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    let launch = || crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+    let (id, current) = workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.add_terminal(launch(), None, window, cx);
+        workbench.terminal_data(id, b"\x1b]99;i=old:w=100:c=1;First\x07", window, cx);
+        let old = workbench.terminal_view.osc99_notifications[0].2;
+        workbench.reuse_terminal(id, launch(), "", window, cx);
+        assert!(workbench.notifications.model.item(old).is_none());
+        assert!(workbench.terminal_view.osc99_notifications.is_empty());
+        workbench.terminal_data(id, b"\x1b]99;i=new;Second\x07", window, cx);
+        (id, workbench.terminal_view.osc99_notifications[0].2)
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(150));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.terminal_view.osc99_notifications[0].0, id);
+        assert_eq!(workbench.notifications.model.item(current).unwrap().message.raw, "Second");
     });
 }
 
