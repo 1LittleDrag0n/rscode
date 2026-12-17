@@ -1,5 +1,5 @@
 //! node-pty's unix `spawn` (pty.cc `PtyFork`): the shell runs in a new session whose controlling terminal is a fresh
-//! PTY; its output is read on a thread and its exit is waited for on another.
+//! PTY; independent workers read output, write input and wait for exit.
 
 #[cfg(unix)]
 use std::collections::HashMap;
@@ -74,23 +74,25 @@ impl Pty {
         let wait_flow = flow_control.clone();
         let signalable = Arc::new(Mutex::new(true));
         let mut pty = Pty { master, pid: 0, signalable: signalable.clone(), flow: flow_control.clone() };
-        std::thread::Builder::new().name("pty-read".into()).spawn(move || {
-            // An inherited slave can keep a blocking read alive even after the shell has exited.
-            let mut fds = [reader.as_raw_fd(), stop.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
-            let mut buffer = vec![0; 64 * 1024];
-            loop {
-                // SAFETY: both descriptors stay open in this thread and fds has two writable entries.
-                if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
-                    if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                        continue;
-                    }
-                    break;
-                }
-                if fds[1].revents != 0 {
-                    break;
-                }
-                match reader.read(&mut buffer) {
+        let mut writer = pty.master.try_clone()?;
+        let write_stop = stop.try_clone()?;
+        flow_control.start_writer(move |mut bytes| {
+            while !bytes.is_empty() {
+                match writer.write(bytes) {
+                    Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                    Ok(n) => bytes = &bytes[n..],
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => wait_ready(&writer, &write_stop, libc::POLLOUT)?,
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
+        })?;
+        std::thread::Builder::new().name("pty-read".into()).spawn(move || {
+            let mut buffer = vec![0; 64 * 1024];
+            while wait_ready(&reader, &stop, libc::POLLIN).is_ok() {
+                match reader.read(&mut buffer) {
+                    Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => continue,
                     Ok(0) | Err(_) => break,
                     Ok(read) if !flow_control.send(&data_events, &buffer[..read]) => break,
                     Ok(_) => {}
@@ -125,11 +127,6 @@ impl Pty {
         // The waiter only receives once and cannot exit before this send.
         started.send(child).unwrap();
         Ok(pty)
-    }
-
-    pub fn write(&mut self, data: &[u8]) {
-        // A write after the shell exited fails with EIO; node-pty drops it the same way.
-        let _ = self.master.write_all(data);
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
@@ -228,6 +225,25 @@ impl Drop for Pty {
     }
 }
 
+/// An inherited slave can keep either direction blocked after the shell exits.
+#[cfg(unix)]
+fn wait_ready(master: &File, stop: &io::PipeReader, interest: libc::c_short) -> io::Result<()> {
+    let mut fds = [
+        libc::pollfd { fd: master.as_raw_fd(), events: interest, revents: 0 },
+        libc::pollfd { fd: stop.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+    ];
+    loop {
+        // SAFETY: both descriptors stay open for the call and fds has two writable entries.
+        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } >= 0 {
+            return if fds[1].revents == 0 { Ok(()) } else { Err(io::ErrorKind::BrokenPipe.into()) };
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 #[cfg(unix)]
 fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     let (mut master, mut slave) = (0, 0);
@@ -250,6 +266,14 @@ fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
         // SAFETY: both fds are open; F_SETFD takes an integer.
         unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+    // Clones share file status flags. Neither worker may get stuck after a readiness race.
+    // SAFETY: master is open and both fcntl operations use integer flags.
+    unsafe {
+        let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL);
+        if flags == -1 || libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) == -1 {
+            return Err(io::Error::last_os_error());
+        }
     }
     Ok((master, slave))
 }

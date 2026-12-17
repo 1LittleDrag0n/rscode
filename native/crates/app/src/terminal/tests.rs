@@ -153,6 +153,96 @@ fn dropping_either_end_releases_a_paused_reader_and_reuse_rejects_stale_events()
 
 #[cfg(unix)]
 #[test]
+fn a_paused_flood_does_not_block_paste_keys_or_parser_replies() {
+    // A synchronous master write on macOS can stay blocked even after the child exits.
+    // Run the pump in its own process so the deadline can always release both PTY ends.
+    const WORKER: &str = "RSCODE_TEST_PTY_PUMP";
+    if std::env::var_os(WORKER).is_none() {
+        let mut pump = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "terminal::tests::a_paused_flood_does_not_block_paste_keys_or_parser_replies", "--nocapture"])
+            .stdout(std::process::Stdio::null())
+            .env(WORKER, "1")
+            .spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            if let Some(status) = pump.try_wait().unwrap() {
+                assert!(status.success(), "pump failed: {status}");
+                return;
+            }
+            if Instant::now() >= deadline {
+                let _ = pump.kill();
+                pump.wait().unwrap();
+                panic!("input blocked the pump");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    // No helper inherits the slave after exec. The alarm bounds the child's lifetime.
+    let launch = shell(r#"stty raw -echo && exec perl -e '
+        alarm 8;
+        $| = 1;
+        print "\033[6n" x 16384, "\0" x 2097152;
+        my $expected = ("p" x 262144) . "k" . ("\033[1;1R" x 16384);
+        my $input = "";
+        while (length($input) < length($expected)) {
+            sysread(STDIN, $input, 8192, length($input)) or exit 2;
+        }
+        exit 3 unless $input eq $expected;
+        print "tail";
+    '"#, "");
+    let colors = dark_colors();
+    let (mut instance, receiver) = TerminalInstance::new(1, launch, 40, 5, Config::default());
+    let mut receiver = receiver.unwrap();
+    wait_for_flood(&receiver);
+    let start = Instant::now();
+    instance.paste(&"p".repeat(262144), false);
+    instance.input("k");
+    assert!(start.elapsed() < Duration::from_secs(2), "input blocked the pump");
+    let mut output = Vec::new();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(6), "pump stalled after {} bytes", output.len());
+        match receiver.events.try_recv() {
+            Ok(PtyEvent::Data(packet)) => {
+                _ = instance.process(&packet, &colors);
+                receiver.flow.ack(packet.len());
+                output.extend_from_slice(&packet);
+            }
+            Ok(PtyEvent::Exit(code)) => {
+                assert_eq!(code, Some(0), "the child checks every input byte in order");
+                break;
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    let mut expected = b"\x1b[6n".repeat(16384);
+    expected.resize(expected.len() + 2097152, 0);
+    expected.extend_from_slice(b"tail");
+    assert!(output == expected, "missing or reordered output ({} bytes)", output.len());
+
+    // Cancel the pump during a second paste to a child that never reads. Both I/O
+    // workers must stop before disposal signals the child.
+    let launch = shell("stty raw -echo && exec yes", "");
+    let (mut instance, receiver) = TerminalInstance::new(2, launch, 40, 5, Config::default());
+    let receiver = receiver.unwrap();
+    wait_for_flood(&receiver);
+    instance.paste(&"p".repeat(262144), false);
+    std::thread::sleep(Duration::from_millis(20));
+    let flow = receiver.flow.clone();
+    drop(receiver);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Arc::strong_count(&flow) > 3 {
+        assert!(Instant::now() < deadline, "blocked writer or reader survived pump cancellation");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    drop(instance);
+    while Arc::strong_count(&flow) > 1 {
+        assert!(Instant::now() < deadline, "waiter survived disposal");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn disposal_releases_an_idle_reader_while_the_child_ignores_hangup() {
     let launch = shell("trap '' HUP; printf ready; exec sleep 2", "");
     let (instance, receiver) = TerminalInstance::new(1, launch, 40, 5, Config::default());

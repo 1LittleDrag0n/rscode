@@ -1,7 +1,8 @@
 //! VS Code's terminalProcess.ts flow control, measured in the bytes carried by our PTY packets.
 //! The thresholds match FlowControlConstants in src/vs/platform/terminal/common/terminal.ts.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::io;
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedSender;
@@ -11,12 +12,23 @@ use super::pty::PtyEvent;
 pub const HIGH_WATERMARK: usize = 100_000;
 pub const LOW_WATERMARK: usize = 5_000;
 
+// A child can request replies forever without reading stdin. Count even tiny packets
+// against the budget, including the packet currently waiting on the OS.
+const REPLY_BUDGET: usize = 4 * 1024 * 1024;
+
+pub(super) enum Input {
+    User,
+    Reply,
+}
+
 #[derive(Default)]
 struct State {
     unacked: usize,
     paused: bool,
     resumes: u64,
     closed: bool,
+    input: Option<mpsc::Sender<(Vec<u8>, usize)>>,
+    replies: usize,
     #[cfg(unix)]
     cancel: Option<std::io::PipeWriter>,
 }
@@ -38,6 +50,42 @@ impl FlowControl {
         let (stop, cancel) = std::io::pipe()?;
         self.state.lock().unwrap().cancel = Some(cancel);
         Ok(stop)
+    }
+
+    /// One FIFO per launch, independent of the output watermarks. Never hold the
+    /// session lock across a write, which may need the pump to acknowledge more output.
+    pub(super) fn start_writer(self: &Arc<Self>, mut write: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static) -> io::Result<()> {
+        let (sender, receiver) = mpsc::channel();
+        self.state.lock().unwrap().input = Some(sender);
+        let flow = self.clone();
+        std::thread::Builder::new().name("pty-write".into()).spawn(move || {
+            for (bytes, cost) in receiver {
+                if flow.state.lock().unwrap().closed {
+                    break;
+                }
+                if write(&bytes).is_err() {
+                    break;
+                }
+                if cost != 0 {
+                    flow.state.lock().unwrap().replies -= cost;
+                }
+            }
+        })?;
+        Ok(())
+    }
+
+    pub(super) fn write(&self, bytes: Vec<u8>, source: Input) {
+        let cost = match source {
+            Input::User => 0,
+            Input::Reply => bytes.len().max(64),
+        };
+        let mut state = self.state.lock().unwrap();
+        if cost <= REPLY_BUDGET - state.replies
+            && let Some(input) = &state.input
+            && input.send((bytes, cost)).is_ok()
+        {
+            state.replies += cost;
+        }
     }
 
     /// Count and enqueue under the same lock that seals the stream before Exit. Only the reader waits.
@@ -91,6 +139,7 @@ impl FlowControl {
 
     fn close_locked(&self, state: &mut State) {
         state.closed = true;
+        state.input = None;
         #[cfg(unix)]
         drop(state.cancel.take());
         self.changed.notify_all();
@@ -126,6 +175,30 @@ mod tests {
             thread::yield_now();
         }
         resumed
+    }
+
+    #[test]
+    fn replies_have_a_budget_even_during_a_blocked_write_and_leave_room_for_keys() {
+        let flow = FlowControl::new();
+        let (sent, received) = channel();
+        let (resume, blocked) = channel();
+        flow.start_writer(move |bytes| {
+            sent.send((bytes[0], bytes.len())).unwrap();
+            if bytes[0] == b'a' {
+                blocked.recv_timeout(TIMEOUT).unwrap();
+            }
+            Ok(())
+        }).unwrap();
+        flow.write(vec![b'a'; REPLY_BUDGET], Input::Reply);
+        assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), (b'a', REPLY_BUDGET));
+        flow.write(vec![b'b'], Input::Reply);
+        flow.write(vec![3], Input::User);
+        resume.send(()).unwrap();
+        assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), (3, 1));
+        flow.write(vec![b'c'], Input::Reply);
+        assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), (b'c', 1));
+        flow.close();
+        assert_eq!(received.recv_timeout(TIMEOUT), Err(RecvTimeoutError::Disconnected));
     }
 
     #[test]

@@ -39,7 +39,7 @@ use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use ghostty_vt::{Column, Config, DefaultColors, Line, Point, Rgb, Scroll, SelectionType, Side, Term, TermMode};
 use serde_json::json;
 
-use self::flow_control::FlowControl;
+use self::flow_control::{FlowControl, Input};
 use self::pty::{Pty, PtyEvent};
 use self::shell_integration::{BufferPoint, ShellEvent, ShellIntegration};
 
@@ -465,7 +465,7 @@ impl TerminalInstance {
         self.term.advance(text.as_bytes());
         let effects = self.term.take_effects();
         if !effects.pty_write.is_empty() {
-            self.write_to_pty(&effects.pty_write);
+            self.write_to_pty(effects.pty_write, Input::Reply);
         }
         if let Some(title) = effects.title {
             self.sequence_title = Some(title).filter(|title| !title.is_empty());
@@ -557,7 +557,7 @@ impl TerminalInstance {
         let now = Instant::now();
         let replies: Vec<String> = self.auto_responders.iter_mut().filter_map(|responder| responder.feed(data, now)).collect();
         for reply in replies {
-            self.write_to_pty(reply.as_bytes());
+            self.write_to_pty(reply.into_bytes(), Input::Reply);
         }
     }
 
@@ -584,7 +584,7 @@ impl TerminalInstance {
         self.term.scroll_display(Scroll::Bottom);
         self.term.clear_selection();
         self.prompt_input.user_input(data);
-        self.write_to_pty(data.as_bytes());
+        self.write_to_pty(data.as_bytes().to_vec(), Input::User);
         if let Some(on_input) = &mut self.on_input {
             on_input();
         }
@@ -612,15 +612,15 @@ impl TerminalInstance {
     pub fn answer_clipboard_loads(&mut self, text: &str) {
         let encoded = base64::engine::general_purpose::STANDARD.encode(text);
         for selection in std::mem::take(&mut self.clipboard_loads) {
-            self.write_to_pty(format!("\x1b]52;{selection};{encoded}\x07").as_bytes());
+            self.write_to_pty(format!("\x1b]52;{selection};{encoded}\x07").into_bytes(), Input::Reply);
         }
     }
 
-    fn write_to_pty(&mut self, data: &[u8]) {
-        if let Some(pty) = &mut self.pty {
-            pty.write(data);
+    fn write_to_pty(&mut self, data: Vec<u8>, source: Input) {
+        if let Some(pty) = &self.pty {
+            pty.flow.write(data, source);
         } else if let Some(process_input) = &mut self.process_input {
-            process_input(&String::from_utf8_lossy(data));
+            process_input(&String::from_utf8_lossy(&data));
         }
     }
 
