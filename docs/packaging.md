@@ -134,14 +134,19 @@ A release is made by hand; `port/notes.md` has the steps ("Update feed", "Publis
 
 ### Release notes
 
-Copy [the release template](../.github/RELEASE_TEMPLATE.md) to a local draft. Lead with the change users will notice, keep upgrade warnings visible and remove empty sections and links to packages that did not ship. Check the names against the actual artifacts. The release page lists all assets and their SHA-256 digests.
+Use [1.151.0.3](https://github.com/rokartur/rscode/releases/tag/v1.151.0.3) as the example. Copy [the release template](../.github/RELEASE_TEMPLATE.md) to a local draft.
 
-Fill in the prose, Zed version and test conditions. Enter the ten rows of medians from `port/tools/perf/bench` for the packaged build using the default 90-second measurement window. Keep raw samples in `port/results/project/benchmark.md`. Leave `{{channel}}`, `{{version}}`, `{{upstream}}`, `{{compare}}`, `{{assets}}`, `{{release}}` and `{{chart}}` for `port/tools/release/release-notes.ts` (`render`).
+1. Choose the previous published release for the channel. Skip unpublished candidates. For example, 1.151.0.3 follows 1.151.0.1 even though the 1.151.0.2 tag exists.
+2. Lead with the biggest change for someone upgrading. Put changes to signing, security or required upgrade steps above the highlights. Confirm signing and notarization against the actual builds. For Windows distinguish the installer and the executable inside the ZIP, explain how to verify them and link to the verification guide.
+3. Group the full changelog by platform and topic. Explain what changed for users. Account for every PR and direct commit in `git log --reverse --oneline <previous>..<current>`, including packaging, documentation and tooling. Group related commits under their PR and link standalone commits directly. Include the comparison link as well as the full text.
+4. Match the download table to the uploaded assets, including portable builds. Remove missing packages and empty sections. Copy each download's filename and SHA-256 digest from the release assets into the expandable table. Check the rendered links, hashes and changelog coverage before publishing.
+
+Fill in the prose, Zed version and test conditions. Enter the ten rows of medians from `port/tools/perf/bench` for the packaged build using the default 90-second measurement window. Keep raw samples in `port/results/project/benchmark.md`. Leave `{{channel}}`, `{{version}}`, `{{upstream}}`, `{{previous}}`, `{{compare}}`, `{{assets}}`, `{{release}}` and `{{chart}}` for `port/tools/release/release-notes.ts` (`render`).
 
 Run the generator from the repository root with the new and previous tags in that order. Use the actual tags, including any `-insider` suffix. Write the output to a different file from the draft.
 
 ```sh
-bun port/tools/release/release-notes.ts draft.md v1.151.0.1 v1.150.0.1 > notes.md
+bun port/tools/release/release-notes.ts draft.md v1.151.0.3 v1.151.0.1 > notes.md
 ```
 
 Review the generated Markdown and [versioned SVG](../port/results/releases/v1.151.0.1.svg). Merge `port/results/releases/<tag>.svg` into `main` before publishing so the absolute image URL works on GitHub and in the editor. Keep earlier charts intact. Paste `notes.md` into the release draft or supply it with `--notes-file` when creating the release. GitHub does not apply the template automatically.
