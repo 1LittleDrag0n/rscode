@@ -120,13 +120,17 @@ const LINUX_MONOSPACE_FAMILIES: &[&str] = &["DejaVu Sans Mono", "Liberation Mono
 static LINUX_SYSTEM_MONOSPACE: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
 
 /// Probes fontconfig's `monospace` alias once on GPUI's background executor so main-thread font resolution never
-/// runs subprocess I/O (rscode#1021), then refreshes open windows so they pick up the resolved alias.
+/// runs subprocess I/O (rscode#1021), then updates the cache and refreshes open windows on the main thread.
 #[cfg(target_os = "linux")]
 pub(crate) fn warm_linux_monospace(cx: &mut gpui::App) {
     cx.spawn(async move |cx| {
         let family = cx.background_executor().spawn(async { probe_fontconfig_monospace().map(|name| intern(&name)) }).await;
-        let _ = LINUX_SYSTEM_MONOSPACE.set(family);
-        cx.update(|cx| cx.refresh_windows());
+        cx.update(|cx| {
+            let _ = LINUX_SYSTEM_MONOSPACE.set(family);
+            RESOLVED.lock().unwrap().clear();
+            RESOLVED_WITH_FALLBACKS.lock().unwrap().clear();
+            cx.refresh_windows();
+        });
     })
     .detach();
 }
@@ -146,23 +150,22 @@ fn parse_fc_match_family(output: &str) -> Option<String> {
     output.lines().next()?.split(',').map(str::trim).find(|name| !name.is_empty()).map(str::to_owned)
 }
 
-fn monospace_families() -> Vec<&'static str> {
+fn system_monospace() -> Option<&'static str> {
     #[cfg(target_os = "linux")]
-    if let Some(system) = LINUX_SYSTEM_MONOSPACE.get().copied().flatten() {
+    {
+        LINUX_SYSTEM_MONOSPACE.get().copied().flatten()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+fn monospace_families() -> Vec<&'static str> {
+    if let Some(system) = system_monospace() {
         return std::iter::once(system).chain(LINUX_MONOSPACE_FAMILIES.iter().copied()).collect();
     }
     MONOSPACE_FAMILIES.to_vec()
-}
-
-fn monospace_probed() -> bool {
-    #[cfg(all(target_os = "linux", not(test)))]
-    {
-        LINUX_SYSTEM_MONOSPACE.get().is_some()
-    }
-    #[cfg(any(not(target_os = "linux"), test))]
-    {
-        true
-    }
 }
 
 /// The CSS `font-family` list's families in order, unquoted; the generic name `monospace` expanded to the `monospace` families.
@@ -190,34 +193,29 @@ fn installed_family(window: &Window, name: &str) -> Option<String> {
 }
 
 /// The first family of `list` the platform has, as the browser picks it, else `first_installed`'s fallback. Stops at
-/// the first installed family so editors do not load extra fallback fonts; cached once the Linux probe completes.
+/// the first installed family so editors do not load extra fallback fonts.
 pub(in crate::workbench) fn resolve_family(list: &str, window: &Window) -> &'static str {
     if let Some(family) = RESOLVED.lock().unwrap().get(list) {
         return family;
     }
-    let probed = monospace_probed();
     let monospace = monospace_families();
     let family = intern(&first_installed(list, &monospace, |name| installed_family(window, name)));
-    if probed {
-        RESOLVED.lock().unwrap().insert(list.to_string(), family);
-    }
+    RESOLVED.lock().unwrap().insert(list.to_string(), family);
     family
 }
 
-/// `resolve_family` along with any remaining installed families in `list` as `FontFallbacks` for per-glyph fallback
-/// (for example Nerd Font / Oh My Posh symbols in `terminal.integrated.fontFamily`, rscode#1021).
+/// `resolve_family` along with any remaining explicitly listed installed families (and the Linux fontconfig alias when
+/// `monospace` is listed) as `FontFallbacks` for per-glyph fallback in the terminal (rscode#1021).
 pub(in crate::workbench) fn resolve_family_with_fallbacks(list: &str, window: &Window) -> (&'static str, Option<FontFallbacks>) {
     if let Some(resolved) = RESOLVED_WITH_FALLBACKS.lock().unwrap().get(list) {
         return resolved.clone();
     }
-    let probed = monospace_probed();
     let monospace = monospace_families();
-    let (primary, rest) = resolve_families(list, &monospace, |name| installed_family(window, name));
+    let system_alias: Vec<&str> = system_monospace().into_iter().collect();
+    let (primary, rest) = resolve_families(list, &monospace, &system_alias, |name| installed_family(window, name));
     let primary = intern(&primary);
     let fallbacks = (!rest.is_empty()).then(|| FontFallbacks::from_fonts(rest));
-    if probed {
-        RESOLVED_WITH_FALLBACKS.lock().unwrap().insert(list.to_string(), (primary, fallbacks.clone()));
-    }
+    RESOLVED_WITH_FALLBACKS.lock().unwrap().insert(list.to_string(), (primary, fallbacks.clone()));
     (primary, fallbacks)
 }
 
@@ -227,22 +225,23 @@ fn first_installed(list: &str, monospace: &[&str], installed: impl Fn(&str) -> O
     font_family_candidates(list, monospace).chain(monospace.iter().copied()).find_map(installed).unwrap_or_else(|| EDITOR_FONT.to_owned())
 }
 
-/// Resolves all installed families of `list` in order (deduplicated case-insensitively), then `monospace`, else the
-/// port's editor font.
-fn resolve_families(list: &str, monospace: &[&str], installed: impl Fn(&str) -> Option<String>) -> (String, Vec<String>) {
-    let mut found: Vec<String> = Vec::new();
-    for candidate in font_family_candidates(list, monospace).chain(monospace.iter().copied()) {
+/// Resolves the primary family as `first_installed` does, then collects remaining installed families only from the
+/// user's explicit list (expanding `monospace` only to `system_alias`, never to the hardcoded fallback list).
+fn resolve_families(list: &str, monospace: &[&str], system_alias: &[&str], installed: impl Fn(&str) -> Option<String>) -> (String, Vec<String>) {
+    let primary = first_installed(list, monospace, &installed);
+    let mut fallbacks: Vec<String> = Vec::new();
+    for candidate in font_family_candidates(list, system_alias) {
+        if candidate.eq_ignore_ascii_case(&primary) || fallbacks.iter().any(|existing| existing.eq_ignore_ascii_case(candidate)) {
+            continue;
+        }
         if let Some(family) = installed(candidate)
-            && !found.iter().any(|existing| existing.eq_ignore_ascii_case(&family))
+            && !family.eq_ignore_ascii_case(&primary)
+            && !fallbacks.iter().any(|existing| existing.eq_ignore_ascii_case(&family))
         {
-            found.push(family);
+            fallbacks.push(family);
         }
     }
-    if found.is_empty() {
-        return (EDITOR_FONT.to_owned(), Vec::new());
-    }
-    let primary = found.remove(0);
-    (primary, found)
+    (primary, fallbacks)
 }
 
 fn intern(family: &str) -> &'static str {

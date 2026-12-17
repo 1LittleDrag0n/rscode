@@ -31,9 +31,9 @@ fn monospace_takes_the_first_installed_family_else_menlo() {
     assert_eq!(first_installed("'Droid Sans Mono', monospace", LINUX_MONOSPACE_FAMILIES, liberation_only), "Liberation Mono");
     assert_eq!(first_installed("'No Such Font'", LINUX_MONOSPACE_FAMILIES, liberation_only), "Liberation Mono", "every list ends in monospace");
     assert_eq!(first_installed("'No Such Font', monospace", LINUX_MONOSPACE_FAMILIES, |_| None), EDITOR_FONT);
-    assert_eq!(resolve_families("'Droid Sans Mono', monospace", LINUX_MONOSPACE_FAMILIES, liberation_only).0, "Liberation Mono");
-    assert_eq!(resolve_families("'No Such Font'", LINUX_MONOSPACE_FAMILIES, liberation_only).0, "Liberation Mono");
-    assert_eq!(resolve_families("'No Such Font', monospace", LINUX_MONOSPACE_FAMILIES, |_| None).0, EDITOR_FONT);
+    assert_eq!(resolve_families("'Droid Sans Mono', monospace", LINUX_MONOSPACE_FAMILIES, &[], liberation_only).0, "Liberation Mono");
+    assert_eq!(resolve_families("'No Such Font'", LINUX_MONOSPACE_FAMILIES, &[], liberation_only).0, "Liberation Mono");
+    assert_eq!(resolve_families("'No Such Font', monospace", LINUX_MONOSPACE_FAMILIES, &[], |_| None).0, EDITOR_FONT);
 }
 
 /// rscode#1021: fontconfig's `monospace` alias can return comma-separated localized family names; take the first.
@@ -45,20 +45,22 @@ fn parse_fc_match_family_reads_first_localized_name() {
     assert_eq!(parse_fc_match_family(""), None);
 }
 
-/// rscode#1021: family matching ignores letter case, prefers the system monospace alias ahead of the fixed fallback
-/// list, and preserves remaining installed families as per-glyph fallbacks.
+/// rscode#1021: prefers the system monospace alias ahead of the fixed fallback list, keeps explicit fallback families
+/// in order (deduplicated), and never pulls the hardcoded fallback list into `FontFallbacks`.
 #[test]
-fn resolve_families_matches_case_insensitively_and_keeps_fallbacks() {
+fn resolve_families_keeps_explicit_fallbacks_in_order_and_deduplicates() {
     let available = ["JetBrains Mono", "Symbols Nerd Font Mono", "MesloLGS NF", "DejaVu Sans Mono"];
     let installed = |name: &str| available.iter().find(|family| family.eq_ignore_ascii_case(name)).map(|family| (*family).to_owned());
     let linux_with_system = ["MesloLGS NF", "DejaVu Sans Mono", "Liberation Mono"];
-    let (primary, fallbacks) = resolve_families("'jetbrains mono', 'symbols nerd font mono', monospace", &linux_with_system, installed);
+    let system_alias = ["MesloLGS NF"];
+    let (primary, fallbacks) = resolve_families("'jetbrains mono', 'symbols nerd font mono', monospace", &linux_with_system, &system_alias, installed);
     assert_eq!(primary, "JetBrains Mono");
-    assert_eq!(fallbacks, vec!["Symbols Nerd Font Mono", "MesloLGS NF", "DejaVu Sans Mono"]);
+    assert_eq!(fallbacks, vec!["Symbols Nerd Font Mono", "MesloLGS NF"]);
 
-    let (primary, fallbacks) = resolve_families("'No Such Font', monospace", &linux_with_system, installed);
+    // Default list without extra explicit families loads no extra fallback fonts.
+    let (primary, fallbacks) = resolve_families("'No Such Font', monospace", &linux_with_system, &system_alias, installed);
     assert_eq!(primary, "MesloLGS NF");
-    assert_eq!(fallbacks, vec!["DejaVu Sans Mono"]);
+    assert!(fallbacks.is_empty(), "hardcoded monospace fallbacks stay out of FontFallbacks: {fallbacks:?}");
 }
 
 /// textEditor.ts `updateEditorConfiguration`: the code editor measures and draws with the user's `editor.fontSize`,
