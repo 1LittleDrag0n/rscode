@@ -44,7 +44,8 @@ fn parse_fc_match_family_reads_first_localized_name() {
 #[test]
 fn resolve_families_keeps_explicit_fallbacks_in_order_and_deduplicates() {
     let available = ["JetBrains Mono", "Symbols Nerd Font Mono", "MesloLGS NF", "DejaVu Sans Mono"];
-    let exact = |name: &str| available.contains(&name).then(|| name.to_owned());
+    // CosmicTextSystem::can_be_primary requires 'm'. An icon font can still supply fallback glyphs.
+    let exact = |name: &str| (name != "Symbols Nerd Font Mono" && available.contains(&name)).then(|| name.to_owned());
     let names = std::sync::OnceLock::new();
     let installed = |name: &str| linux_family(name, exact, &names, || available.map(str::to_owned).to_vec());
     assert_eq!(installed("JetBrains Mono").as_deref(), Some("JetBrains Mono"));
@@ -52,6 +53,9 @@ fn resolve_families_keeps_explicit_fallbacks_in_order_and_deduplicates() {
     let monospace = ["MesloLGS NF", "DejaVu Sans Mono", "Liberation Mono"];
     let list = "'jetbrains mono', 'symbols nerd font mono', missing, monospace, JetBrains Mono, Symbols Nerd Font Mono";
     let (primary, fallbacks) = resolve_families(list, &monospace, installed);
+    assert_eq!(primary, "JetBrains Mono");
+    assert_eq!(fallbacks.unwrap().fallback_list(), ["Symbols Nerd Font Mono", "MesloLGS NF"]);
+    let (primary, fallbacks) = resolve_families("Symbols Nerd Font Mono, JetBrains Mono", &monospace, installed);
     assert_eq!(primary, "JetBrains Mono");
     assert_eq!(fallbacks.unwrap().fallback_list(), ["Symbols Nerd Font Mono", "MesloLGS NF"]);
     assert_eq!(resolve_families("'No Such Font', monospace", &monospace, installed), ("MesloLGS NF", None));
