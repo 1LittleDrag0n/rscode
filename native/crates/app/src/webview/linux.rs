@@ -48,6 +48,10 @@ thread_local! {
     static SUPPORTED: OnceCell<bool> = const { OnceCell::new() };
     /// Every live view, for `pump_gtk` to upload what GTK painted and to hand keys to the one with the keyboard.
     static VIEWS: RefCell<Vec<Weak<Offscreen>>> = const { RefCell::new(Vec::new()) };
+    /// The straight-alpha rows `Offscreen::upload` hands GPUI. Every upload runs on this thread, one after another
+    /// (`upload_painted`), so the views share one buffer, as large as the largest region, kept between uploads so a
+    /// frame allocates nothing and freed with the last view.
+    static PIXELS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 /// GTK lives on the thread that initialized it: GPUI's main thread, which unit tests do not run on.
@@ -178,8 +182,6 @@ struct OffscreenState {
     texture: Option<(DynamicTexture, gpui::Size<DevicePixels>)>,
     /// What GTK painted since the last upload, in device pixels from the view's origin.
     damage: Option<Bounds<DevicePixels>>,
-    /// The straight-alpha rows `upload` hands GPUI, kept between uploads so a frame allocates nothing.
-    pixels: Vec<u8>,
     keyboard: bool,
     hovered: bool,
     pressed: bool,
@@ -197,6 +199,16 @@ impl Drop for Offscreen {
     fn drop(&mut self) {
         if let Some((texture, _)) = self.state.get_mut().texture.take() {
             texture.remove();
+        }
+        // With the last view gone nothing uploads until a webview opens again, so the shared rows go too. The
+        // `try_` forms keep a view dropped while the thread's locals are torn down from panicking.
+        let last = VIEWS.try_with(|views| views.try_borrow().is_ok_and(|views| views.iter().all(|view| view.strong_count() == 0))).unwrap_or(false);
+        if last {
+            let _ = PIXELS.try_with(|pixels| {
+                if let Ok(mut pixels) = pixels.try_borrow_mut() {
+                    *pixels = Vec::new();
+                }
+            });
         }
     }
 }
@@ -375,26 +387,27 @@ impl Offscreen {
         if region.is_empty() {
             return;
         }
-        let Some(stride) = self.read(region, &mut state.pixels) else { return };
-        let bytes = &state.pixels;
-        if rebuild {
-            if let Some((texture, _)) = state.texture.take() {
-                window.remove_dynamic_texture(texture);
+        PIXELS.with_borrow_mut(|pixels| {
+            let Some(stride) = self.read(region, pixels) else { return };
+            if rebuild {
+                if let Some((texture, _)) = state.texture.take() {
+                    window.remove_dynamic_texture(texture);
+                }
+                state.texture = window.create_dynamic_texture(shown.size, pixels, stride).ok().map(|texture| (texture, shown.size));
+                // The view painting the texture paints the new one; the rest of the window is as it was.
+                match state.painted_in {
+                    Some(view) => cx.notify(view),
+                    None => window.refresh(),
+                }
+                return;
             }
-            state.texture = window.create_dynamic_texture(shown.size, bytes, stride).ok().map(|texture| (texture, shown.size));
-            // The view painting the texture paints the new one; the rest of the window is as it was.
-            match state.painted_in {
-                Some(view) => cx.notify(view),
-                None => window.refresh(),
+            let (texture, _) = state.texture.expect("not rebuilt");
+            let at = Bounds::new(point(region.origin.x - shown.origin.x, region.origin.y - shown.origin.y), region.size);
+            if window.update_dynamic_texture(texture, at, pixels, stride).is_err() {
+                // The renderer still holds earlier uploads; this region goes again after the next frame.
+                state.damage = Some(region);
             }
-            return;
-        }
-        let (texture, _) = state.texture.expect("not rebuilt");
-        let at = Bounds::new(point(region.origin.x - shown.origin.x, region.origin.y - shown.origin.y), region.size);
-        if window.update_dynamic_texture(texture, at, bytes, stride).is_err() {
-            // The renderer still holds earlier uploads; this region goes again after the next frame.
-            state.damage = Some(region);
-        }
+        });
     }
 
     /// The view's pixels in `region` (device pixels) as straight-alpha BGRA rows into `out`, and their stride. GTK
@@ -665,7 +678,6 @@ fn read_image(surface: &gtk::cairo::Surface, region: Bounds<DevicePixels>, out: 
             }
         })
         .ok()?;
-    (out.len() == row * height).then_some(())?;
     unpremultiply_bgra(out);
     u32::try_from(row).ok()
 }
