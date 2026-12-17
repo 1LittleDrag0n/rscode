@@ -182,6 +182,14 @@ struct OffscreenState {
     pressed: bool,
 }
 
+impl OffscreenState {
+    /// Whether this view gives up the keyboard when `taker` gets it: a window has one focused element, as upstream's
+    /// document has one focused iframe. A view not placed yet has no window to share.
+    fn loses_keyboard_to(&self, taker: &OffscreenState) -> bool {
+        self.keyboard && self.window.is_some() && self.window == taker.window
+    }
+}
+
 impl Drop for Offscreen {
     fn drop(&mut self) {
         if let Some((texture, _)) = self.state.get_mut().texture.take() {
@@ -249,9 +257,10 @@ impl Offscreen {
         let device = |pixels: Pixels| DevicePixels((f32::from(pixels) * scale).round() as i32);
         let visible = clip.intersect(&frame);
         let shown = Bounds::new(point(device(visible.origin.x - frame.origin.x), device(visible.origin.y - frame.origin.y)), size(device(visible.size.width), device(visible.size.height)));
-        {
+        let placed_with_keyboard = {
             let mut state = self.state.borrow_mut();
-            state.window = Some(Window::window_handle(window));
+            let handle = Some(Window::window_handle(window));
+            let moved = std::mem::replace(&mut state.window, handle) != handle;
             if state.zoom != zoom {
                 state.zoom = zoom;
                 self.web.set_zoom_level(zoom);
@@ -261,6 +270,12 @@ impl Offscreen {
                 state.shown = shown;
                 state.damage = Some(shown);
             }
+            moved && state.keyboard
+        };
+        // It took the keyboard before it was placed in this window (the first placement, or a move from another window), so
+        // a view here may still have it.
+        if placed_with_keyboard {
+            self.release_other_views();
         }
         let pieces = |rects: &[Bounds<Pixels>]| -> Vec<Bounds<Pixels>> { rects.iter().map(|rect| rect.intersect(&visible)).filter(|rect| !rect.is_empty()).flat_map(|rect| subtract(rect, hole)).collect() };
         let (painted, hit) = (pieces(&[visible]), pieces(&hit_rects));
@@ -409,8 +424,18 @@ impl Offscreen {
         if std::mem::replace(&mut self.state.borrow_mut().keyboard, true) {
             return;
         }
+        self.release_other_views();
         self.send_focus(true);
         self.web.grab_focus();
+    }
+
+    /// Takes the keyboard from the window's other views: `keyboard_view` hands the keys to the first view that has it.
+    fn release_other_views(&self) {
+        for view in live_views() {
+            if !std::ptr::eq(&*view, self) && view.state.borrow().loses_keyboard_to(&self.state.borrow()) {
+                view.release_keyboard();
+            }
+        }
     }
 
     fn release_keyboard(&self) {
@@ -978,7 +1003,7 @@ mod tests {
     use gpui::{Modifiers, MouseButton};
     use gtk::gdk;
 
-    use super::{GdkPointer, Pointer, gdk_pointer, is_own_connection, proxied_host};
+    use super::{GdkPointer, OffscreenState, Pointer, gdk_pointer, is_own_connection, proxied_host};
 
     #[test]
     fn proxied_host_names_the_hosts_the_proxy_answers_with_its_own_certificate() {
@@ -1008,6 +1033,19 @@ mod tests {
         let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0200007F:A2F0 0100007F:A2F0 01 00000000:00000000 00:00000000 00000000  1001        0 123 1\n   1: 0100007F:A2F0 0200007F:A2F0 01 00000000:00000000 00:00000000 00000000  1000        0 124 1\n";
         assert!(!is_own_connection(table, loopback(2, 0xA2F0), 0xA2F0, 1000));
         assert!(is_own_connection(table, loopback(2, 0xA2F0), 0xA2F0, 1001));
+    }
+
+    /// rscode#864: two chat panels, a click into the second one: the first gives up the keyboard, and a view of another
+    /// window or one without the keyboard is left alone.
+    #[gpui::test]
+    fn a_view_taking_the_keyboard_takes_it_from_the_others_of_its_window(cx: &mut gpui::TestAppContext) {
+        let [window, other]: [gpui::AnyWindowHandle; 2] = std::array::from_fn(|_| cx.add_window(|_, _| gpui::Empty).into());
+        let view = |window, keyboard| OffscreenState { window, keyboard, ..OffscreenState::default() };
+        let taker = view(Some(window), true);
+        assert!(view(Some(window), true).loses_keyboard_to(&taker));
+        assert!(!view(Some(window), false).loses_keyboard_to(&taker));
+        assert!(!view(Some(other), true).loses_keyboard_to(&taker));
+        assert!(!view(None, true).loses_keyboard_to(&view(None, true)), "views not placed yet share no window");
     }
 
     /// A drag selects text only if WebKitGTK sees the button held: each move with it down carries its mask (rscode#401).
