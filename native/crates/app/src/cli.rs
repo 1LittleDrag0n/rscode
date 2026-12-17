@@ -17,6 +17,13 @@ use std::time::Duration;
 use crate::argv::{self, OPTIONS};
 use crate::product;
 
+/// Whether a launcher script of upstream's `resources/*/bin` started the binary: `ELECTRON_RUN_AS_NODE` and cli.js as
+/// the script. The variable alone is inherited, from VS Code's extension host for one: Electron then runs the first
+/// argument as a Node script, the port starts the app and opens it (port/notes.md, "Console").
+pub fn is_cli_start(run_as_node: bool, process_args: &[String]) -> bool {
+    run_as_node && process_args.get(1).is_some_and(|script| Path::new(script).ends_with("app/out/cli.js"))
+}
+
 /// `main(argv)`: the process exit code. As cli.js the arguments start after the binary and code.sh's `$CLI`.
 /// `--version` of the app and its CLI: the display version, commit and arch.
 pub fn version_message() -> String {
@@ -378,6 +385,22 @@ mod tests {
         assert_eq!(super::windows_terminal_encoding("Aktywna strona kodowa: 1252"), Some("cp1252"));
         assert_eq!(super::windows_terminal_encoding("Active code page: 65001"), None);
         assert_eq!(super::windows_terminal_encoding(""), None);
+    }
+
+    #[test]
+    fn only_the_launcher_scripts_start_the_cli() {
+        let is_cli = |run_as_node: bool, args: &[&str]| super::is_cli_start(run_as_node, &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        // code.sh on Linux and macOS, and the Git Bash one on Windows, which passes `cygpath -m`'s `/`.
+        assert!(is_cli(true, &["rscode", "/usr/share/rscode/bin/../resources/app/out/cli.js", "folder"]));
+        assert!(is_cli(true, &["rscode", "/Applications/RSCode.app/Contents/Resources/app/out/cli.js"]));
+        assert!(is_cli(true, &["rscode.exe", "C:/RSCode/resources/app/out/cli.js", "--version"]));
+        #[cfg(windows)]
+        assert!(is_cli(true, &["rscode.exe", r"C:\RSCode\bin\..\resources\app\out\cli.js", "folder"]));
+        // An inherited variable: the folder is the app's to open.
+        assert!(!is_cli(true, &["rscode", "/home/me/project"]));
+        assert!(!is_cli(true, &["rscode", "--new-window", "/home/me/project"]));
+        assert!(!is_cli(true, &["rscode"]));
+        assert!(!is_cli(false, &["rscode", "/usr/share/rscode/resources/app/out/cli.js"]));
     }
 
     #[test]

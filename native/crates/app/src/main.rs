@@ -127,6 +127,8 @@ mod testing_coverage;
 mod tf_idf;
 mod theme;
 mod timeline;
+#[cfg(target_os = "macos")]
+mod touch_bar;
 mod trusted_domains;
 mod undo_redo;
 mod untitled;
@@ -173,7 +175,7 @@ use exthost::main_thread_storage::MainThreadStorage;
 use exthost::scan::{ScannedExtension, scan_builtin_extensions};
 use exthost::session::SessionPaths;
 use exthost::Runtime;
-use gpui::{App, Bounds, Keystroke, TitlebarOptions, Window, WindowBounds, WindowOptions, point, prelude::*, px, size};
+use gpui::{App, Bounds, Keystroke, TitlebarOptions, Window, WindowOptions, point, prelude::*, px, size};
 use gpui_platform::application;
 use serde_json::json;
 use anyhow::Context as _;
@@ -184,18 +186,25 @@ use workbench::Workbench;
 
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
+    let args: Vec<String> = std::env::args().collect();
+    let cli_start = cli::is_cli_start(std::env::var_os("ELECTRON_RUN_AS_NODE").is_some(), &args);
+    if !cli_start {
+        // An inherited one would reach the extension host and every program the app starts.
+        // SAFETY: the first statements of main, before any thread starts.
+        unsafe { std::env::remove_var("ELECTRON_RUN_AS_NODE") };
+    }
     // electron_main_win.cc: `base::RouteStdioToConsole` unless the CLI started the app with ELECTRON_NO_ATTACH_CONSOLE.
     #[cfg(windows)]
-    if std::env::var_os("ELECTRON_RUN_AS_NODE").is_some() || std::env::var_os("ELECTRON_NO_ATTACH_CONSOLE").is_none() {
+    if cli_start || std::env::var_os("ELECTRON_NO_ATTACH_CONSOLE").is_none() {
         cli::route_stdio_to_console();
     }
-    let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|arg| arg == update::install::APPLY_UPDATE) {
         return update::install::apply_update(&args[2..]);
     }
     let runtime = if args.iter().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
-    let user_data = match flag_value("--user-data-dir") {
+    let startup_args = &args[if cli_start { 2 } else { 1 }..];
+    let user_data = match argv::user_data_dir(startup_args) {
         Some(dir) => PathBuf::from(dir),
         None => default_user_data()?,
     };
@@ -221,10 +230,10 @@ fn main() -> anyhow::Result<()> {
     encoding_guess::set_app_root(&app_root);
     languages::set_app_root(&app_root);
     treesitter::set_module_cache_directory(user_data.join("CachedData/tree-sitter"));
-    // code.sh runs the binary with `ELECTRON_RUN_AS_NODE=1` for cli.js.
-    if std::env::var_os("ELECTRON_RUN_AS_NODE").is_some() {
+    if cli_start {
         std::process::exit(cli::main(args, &user_data, &working_dir, &app_root));
     }
+    log_panics_to(exthost::session::window_logs_path(&user_data).parent().expect("a session folder").join("main.log"));
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
         println!("{}", cli::version_message());
         return Ok(());
@@ -240,11 +249,27 @@ fn main() -> anyhow::Result<()> {
     let launches = launch::listen(&socket);
     let screenshot = flag_value("--screenshot").map(PathBuf::from);
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
-    // Typed before the capture, as port/tools/ref-screenshot types KEYS into the reference.
+    // Typed before the capture, as port/tools/reference/ref-screenshot types KEYS into the reference.
     let screenshot_keys: Vec<Keystroke> = flag_value("--screenshot-keys").unwrap_or_default().split_whitespace().map(parse_keystroke).collect::<Result<_, _>>()?;
+    // Before any scan: the display language decides the manifests' messages and the `--goto` error below
+    // (argvHelper.ts), so the NLS resolves before they are built.
+    let home = home_dir().unwrap_or_default();
+    let locale = nls::user_locale(flag_value("--locale").as_deref(), &output::log_levels::argv_file(&home));
+    perf::mark("code/willGenerateNls");
+    let resolved = exthost::language_packs::resolve_nls(&user_data, &locale);
+    nls::init(&resolved);
+    exthost::language_packs::set_nls(&user_data, resolved);
+    perf::mark("code/didGenerateNls");
     // argvHelper.ts `parseMainProcessArgv`: an invalid `--goto` ends the start.
     let parsed = match argv::parse_and_validate(&args[1..]) {
-        Ok((parsed, _)) => parsed,
+        Ok((parsed, warnings)) => {
+            // `parseMainProcessArgv`'s reporter prints as it parses; a launch through the cli script already
+            // printed them there (in English, as upstream's cli bootstraps its NLS as `en`).
+            for warning in &warnings {
+                eprintln!("{warning}");
+            }
+            parsed
+        }
         Err(error) => anyhow::bail!(error),
     };
     let positional = &parsed.positional;
@@ -264,14 +289,6 @@ fn main() -> anyhow::Result<()> {
     let export_default_keybindings = (args.iter().any(|arg| arg == "--export-default-keybindings") && !product::is_stable()).then(|| {
         flag_value("--export-default-keybindings").filter(|folder| !folder.starts_with("--")).map_or_else(|| app_root.join("doc"), |folder| working_dir.join(folder))
     });
-    // Before any scan: the display language decides the manifests' messages.
-    let home = home_dir().unwrap_or_default();
-    let locale = nls::user_locale(flag_value("--locale").as_deref(), &output::log_levels::argv_file(&home));
-    perf::mark("code/willGenerateNls");
-    let resolved = exthost::language_packs::resolve_nls(&user_data, &locale);
-    nls::init(&resolved);
-    exthost::language_packs::set_nls(&user_data, resolved);
-    perf::mark("code/didGenerateNls");
     perf::mark("code/willLoadExtensions");
     let builtins = scan_system_extensions(&app_root)?;
     perf::mark("code/didScanExtensions");
@@ -294,6 +311,8 @@ fn main() -> anyhow::Result<()> {
     let window_args = [args.as_slice(), &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home))].concat();
     let app = AppState { args: window_args, runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
     let startup = WindowRequest { workspace, files, development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() };
+    #[cfg(target_os = "macos")]
+    touch_bar::ignore_stale_finder_observations();
     let application = application();
     // A click on the Dock icon without a window opens an empty one, as `app.on('activate')` does in app.ts.
     application.on_reopen(|cx| {
@@ -409,6 +428,11 @@ pub(crate) struct CliProfile {
     pub session_arguments: bool,
     /// `isLaunchedFromCli(window.config.userEnv)`.
     pub launched_from_cli: bool,
+    /// `--disable-extensions` of the command line that opens the window, as `environmentService.disableExtensions`
+    /// reads it: a window opened later from the menu carries no flag, so its extensions load.
+    pub disable_extensions: bool,
+    /// Each `--disable-extension <id>` of that command line.
+    pub disabled_extensions: Vec<String>,
 }
 
 impl CliProfile {
@@ -417,12 +441,36 @@ impl CliProfile {
         let name = args.iter().position(|arg| arg == "--profile").and_then(|i| args.get(i + 1)).cloned();
         let parsed = argv::parse_and_validate(args.get(1..).unwrap_or_default()).map(|(parsed, _)| parsed).unwrap_or_default();
         let session_arguments = workbench::unattended_restart::SESSION_ARGUMENTS.iter().any(|id| parsed.flag(id));
-        CliProfile { name, temp: args.iter().any(|arg| arg == "--profile-temp"), session_arguments, launched_from_cli }
+        let disable_extensions = parsed.flag("disable-extensions");
+        let disabled_extensions = parsed.strings("disable-extension").into_iter().map(str::to_owned).collect();
+        CliProfile { name, temp: args.iter().any(|arg| arg == "--profile-temp"), session_arguments, launched_from_cli, disable_extensions, disabled_extensions }
     }
 
     pub fn is_forced(&self) -> bool {
         self.name.is_some() || self.temp
     }
+}
+
+/// extensionEnablementService.ts `_isDisabledInEnv` reads `environmentService.disableExtensions` of the window, which
+/// windowsMainService.ts takes from the command line that opened it. A second `code --disable-extensions <dir>` reaches
+/// the running instance as its own command line (host.rs), and a window opened from the menu afterwards carries none.
+#[test]
+fn the_disable_flags_come_from_the_window_s_own_command_line() {
+    let of = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let profile = CliProfile::from_args(&args, false);
+        (profile.disable_extensions, profile.disabled_extensions)
+    };
+    assert_eq!(of(&["code", "/work"]), (false, Vec::new()), "a window opened with no flag leaves every extension enabled");
+    assert_eq!(of(&["code", "--disable-extensions", "/work"]), (true, Vec::new()));
+    assert_eq!(of(&["code", "--disable-extension", "ms-python.python", "/work"]), (false, vec!["ms-python.python".to_owned()]));
+    assert_eq!(
+        of(&["code", "--disable-extension", "ms-python.python", "--disable-extension", "vscode.git", "/work"]),
+        (false, vec!["ms-python.python".to_owned(), "vscode.git".to_owned()]),
+        "every `--disable-extension` of the command line is kept"
+    );
+    // A later flag-less window does not inherit the first launch's flags: its own command line is what it reads.
+    assert_eq!(of(&["code"]), (false, Vec::new()));
 }
 
 /// `open_window` from a window's command: a failure is logged, the other windows stay.
@@ -478,12 +526,19 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     // The extensions the user disabled stay out of the host and the registries (extensionEnablementService.ts).
     let developed: Vec<String> = extensions.iter().filter(|extension| extension.description["isUnderDevelopment"] == true).map(|extension| extension.id.clone()).collect();
     let installed = extensions.clone();
+    // extensionEnablementService.ts `getDisabledExtensions`: `--disable-extensions` and each `--disable-extension`
+    // keep an extension out of this window without being written to storage, and `--disable-extensions` leaves the
+    // built-in extensions enabled (`_isDisabledInEnv`, which only excuses a resolver extension of a remote window).
+    // The flags come from the command line that opens this window, which is not the first process's: a second
+    // `code --disable-extensions <dir>` reaches the running instance through `CliProfile::from_args` (host.rs), and a
+    // window opened from the menu afterwards carries no flag and loads its extensions.
+    let (disabled_in_env, disable_all_in_env) = (cli_profile.disabled_extensions.clone(), cli_profile.disable_extensions);
     // Read before locking storage.profile: for the default profile application_storage is the same mutex.
     let bisect = workbench::extension_bisect::BisectState::read(&application_storage.lock().unwrap());
     let disabled = {
         let mut profile = storage.profile.lock().unwrap();
         let mut workspace_storage = storage.workspace.lock().unwrap();
-        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &developed, bisect.as_ref(), None)
+        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &disabled_in_env, disable_all_in_env, &developed, bisect.as_ref(), None)
     };
     extensions.retain(|extension| !disabled.contains(&extension.id));
     let load_settings = |extensions: &[ScannedExtension]| {
@@ -496,7 +551,6 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let mut settings = load_settings(&extensions);
     perf::mark("code/didInitWorkspaceService");
     let setting = |key: &str| settings.get_value(Some(key), &Overrides::default());
-    let new_window_dimensions = setting("window.newWindowDimensions").and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
     // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
     let window_decorations = workbench::title_bar_style::window_options_decorations(setting("window.titleBarStyle") == Some(json!("native")));
     // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) and an open's
@@ -526,7 +580,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     if let Some(configured) = &virtual_workspace {
         let disabled = {
             let mut profile = storage.profile.lock().unwrap();
-            workbench::extensions_view::disabled_at_startup(&extensions, &mut profile, Some(&mut *storage.workspace.lock().unwrap()), &developed, bisect.as_ref(), Some(configured))
+            workbench::extensions_view::disabled_at_startup(&extensions, &mut profile, Some(&mut *storage.workspace.lock().unwrap()), &disabled_in_env, disable_all_in_env, &developed, bisect.as_ref(), Some(configured))
         };
         if !disabled.is_empty() {
             extensions.retain(|extension| !disabled.contains(&extension.id));
@@ -539,10 +593,9 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     };
     let file_icons = settings_file_icons(&extensions, &settings)?;
     let color_themes = theme::color_themes(&extensions)?;
-    let settings = Arc::new(Mutex::new(settings));
     let keybindings_file = profile.current.keybindings_resource.clone();
 
-    // Same size as the reference capture in port/tools/ref-screenshot, so pixel diffs line up.
+    // Same size as the reference capture in port/tools/reference/ref-screenshot, so pixel diffs line up.
     let mut bounds = Bounds::centered(None, size(px(1024.), px(768.)), cx);
     // A half-point origin (an odd display height, e.g. 1650 px over screen sharing) makes the drawable 1 point taller.
     bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
@@ -554,21 +607,15 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     // windowsStateHandler.ts `doGetNewWindowState` for a window without a stored state: `window.newWindowDimensions`.
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|handle| handle.downcast::<Workbench>());
     let last_active_bounds = last_active.and_then(|handle| handle.update(cx, |_, window, _| window.window_bounds()).ok());
-    let default_bounds = match (new_window_dimensions.as_str(), last_active_bounds) {
-        ("maximized", _) => WindowBounds::Maximized(bounds),
-        ("fullscreen", _) => WindowBounds::Fullscreen(bounds),
-        ("inherit", Some(inherited)) => inherited,
-        ("offset", Some(WindowBounds::Windowed(inherited))) => WindowBounds::Windowed(windows_state::cascade(inherited, &open_windows)),
-        ("offset", Some(inherited)) => inherited,
-        _ => WindowBounds::Windowed(windows_state::cascade(bounds, &open_windows)),
-    };
+    let default_bounds = windows_state::new_window_bounds(keybindings::OS, last_active_bounds, bounds, &open_windows, |key| settings.get_value(Some(key), &Overrides::default()));
+    let settings = Arc::new(Mutex::new(settings));
     // The workbench draws its own title bar, as the reference does with window.titleBarStyle custom (on Linux the
     // desktop draws it under `native`).
     let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
-    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::product::linux_desktop_name(), focus: !minimized, window_decorations, ..Default::default() };
+    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations, ..Default::default() };
     perf::mark("code/willOpenNewWindow");
     perf::mark("code/willCreateCodeWindow");
     let window = {
@@ -592,6 +639,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.start_logs(output::log_levels::argv_file(&home), window_logs.parent().expect("a session folder").to_path_buf(), cx);
                 workbench.skip_dialogs = development.as_ref().is_some_and(|development| development.tests_path.is_some());
                 workbench.refresh_keyboard_mapper();
+                workbench.extensions_viewlet.disabled_in_env = disabled_in_env.clone();
+                workbench.extensions_viewlet.disable_all_in_env = disable_all_in_env;
                 workbench.extension_development = development.is_some();
                 workbench.development = development.clone();
                 workbench.extension_host_debug = host_debug.clone();
@@ -729,10 +778,35 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.
 static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| version_for_quality(product::quality()));
 
+/// A panic in an AppKit or Win32 callback cannot unwind and aborts the app, and the crash report has no message
+/// (rscode#539): the message and its backtrace go to the session's main.log too, as Electron's main process logs there.
+fn log_panics_to(main_log: PathBuf) {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default(info);
+        let thread = std::thread::current();
+        let message = format!("thread '{}' {info}\n{}", thread.name().unwrap_or("<unnamed>"), std::backtrace::Backtrace::force_capture());
+        output::logger::LogFile { path: main_log.clone(), rotating: true, formatted: true }.append(5, &message);
+    }));
+}
+
+#[test]
+fn a_panic_is_written_to_the_main_log() {
+    let main_log = std::env::temp_dir().join(format!("rscode-panic-log-{}/main.log", std::process::id()));
+    let previous = std::panic::take_hook();
+    log_panics_to(main_log.clone());
+    let _ = std::thread::Builder::new().name("panicking".into()).spawn(|| panic!("index out of bounds")).unwrap().join();
+    std::panic::set_hook(previous);
+    let text = std::fs::read_to_string(&main_log).unwrap();
+    std::fs::remove_dir_all(main_log.parent().unwrap()).unwrap();
+    assert!(text.contains(concat!("[error] thread 'panicking' panicked at ", file!(), ":")), "{text}");
+    assert!(text.contains("index out of bounds"), "{text}");
+}
+
 fn version_for_quality(quality: Option<&str>) -> String {
     match quality {
-        Some(quality) if quality != "stable" => format!("1.150.0-{quality}"),
-        _ => "1.150.0".to_owned(),
+        Some(quality) if quality != "stable" => format!("1.151.0-{quality}"),
+        _ => "1.151.0".to_owned(),
     }
 }
 

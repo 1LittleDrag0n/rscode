@@ -29,8 +29,7 @@ const ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR: u32 = 0x0706_4b50;
 const ZIP64_END_OF_CENTRAL_DIRECTORY: u32 = 0x0606_4b50;
 const ZIP64_EXTENDED_INFORMATION: u16 = 0x0001;
 
-/// `read` refuses an entry whose declared size is above this. The size comes from the archive: a forged one with a
-/// matching CRC would otherwise take all the memory.
+/// Maximum uncompressed size of an entry buffered by `read`.
 pub(crate) const MAX_READ_SIZE: usize = 64 << 20;
 
 impl Archive {
@@ -113,13 +112,21 @@ impl Archive {
         }
         let start = at + 30 + u16_at(&self.bytes, at + 26) as usize + u16_at(&self.bytes, at + 28) as usize;
         let data = self.bytes.get(start..start.saturating_add(entry.compressed_size)).with_context(|| format!("{} runs past the end of the archive", entry.name))?;
-        let contents: Box<dyn Read + '_> = match entry.method {
-            0 => Box::new(data),
-            8 => Box::new(flate2::read::DeflateDecoder::new(data)),
+        let mut stored = data;
+        let mut deflated;
+        let contents: &mut dyn Read = match entry.method {
+            0 => &mut stored,
+            8 => {
+                deflated = flate2::read::DeflateDecoder::new(data);
+                &mut deflated
+            }
             method => bail!("unsupported compression method {method}: {}", entry.name),
         };
-        let mut contents = flate2::CrcReader::new(contents.take((entry.size as u64).saturating_add(1)));
-        let size = std::io::copy(&mut contents, out).with_context(|| format!("inflating {}", entry.name))?;
+        let mut contents = flate2::CrcReader::new(contents);
+        let size = std::io::copy(&mut (&mut contents).take(entry.size as u64), out).with_context(|| format!("copying {}", entry.name))?;
+        if contents.read(&mut [0])? != 0 {
+            bail!("{} inflates past its declared size", entry.name);
+        }
         if size != entry.size as u64 || contents.crc().sum() != entry.crc {
             bail!("invalid CRC or size: {}", entry.name);
         }
@@ -143,7 +150,12 @@ impl Archive {
                 continue;
             }
             let path = crate::inside::file(&root, Path::new(file_name))?;
-            self.copy(entry, &mut std::fs::File::create(&path)?)?;
+            let mut file = std::fs::File::create_new(&path)?;
+            if let Err(error) = self.copy(entry, &mut file) {
+                drop(file);
+                std::fs::remove_file(&path).with_context(|| format!("removing {} after {error}", path.display()))?;
+                return Err(error);
+            }
             #[cfg(unix)]
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(entry.mode))?;
             // libuv's open on Windows keeps only the owner write bit of the mode, as the read-only attribute.
@@ -227,6 +239,61 @@ pub fn write_stored(files: &[(&str, &[u8])]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A one-entry archive whose only deflated entry declares `declared_size` as its uncompressed size, which need not
+    /// be what `payload` inflates to, so a decompression bomb can be built.
+    fn write_deflated(name: &str, payload: &[u8], declared_size: usize) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(payload).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut crc = flate2::Crc::new();
+        crc.update(payload);
+        let fields = |out: &mut Vec<u8>| {
+            out.extend_from_slice(&[20, 0, 0, 0, 8, 0, 0, 0, 0, 0]);
+            out.extend_from_slice(&crc.sum().to_le_bytes());
+            out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(declared_size as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+        };
+        let mut out = LOCAL_FILE_HEADER.to_le_bytes().to_vec();
+        fields(&mut out);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&compressed);
+        let central_offset = out.len() as u32;
+        let mut central = CENTRAL_DIRECTORY_HEADER.to_le_bytes().to_vec();
+        central.extend_from_slice(&[20, 3]);
+        fields(&mut central);
+        central.extend_from_slice(&[0; 6]);
+        central.extend_from_slice(&(0o100644u32 << 16).to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&END_OF_CENTRAL_DIRECTORY.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&central_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn reads_a_deflated_entry() {
+        let payload = b"the quick brown fox jumps over the lazy dog".repeat(64);
+        let archive = Archive::open(write_deflated("extension/package.json", &payload, payload.len())).unwrap();
+        assert_eq!(archive.read(archive.entry("extension/package.json").unwrap()).unwrap(), payload);
+    }
+
+    #[test]
+    fn refuses_an_entry_that_inflates_past_its_declared_size() {
+        // A small deflate stream of a repetitive payload expands to far more than the four bytes it declares.
+        let archive = Archive::open(write_deflated("extension/package.json", &[0u8; 1 << 16], 4)).unwrap();
+        let error = archive.read(archive.entry("extension/package.json").unwrap()).unwrap_err();
+        assert_eq!(error.to_string(), "extension/package.json inflates past its declared size");
+    }
 
     #[test]
     fn reads_and_extracts_the_source_path() {
@@ -324,6 +391,10 @@ mod tests {
         bytes[at] = b'x';
         let archive = Archive::open(bytes).unwrap();
         assert!(archive.read(&archive.entries[0]).is_err());
+        let target = std::env::temp_dir().join(format!("zip-corrupt-{}", std::process::id()));
+        assert!(archive.extract("extension", &target).is_err());
+        assert!(!target.join("a").exists());
+        std::fs::remove_dir(target).unwrap();
     }
 
     /// One entry whose central directory says `stream` is deflated and inflates to `size` bytes with `crc`.
@@ -345,7 +416,7 @@ mod tests {
         let mut stream = encoder.get_ref().clone();
         stream.extend_from_slice(&[0xFF; 4]);
         let archive = deflated(&stream, 3, 0);
-        assert_eq!(archive.read(&archive.entries[0]).unwrap_err().to_string(), "invalid CRC or size: extension/a");
+        assert_eq!(archive.read(&archive.entries[0]).unwrap_err().to_string(), "extension/a inflates past its declared size");
     }
 
     #[test]
