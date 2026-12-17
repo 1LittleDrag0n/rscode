@@ -329,7 +329,10 @@ fn main() -> anyhow::Result<()> {
         perf::mark("code/mainAppReady");
         workbench::accessibility::watch_assistive_apps(cx);
         #[cfg(target_os = "linux")]
-        webview::pump_gtk(cx);
+        {
+            webview::pump_gtk(cx);
+            workbench::warm_linux_monospace(cx);
+        }
         // app.ts `macOpenFiles`: AppKit sends the launch's documents before `applicationDidFinishLaunching:`; they take the
         // startup window's place and open from the task, as effects deferred from this callback never run.
         let launch_urls: Vec<Vec<String>> = std::iter::from_fn(|| urls.try_recv().ok()).collect();

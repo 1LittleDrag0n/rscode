@@ -1930,7 +1930,7 @@ impl Workbench {
             Value::String(family) if !family.is_empty() => family,
             _ => self.global_editor_option(&super::editor_options::FONT_FAMILY),
         };
-        let family = super::editor_view::font_info::resolve_family(&family, window);
+        let (family, fallbacks) = super::editor_view::font_info::resolve_family_with_fallbacks(&family, window);
         let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(12.) as f32;
         let line_height = self.setting("terminal.integrated.lineHeight").as_f64().unwrap_or(1.) as f32;
         let letter_spacing = self.setting("terminal.integrated.letterSpacing").as_f64().unwrap_or(0.) as f32;
@@ -1944,9 +1944,9 @@ impl Workbench {
         let (normal, bold) = (weight("terminal.integrated.fontWeight", FontWeight::NORMAL), weight("terminal.integrated.fontWeightBold", FontWeight::BOLD));
         let family = SharedString::new_static(family);
         let current = self.terminal_view.metrics.as_ref();
-        let stale = current.is_none_or(|metrics| metrics.family != family || metrics.font_size != font_size || metrics.line_height != line_height || metrics.letter_spacing != letter_spacing || metrics.normal_weight != normal || metrics.bold_weight != bold || metrics.scale != window.scale_factor());
+        let stale = current.is_none_or(|metrics| metrics.family != family || metrics.fallbacks != fallbacks || metrics.font_size != font_size || metrics.line_height != line_height || metrics.letter_spacing != letter_spacing || metrics.normal_weight != normal || metrics.bold_weight != bold || metrics.scale != window.scale_factor());
         if stale {
-            self.terminal_view.metrics = Some(CellMetrics::measure(window, family, font_size, line_height, letter_spacing, normal, bold));
+            self.terminal_view.metrics = Some(CellMetrics::measure(window, family, fallbacks, font_size, line_height, letter_spacing, normal, bold));
         }
         self.terminal_view.metrics.clone().expect("measured above")
     }

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use gpui::{FontWeight, Window, font};
+use gpui::{FontFallbacks, FontWeight, Window, font};
 
 use super::EDITOR_FONT;
 use crate::editor::OpenEditor;
@@ -52,7 +52,7 @@ impl Workbench {
 
     /// `editor_font`'s family where the editor's text resolved it, for the parts drawn inside it.
     pub(in crate::workbench) fn editor_font_family(&self, editor: &OpenEditor) -> &'static str {
-        RESOLVED.lock().unwrap().get(&self.editor_option(editor, &FONT_FAMILY)).copied().unwrap_or(EDITOR_FONT)
+        RESOLVED.lock().unwrap().get(&self.editor_option(editor, &FONT_FAMILY)).map(|(family, _)| *family).unwrap_or(EDITOR_FONT)
     }
 
     /// `editor_font` as the editor's text resolved it: the font info of the widgets drawn over a code editor.
@@ -71,7 +71,7 @@ impl Workbench {
     /// `global_editor_font` as an editor resolved it, else in the port's editor font: the font info of the views
     /// that read the `editor` configuration (`createBareFontInfoFromRawSettings`).
     pub(in crate::workbench) fn global_editor_font_info(&self) -> EditorFont {
-        let family = RESOLVED.lock().unwrap().get(&self.global_editor_option(&FONT_FAMILY)).copied().unwrap_or(EDITOR_FONT);
+        let family = RESOLVED.lock().unwrap().get(&self.global_editor_option(&FONT_FAMILY)).map(|(family, _)| *family).unwrap_or(EDITOR_FONT);
         bare_font_info(family, self.global_editor_option(&FONT_WEIGHT), self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
     }
 }
@@ -116,6 +116,56 @@ const MONOSPACE_FAMILIES: &[&str] = if cfg!(target_os = "linux") {
 };
 const LINUX_MONOSPACE_FAMILIES: &[&str] = &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Droid Sans Mono"];
 
+#[cfg(target_os = "linux")]
+static LINUX_SYSTEM_MONOSPACE: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+
+/// Probes fontconfig's `monospace` alias once on GPUI's background executor so main-thread font resolution never
+/// runs subprocess I/O (rscode#1021). Clears `RESOLVED` if a family was cached before the probe finished.
+#[cfg(target_os = "linux")]
+pub(crate) fn warm_linux_monospace(cx: &gpui::App) {
+    if LINUX_SYSTEM_MONOSPACE.get().is_some() {
+        return;
+    }
+    cx.background_executor()
+        .spawn(async {
+            let family = probe_fontconfig_monospace().map(|name| intern(&name));
+            if LINUX_SYSTEM_MONOSPACE.set(family).is_ok() && family.is_some() {
+                RESOLVED.lock().unwrap().clear();
+            }
+        })
+        .detach();
+}
+
+#[cfg(target_os = "linux")]
+fn probe_fontconfig_monospace() -> Option<String> {
+    let output = std::process::Command::new("fc-match").args(["-f", "%{family}\n", "monospace"]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_fc_match_family(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// First family name from `fc-match -f '%{family}\n' monospace` (a font can list comma-separated localized names).
+#[cfg(any(target_os = "linux", test))]
+fn parse_fc_match_family(output: &str) -> Option<String> {
+    output.lines().next()?.split(',').map(str::trim).find(|name| !name.is_empty()).map(str::to_owned)
+}
+
+fn monospace_families() -> Vec<&'static str> {
+    #[cfg(target_os = "linux")]
+    if let Some(system) = LINUX_SYSTEM_MONOSPACE.get().copied().flatten() {
+        let mut families = Vec::with_capacity(1 + LINUX_MONOSPACE_FAMILIES.len());
+        families.push(system);
+        for &family in LINUX_MONOSPACE_FAMILIES {
+            if !family.eq_ignore_ascii_case(system) {
+                families.push(family);
+            }
+        }
+        return families;
+    }
+    MONOSPACE_FAMILIES.to_vec()
+}
+
 /// The CSS `font-family` list's families in order, unquoted; the generic name `monospace` expanded to the `monospace` families.
 fn font_family_candidates<'a>(list: &'a str, monospace: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
     list.split(',').map(|name| name.trim().trim_matches(|quote| quote == '"' || quote == '\'').trim()).filter(|name| !name.is_empty()).flat_map(move |name| {
@@ -124,29 +174,58 @@ fn font_family_candidates<'a>(list: &'a str, monospace: &'a [&'a str]) -> impl I
     })
 }
 
-/// Each `font-family` list resolved (`editor.fontFamily`, `terminal.integrated.fontFamily`), to its family.
-static RESOLVED: LazyLock<Mutex<HashMap<String, &'static str>>> = LazyLock::new(Default::default);
+/// Each `font-family` list resolved (`editor.fontFamily`, `terminal.integrated.fontFamily`), to its primary family and fallbacks.
+static RESOLVED: LazyLock<Mutex<HashMap<String, (&'static str, Option<FontFallbacks>)>>> = LazyLock::new(Default::default);
 
-/// The first family of `list` the platform has, as the browser picks it, else `first_installed`'s fallback. Each list
+/// The first family of `list` the platform has, as the browser picks it, else `resolve_families`'s fallback. Each list
 /// is resolved once; a family lives as long as the process, one per installed family at most.
 pub(in crate::workbench) fn resolve_family(list: &str, window: &Window) -> &'static str {
-    if let Some(family) = RESOLVED.lock().unwrap().get(list) {
-        return family;
-    }
-    let text_system = window.text_system();
-    let installed = |name: &str| {
-        let font_id = text_system.resolve_font(&font(name.to_string()));
-        text_system.get_font_for_id(font_id).is_some_and(|font| font.family == name)
-    };
-    // Every macOS ships Menlo: no lookup. Elsewhere it is probed like any other family.
-    let family = first_installed(list, MONOSPACE_FAMILIES, |name| (cfg!(target_os = "macos") && name == EDITOR_FONT) || installed(name));
-    let family = intern(family);
-    RESOLVED.lock().unwrap().insert(list.to_string(), family);
-    family
+    resolve_family_with_fallbacks(list, window).0
 }
 
-/// The first family of `list` that `installed` accepts, then of `monospace` (a list naming no installed font stays
-/// monospaced, as terminal's `getFont` appends `monospace`), else the port's editor font.
+/// `resolve_family` along with any remaining installed families in `list` as `FontFallbacks` for per-glyph fallback
+/// (for example Nerd Font / Oh My Posh symbols in `terminal.integrated.fontFamily`, rscode#1021).
+pub(in crate::workbench) fn resolve_family_with_fallbacks(list: &str, window: &Window) -> (&'static str, Option<FontFallbacks>) {
+    if let Some(resolved) = RESOLVED.lock().unwrap().get(list) {
+        return resolved.clone();
+    }
+    let text_system = window.text_system();
+    let installed = |name: &str| -> Option<String> {
+        // Every macOS ships Menlo: no lookup. Elsewhere it is probed like any other family.
+        if cfg!(target_os = "macos") && name.eq_ignore_ascii_case(EDITOR_FONT) {
+            return Some(EDITOR_FONT.to_owned());
+        }
+        let font_id = text_system.resolve_font(&font(name.to_string()));
+        let resolved = text_system.get_font_for_id(font_id)?;
+        resolved.family.eq_ignore_ascii_case(name).then(|| resolved.family.to_string())
+    };
+    let monospace = monospace_families();
+    let (primary, rest) = resolve_families(list, &monospace, installed);
+    let primary = intern(&primary);
+    let fallbacks = (!rest.is_empty()).then(|| FontFallbacks::from_fonts(rest));
+    RESOLVED.lock().unwrap().insert(list.to_string(), (primary, fallbacks.clone()));
+    (primary, fallbacks)
+}
+
+/// Resolves all installed families of `list` in order (deduplicated case-insensitively), then `monospace` (a list
+/// naming no installed font stays monospaced, as terminal's `getFont` appends `monospace`), else the port's editor font.
+fn resolve_families(list: &str, monospace: &[&str], installed: impl Fn(&str) -> Option<String>) -> (String, Vec<String>) {
+    let mut found: Vec<String> = Vec::new();
+    for candidate in font_family_candidates(list, monospace).chain(monospace.iter().copied()) {
+        if let Some(family) = installed(candidate)
+            && !found.iter().any(|existing| existing.eq_ignore_ascii_case(&family))
+        {
+            found.push(family);
+        }
+    }
+    if found.is_empty() {
+        return (EDITOR_FONT.to_owned(), Vec::new());
+    }
+    let primary = found.remove(0);
+    (primary, found)
+}
+
+#[cfg(test)]
 fn first_installed<'a>(list: &'a str, monospace: &'a [&'a str], installed: impl Fn(&str) -> bool) -> &'a str {
     font_family_candidates(list, monospace).chain(monospace.iter().copied()).find(|name| installed(name)).unwrap_or(EDITOR_FONT)
 }

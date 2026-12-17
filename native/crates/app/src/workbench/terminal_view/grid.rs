@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use ghostty_vt::{Cell, Color, ColorOverrides, Column, CursorShape, Flags, Line, Point, Side};
-use gpui::{BoxShadow, Corners, Bounds, Font, FontStyle, FontWeight, Hsla, Pixels, Rgba, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, Window, fill, font, outline, point, px, size};
+use gpui::{BoxShadow, Bounds, Corners, Font, FontFallbacks, FontStyle, FontWeight, Hsla, Pixels, Rgba, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, Window, fill, font, outline, point, px, size};
 
 use crate::editor::Scrollbar;
 use crate::terminal::TerminalInstance;
@@ -23,6 +23,7 @@ pub const PADDING_BLOCK: f32 = 8.;
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellMetrics {
     pub family: SharedString,
+    pub fallbacks: Option<FontFallbacks>,
     pub font_size: f32,
     pub bold_weight: FontWeight,
     pub normal_weight: FontWeight,
@@ -38,9 +39,9 @@ pub struct CellMetrics {
 }
 
 impl CellMetrics {
-    pub fn measure(window: &Window, family: SharedString, font_size: f32, line_height: f32, letter_spacing: f32, normal_weight: FontWeight, bold_weight: FontWeight) -> Self {
+    pub fn measure(window: &Window, family: SharedString, fallbacks: Option<FontFallbacks>, font_size: f32, line_height: f32, letter_spacing: f32, normal_weight: FontWeight, bold_weight: FontWeight) -> Self {
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&font(family.clone()));
+        let font_id = text_system.resolve_font(&Font { fallbacks: fallbacks.clone(), ..font(family.clone()) });
         let char_width = f32::from(text_system.advance(font_id, px(font_size), 'W').map(|advance| advance.width).unwrap_or(px(font_size * 0.6)));
         let ascent = f32::from(text_system.ascent(font_id, px(font_size)));
         let descent = f32::from(text_system.descent(font_id, px(font_size))).abs();
@@ -52,6 +53,7 @@ impl CellMetrics {
         let device_cell_width = device_char_width + letter_spacing.round();
         CellMetrics {
             family,
+            fallbacks,
             font_size,
             bold_weight,
             normal_weight,
@@ -81,6 +83,7 @@ impl CellMetrics {
         Font {
             weight: if bold { self.bold_weight } else { self.normal_weight },
             style: if italic { FontStyle::Italic } else { FontStyle::Normal },
+            fallbacks: self.fallbacks.clone(),
             ..font(self.family.clone())
         }
     }
