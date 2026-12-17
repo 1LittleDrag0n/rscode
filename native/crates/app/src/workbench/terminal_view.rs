@@ -74,6 +74,9 @@ pub struct TerminalView {
     pub(super) revives: Vec<super::terminal_editor::TerminalRevive>,
     /// `terminalService.activeInstance` when it is an editor's terminal, else the active group's pane is.
     pub(super) active_editor: Option<u32>,
+    /// terminalService.ts `_activeInstance` for Focus Terminal when no terminal has focus. A text editor
+    /// clears the input target above but leaves this editor available to reveal.
+    pub(super) last_active_editor: Option<u32>,
     next_id: u32,
     pub(super) metrics: Option<CellMetrics>,
     /// Where each instance's pane painted, for its mouse events.
@@ -217,6 +220,7 @@ impl TerminalView {
             editor_instances: Vec::new(),
             revives: Vec::new(),
             active_editor: None,
+            last_active_editor: None,
             next_id: 1,
             metrics: None,
             pane_bounds: HashMap::new(),
@@ -317,6 +321,7 @@ impl TerminalView {
     /// `setActiveInstance`: the group holding `id` and its pane become active.
     pub(super) fn set_active(&mut self, id: u32) {
         self.active_editor = self.editor_instances.contains(&id).then_some(id);
+        self.last_active_editor = self.active_editor;
         for (group_index, group) in self.groups.iter_mut().enumerate() {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
                 group.active = index;
@@ -343,6 +348,11 @@ impl TerminalView {
 
     /// `terminalGroupService.createGroup(instance)`: the instance becomes the active group of its own.
     pub(super) fn add_group(&mut self, id: u32) {
+        // The first panel instance becomes the last active terminal even without show().
+        // A focused editor still receives keys through active_editor.
+        if self.groups.is_empty() {
+            self.last_active_editor = None;
+        }
         self.groups.push(Group { instances: vec![id], active: 0 });
         self.active_group = self.groups.len() - 1;
     }
@@ -369,8 +379,14 @@ impl Workbench {
             }
             Outcome::done()
         });
+        // terminalActions.ts `focusActiveTerminal`: the active instance of the editor area is focused in its editor.
         self.commands.register("workbench.action.terminal.focus", |workbench, _, window, cx| {
-            workbench.open_terminal_view(window, cx);
+            let view = &workbench.terminal_view;
+            let editor = if view.focus.is_focused(window) { view.active_editor } else { view.last_active_editor };
+            match editor {
+                Some(id) => workbench.reveal_terminal_editor(id, false, window, cx),
+                None => workbench.open_terminal_view(window, cx),
+            }
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.new", |workbench, _, window, cx| {
@@ -586,7 +602,7 @@ impl Workbench {
             id: TERMINAL_VIEW_ID,
             view_id: "terminal",
             title: "Terminal",
-            open: |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.focus", Vec::new(), window, cx)),
+            open: Workbench::open_terminal_view,
             render: |workbench, window, cx| {
                 // terminalView.ts `_initializeTerminal`: the view made visible without terminals creates one.
                 if workbench.terminal_view.groups.is_empty() {
@@ -613,6 +629,7 @@ impl Workbench {
     pub(super) fn show_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_panel_view(TERMINAL_VIEW_ID, cx);
         self.terminal_view.active_editor = None;
+        self.terminal_view.last_active_editor = None;
         window.focus(&self.terminal_view.focus, cx);
         self.sync_terminals_to_host();
     }
@@ -741,10 +758,7 @@ impl Workbench {
                     group.active = parent + 1;
                     view.active_group = index;
                 }
-                None => {
-                    view.groups.push(Group { instances: vec![id], active: 0 });
-                    view.active_group = view.groups.len() - 1;
-                }
+                None => view.add_group(id),
             }
         }
         if let Some(receiver) = receiver {
@@ -1503,7 +1517,7 @@ impl Workbench {
                         // terminalView.ts: the single tab's DRAG_START puts the active instance in the transfer.
                         .when_some(active, |tab, instance| self.terminal_drag(tab, instance.id, cx))
                         .on_click(cx.listener(|workbench, _, window, cx| {
-                            workbench.execute_command("workbench.action.terminal.focus", Vec::new(), window, cx);
+                            workbench.execute_command("terminal.focus", Vec::new(), window, cx);
                         })),
                     cx,
                 ))
