@@ -433,6 +433,56 @@ mod tests {
         assert!(!cx.update(|window, cx| workbench.read(cx).terminal_composing(window)));
     }
 
+    /// mainThreadTerminalService.ts $show and terminalService.ts activeInstance: showing a panel
+    /// without taking focus keeps the terminal editor's input method and keyboard together.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn revealing_the_panel_preserves_the_focused_editor_composition(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::terminal_editor::EditorTarget;
+        use crate::workbench::terminal_view::TerminalLocation;
+
+        let (workbench, cx, panel, panel_input) = macos_terminal(cx);
+        let editor_input = Rc::new(RefCell::new(Vec::new()));
+        let sink = editor_input.clone();
+        let mut ime = workbench.update_in(cx, |workbench, window, cx| {
+            let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+            let id = workbench.add_terminal_at(launch, TerminalLocation::Editor, window, cx);
+            workbench.open_terminal_editor(id, EditorTarget::Active, window, cx);
+            let instance = workbench.terminal_view.instance_mut(id).unwrap();
+            instance.process_input = Some(Box::new(move |text| sink.borrow_mut().push(text.to_owned())));
+            TerminalIme::new(cx.weak_entity(), instance, Bounds::default())
+        });
+        cx.run_until_parked();
+        let show = |preserve: bool, cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| {
+                let request = exthost::session::ForwardedRequest {
+                    req: 2,
+                    proxy: "MainThreadTerminalService",
+                    method: "$show".into(),
+                    args: vec![panel.id.into(), preserve.into()],
+                };
+                drop(workbench.handle_terminal_request(request, window, cx));
+            });
+            cx.run_until_parked();
+        };
+        cx.update(|window, cx| ime.replace_and_mark_text_in_range(None, "한", None, window, cx));
+        assert_eq!(preedit(&workbench, ime.id, cx).as_deref(), Some("한"));
+        show(true, cx);
+        cx.update(|window, cx| {
+            assert_eq!(ime.marked_text_range(window, cx), Some(0..1));
+            ime.replace_text_in_range(None, "한", window, cx);
+        });
+        cx.simulate_keystrokes("x");
+        assert_eq!(*editor_input.borrow(), ["한", "x"]);
+        assert!(panel_input.borrow().is_empty());
+        cx.update(|window, cx| ime.replace_and_mark_text_in_range(None, "글", None, window, cx));
+        show(false, cx);
+        cx.update(|window, cx| ime.replace_text_in_range(None, "글", window, cx));
+        cx.simulate_keystrokes("y");
+        assert_eq!(*editor_input.borrow(), ["한", "x"]);
+        assert_eq!(*panel_input.borrow(), ["y"]);
+    }
+
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn switching_terminals_discards_marked_text_before_repaint(cx: &mut gpui::TestAppContext) {
