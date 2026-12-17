@@ -304,8 +304,8 @@ impl Session {
         // MainThreadEditorTabs sends the model on construction; an empty window has one active group with no tabs.
         self.notify("ExtHostEditorTabs", "$acceptEditorTabModel", vec![json!([{ "isActive": true, "viewColumn": 0, "groupId": 0, "tabs": [] }])]);
         if self.files.is_some() {
-            for scheme in ["file", files::user_data::SCHEME] {
-                self.notify("ExtHostFileSystemInfo", "$acceptProviderInfos", vec![json!({ "$mid": 1, "scheme": scheme, "path": "/dummy" }), json!(files::disk::CAPABILITIES)]);
+            for (scheme, capabilities) in [("file", files::disk::CAPABILITIES), (files::user_data::SCHEME, files::disk::CAPABILITIES), (config::service::layout::LAYOUT_SETTINGS_SCHEME, crate::main_thread_files::LAYOUT_CAPABILITIES)] {
+                self.notify("ExtHostFileSystemInfo", "$acceptProviderInfos", vec![json!({ "$mid": 1, "scheme": scheme, "path": "/dummy" }), json!(capabilities)]);
             }
         }
         let delta = json!({
@@ -411,7 +411,7 @@ impl Session {
                 1
             }
             None => {
-                let status = self.host.child.wait().ok();
+                let status = self.host.wait().ok();
                 eprintln!("extension host exited before the tests finished: {status:?}");
                 status.and_then(|status| status.code()).filter(|code| *code != 0).unwrap_or(1)
             }
