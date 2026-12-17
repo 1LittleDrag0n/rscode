@@ -468,15 +468,16 @@ impl Workbench {
 
     /// viewDescriptorService.ts `<view id>.active` of the contributed views.
     pub(super) fn view_containers_context(&self, context: &mut crate::contextkey::KeyContext) {
+        let when_context = self.view_when_context();
         let mut enabled = std::collections::HashSet::new();
         if !self.tree_views.containers.is_empty() {
-            enabled.extend(self.movable_views().iter().filter(|view| self.view_when_holds(view)).map(|view| self.view_container(view)));
+            enabled.extend(self.movable_views().iter().filter(|view| self.view_when_holds(view, &when_context)).map(|view| self.view_container(view)));
         }
         for container in &self.tree_views.containers {
             context.insert(format!("viewContainer.{}.enabled", container.id), json!(enabled.contains(container.id)));
         }
         for view in &self.tree_views.views {
-            if view.when.as_ref().is_none_or(|when| when.evaluate(&self.context_keys)) {
+            if view.when.as_ref().is_none_or(|when| when.evaluate(&when_context)) {
                 context.insert(format!("{}.active", view.id), json!(true));
             }
         }
