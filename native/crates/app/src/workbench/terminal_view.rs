@@ -1449,7 +1449,7 @@ impl Workbench {
         // only types text goes on to it and comes back through `ime::TerminalIme`. A bound one is typed here, as
         // xterm's `_keyDown` cancels the event of a key the workbench leaves to the shell.
         #[cfg(target_os = "macos")]
-        if !instance.waiting_on_exit && matches!(resolution, Resolution::NoMatchingKb) && ime::leaves_to_ime(keystroke) {
+        if !instance.waiting_on_exit && matches!(resolution, Resolution::NoMatchingKb) && ime::leaves_to_ime(keystroke, mac_option_is_meta) {
             return false;
         }
         let application_cursor = instance.term.mode().contains(TermMode::APP_CURSOR);

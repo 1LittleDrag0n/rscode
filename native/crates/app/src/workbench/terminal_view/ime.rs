@@ -82,9 +82,10 @@ fn marked_range(preedit: Option<&str>) -> Option<Range<usize>> {
 /// macOS: a key that only types text, which the input method turns into `insertText:` or `setMarkedText:`, as
 /// xterm.js takes typed text from its textarea's input events rather than from keydown.
 #[cfg(target_os = "macos")]
-pub(super) fn leaves_to_ime(keystroke: &gpui::Keystroke) -> bool {
+pub(super) fn leaves_to_ime(keystroke: &gpui::Keystroke, mac_option_is_meta: bool) -> bool {
     let m = &keystroke.modifiers;
-    !m.control && !m.alt && !m.platform && !m.function
+    !m.control && !m.platform && !m.function
+        && (!m.alt || crate::terminal::keys::is_third_level_shift(keystroke, mac_option_is_meta))
         && keystroke.key_char.as_deref().is_some_and(|text| !text.is_empty() && !text.chars().any(char::is_control))
 }
 

@@ -565,6 +565,9 @@ fn macos_printable_keys_are_left_to_the_ime(cx: &mut gpui::TestAppContext) {
     for (key, text, modifiers) in [("c", Some("c"), Modifiers::control()), ("enter", None, Modifiers::none()), ("backspace", None, Modifiers::none()), ("up", None, Modifiers::none()), ("escape", None, Modifiers::none()), ("space", Some(" "), Modifiers::alt())] {
         assert!(!key_down(cx, key, text, modifiers), "the terminal keeps {key}");
     }
+    let option_e = Keystroke { key: "e".into(), key_char: Some("´".into()), modifiers: Modifiers::alt() };
+    assert!(!super::ime::leaves_to_ime(&option_e, true));
+    assert_eq!(crate::terminal::keys::evaluate(&option_e, false, true), crate::terminal::keys::KeyResult::Send("\x1be".into()));
     // A plain key bound to a command the shell does not skip is typed, as before, not left to the input method.
     let received = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
     let sink = received.clone();
