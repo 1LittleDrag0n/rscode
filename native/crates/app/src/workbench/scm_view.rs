@@ -713,7 +713,8 @@ impl Workbench {
                     name: crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/activity#status.scm"), "Source Control").into_owned(),
                     text: command["title"].as_str().unwrap_or_default().to_string(),
                     tooltip: Some(tooltip),
-                    command: command["id"].as_str().map(|id| json!({ "id": id, "arguments": command["arguments"] })),
+                    // activity.ts `command.id ? command : undefined`: Git empties the id while a sync runs.
+                    command: command["id"].as_str().filter(|id| !id.is_empty()).map(|id| json!({ "id": id, "arguments": command["arguments"] })),
                     color: None,
                     background_color: None,
                     kind: None,
@@ -766,6 +767,12 @@ impl Workbench {
     /// The input boxes' text models, which live as long as their source control.
     pub(super) fn scm_input_models(&self) -> Vec<(String, std::path::PathBuf)> {
         self.scm.input_models.values().cloned().collect()
+    }
+
+    /// The text model of the input box shown, whose indentation its snippets take.
+    pub(super) fn shown_scm_input_model(&self) -> Option<&crate::editor::OpenEditor> {
+        let (scheme, path) = self.scm.shown_input.and_then(|handle| self.scm.input_models.get(&handle))?;
+        self.editors.model(scheme, path)
     }
 
     pub(super) fn sync_scm_input_model(&mut self, handle: u64, value: &str, cx: &mut Context<Self>) {
@@ -922,7 +929,9 @@ impl Workbench {
     /// changes, or for the only repository without an action button.
     fn push_scm_repository_children(&self, rows: &mut ScmRows, provider: &Provider, repository_count: usize, level: usize, window: &Window, cx: &mut Context<Self>) {
         if provider.input.visible {
-            rows.push(1 + level, false, 34., self.scm_input_row(provider, level, window, cx).into_any_element());
+            // scmViewPane.ts `InputRenderer.getHeight`: the input editor's content height and 10px around it.
+            let height = self.scm_input_content_height(&provider.input.value) + 10.;
+            rows.push(1 + level, false, height, self.scm_input_row(provider, level, window, cx).into_any_element());
         }
         let button = provider.action_button.as_ref().filter(|button| button["command"].is_object() && self.setting("scm.showActionButton") != json!(false));
         if let Some(button) = button {
@@ -1133,6 +1142,27 @@ impl Workbench {
         self.setting("scm.repositories.explorer") == json!(true) && self.scm_single_selection()
     }
 
+    /// scmInput.ts `_getEditorFontSize`: `scm.inputFontSize`, the input editor's `fontSize`.
+    pub(super) fn scm_input_font_size(&self) -> f32 {
+        self.setting("scm.inputFontSize").as_f64().unwrap_or(13.) as f32
+    }
+
+    /// scmInput.ts `_getEditorLineHeight`: `scm.inputFontSize` times 1.5, rounded.
+    pub(super) fn scm_input_line_height(&self) -> f32 {
+        (self.scm_input_font_size() * 1.5).round()
+    }
+
+    /// scmInput.ts `SCMInputWidget.getContentHeight`: the value's lines with the editor's 2px top and bottom padding,
+    /// grown from `scm.inputMinLineCount` lines up to `scm.inputMaxLineCount` (1 and 10, each clamped to 1..50).
+    pub(super) fn scm_input_content_height(&self, value: &str) -> f32 {
+        let line_height = self.scm_input_line_height();
+        let lines = |key: &str, default: f32| self.setting(key).as_f64().map_or(default, |lines| lines.clamp(1., 50.) as f32);
+        let (min, max) = (lines("scm.inputMinLineCount", 1.), lines("scm.inputMaxLineCount", 10.));
+        let content = value.split('\n').count() as f32 * line_height + 4.;
+        // `clamp` of base/common/numbers.ts: the maximum wins over a larger minimum.
+        content.max(min * line_height + 4.).min(max * line_height + 4.)
+    }
+
     /// The input box shows the active repository's input once, then keeps its own state while edited.
     pub(in crate::workbench) fn load_scm_input(&mut self) {
         let shown = self.focused_scm_provider().map(|provider| (provider.handle, provider.input.value.clone()));
@@ -1170,8 +1200,17 @@ impl Workbench {
         let look = InputLook { password: false, placeholder: Some(placeholder), focused };
         let input = match editing {
             true => self.input_text(InputId::ScmInput, look, cx).into_any_element(),
-            false if provider.input.value.is_empty() => div().whitespace_nowrap().overflow_hidden().text_color(self.color("input.placeholderForeground")).child(look.placeholder.unwrap_or_default()).into_any_element(),
-            false => div().whitespace_nowrap().overflow_hidden().child(provider.input.value.lines().next().unwrap_or_default().to_string()).into_any_element(),
+            // Another repository's input editor shows its placeholder or all of its lines, as the focused one does,
+            // from its 2px top padding.
+            false => {
+                let line_height = px(self.scm_input_line_height());
+                let line = |text: String| div().h(line_height).flex().items_center().whitespace_nowrap().child(text);
+                let lines: Vec<_> = match provider.input.value.is_empty() {
+                    true => vec![line(look.placeholder.unwrap_or_default()).text_color(self.color("input.placeholderForeground"))],
+                    false => provider.input.value.split('\n').map(|text| line(text.to_string())).collect(),
+                };
+                div().size_full().overflow_hidden().pt(px(2.)).flex().flex_col().children(lines).into_any_element()
+            }
         };
         // modernUI roundedCorners.css: 4px when the SCM view sits in the panel.
         let container = self.movable_view(SCM_CHANGES_VIEW).map_or(PaneContainer::Scm.container_id(), |view| self.view_container(&view));
@@ -1179,10 +1218,13 @@ impl Workbench {
         let handle = provider.handle;
         let field = div()
             .debug_selector(move || format!("scm-input-field-{handle}"))
-            .h(px(26.))
+            // The editor's content height inside the 1px border.
+            .h(px(self.scm_input_content_height(&provider.input.value) + 2.))
             .px(px(6.))
+            // scmInput.ts sets the editor's `fontSize` from `scm.inputFontSize`, with the line height.
+            .text_size(px(self.scm_input_font_size()))
             .flex()
-            .items_center()
+            .items_start()
             .rounded(px(if in_panel { 4. } else { 2. }))
             .bg(self.color("input.background"))
             .text_color(self.color("input.foreground"))

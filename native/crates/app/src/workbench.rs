@@ -686,6 +686,8 @@ impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Cursors move and editors switch on many paths; every one of them renders.
         self.root_ping.read(cx);
+        // Before anything reads a cursor: an edit through another editor of the model leaves it past the line end (rscode#909).
+        self.sync_editors(cx);
         self.parts_rendered_before = std::mem::take(&mut self.parts_rendered);
         self.forget_hidden_parts(window);
         self.close_editor_message_on_cursor_change(cx);
@@ -745,7 +747,6 @@ impl Render for Workbench {
         let window_border = self.theme.color("window.activeBorder");
         // The reference lays the grid out at the full window size and shifts it inside the 1px window border.
         let inset = if window_border.is_some() { 1. } else { 0. };
-        self.sync_editors(cx);
         self.auxiliary_windows.main_window = Some(window.window_handle());
         self.close_auxiliary_windows_of_closed_parts(cx);
         // The window title follows the main part's active editor (windowTitle.ts is scoped to the window's part).
@@ -1330,6 +1331,8 @@ impl Workbench {
 
     /// `open_file` of a resource of a disk provider (`on_disk`): a file or a user data file.
     pub(super) fn open_disk_resource(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // with the focus in the Output panel's editor the file opened inside the Output view; a file opens in an editor group.
+        self.leave_panel_group();
         let revealed = self.reveal_group(&Value::Null, |editor| editor.document().is(scheme, &path));
         if revealed.is_none() && self.enter_modal_group_for_all(window, cx) {
             return self.open_file_in_active_group(scheme, path, pinned, window, cx);
@@ -1349,8 +1352,8 @@ impl Workbench {
     }
 
     pub(super) fn open_file_in_active_group(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // The group of a side by side editor opens the file, not its secondary side's.
-        self.leave_side_group();
+        // The group of a side by side editor opens the file, not its secondary side's; nor does the panel's editor.
+        self.leave_panel_group();
         if path.to_string_lossy().ends_with(crate::search_editor::SEARCH_EDITOR_EXT) {
             return self.open_search_editor_file(path, pinned, window, cx);
         }
@@ -1621,9 +1624,12 @@ impl Workbench {
         // titlebarPart.ts `createActionToolBarMenus`: the editor actions and a separator before the layout actions, whose
         // Customize Layout moves into the overflow then (layoutActions.ts `EditorActionsInTitleBar`).
         let editor_actions = !auxiliary && self.title_bar_has_editor_actions();
+        // The editor actions, the global actions' leading and navigation buttons and the overflow share one key context
+        // (it clones every setting's context key); a compact window shows no global actions.
+        let context = std::cell::OnceCell::new();
         let mut editor_action_items = Vec::new();
         if editor_actions && self.editors.active_index().is_some() {
-            editor_action_items = self.editor_title_primary_actions(Some(actions_bar), foreground, window, cx);
+            editor_action_items = self.editor_title_primary_actions(Some(actions_bar), foreground, &context, window, cx);
             editor_action_items.push(div().w(px(1.)).h(px(16.)).my(px(3.)).mx(px(4.)).bg(disabled).into_any_element());
         }
         let side_bar_toggle = if self.side_bar_visible() { "layout-sidebar-left" } else { "layout-sidebar-left-off" };
@@ -1640,10 +1646,9 @@ impl Workbench {
         }
         // titlebarPart.ts `createActionToolBar`: the editor, layout and global actions are one toolbar, one tab stop.
         let mut actions = Vec::new();
-        // The global actions' leading and navigation buttons and the overflow share one key context; a compact window shows none.
-        let global_context = (!compact).then(|| self.key_context(window));
+        let global_context = (!compact).then(|| context.get_or_init(|| self.key_context(window)));
         // titlebarPart.ts: `MenuId.TitleBar`'s `0_leading` group and a separator lead the toolbar, but in a compact window.
-        if let Some(context) = &global_context {
+        if let Some(context) = global_context {
             let leading = self.title_bar_global_buttons(TITLE_BAR_LEADING_GROUP, foreground, context, cx);
             if !leading.is_empty() {
                 actions.extend(leading.into_iter().map(|(id, button)| title_item(actions_bar, &id, button, cx)));
@@ -1699,7 +1704,7 @@ impl Workbench {
             }
         }
         // titlebarPart.ts: the global actions (`MenuId.TitleBar`, the bell) come after the layout controls.
-        if let Some(context) = &global_context {
+        if let Some(context) = global_context {
             let global = self.title_bar_global_buttons("navigation", foreground, context, cx);
             actions.extend(global.into_iter().map(|(id, button)| title_item(actions_bar, &id, button, cx)));
         }
@@ -1725,7 +1730,7 @@ impl Workbench {
             actions.push(title_item(actions_bar, "manage", manage, cx));
         }
         // The toolbar's overflow ends it: the editor actions' secondary ones, Customize Layout and the other global groups.
-        let global_overflow = global_context.as_ref().is_some_and(|context| !self.title_bar_global_secondary_actions(context).is_empty());
+        let global_overflow = global_context.is_some_and(|context| !self.title_bar_global_secondary_actions(context).is_empty());
         if editor_actions && (layout_control_enabled && !named_layouts_control || self.editors.active_index().is_some()) || global_overflow {
             let more = self.editor_title_more_button(foreground, true, cx);
             actions.push(title_item(actions_bar, "more", more, cx));
@@ -1754,7 +1759,7 @@ impl Workbench {
             .child(center)
             .child(right)
             // titlebarPart.ts `createContentArea` off macOS: the app icon and the custom menu bar (`title_bar_left`).
-            .when(OS != Os::Macintosh, |bar| bar.child(self.title_bar_left(auxiliary, foreground, global_context.as_ref(), window, cx).absolute().left_0().top_0().h_full().opacity(opacity)))
+            .when(OS != Os::Macintosh, |bar| bar.child(self.title_bar_left(auxiliary, foreground, global_context, window, cx).absolute().left_0().top_0().h_full().opacity(opacity)))
             // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
             // which moves, snaps and maximizes the window.
             .when(OS == Os::Windows, |bar| {
@@ -1790,12 +1795,21 @@ impl Workbench {
         self.theme.opaque_on_workbench(shell).or_else(|| self.theme.opaque_on_workbench("modernUI.shellBackground")).unwrap_or_else(|| self.color("titleBar.activeBackground"))
     }
 
+    /// The notebook input owns the title while its embedded cell editor has focus.
+    fn title_editor(&self) -> Option<&crate::editor::OpenEditor> {
+        let editor = self.editors.active()?;
+        if editor.document().scheme == crate::notebook::CELL_SCHEME {
+            return self.editors.active_tab().filter(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME).or(Some(editor));
+        }
+        Some(editor)
+    }
+
     /// windowTitle.ts `getFullWindowTitle` with the macOS `window.title` default
     /// `${activeEditorShort}${separator}${rootName}${separator}${folderLocation}${separator}${profileName}`, the last two
     /// empty here, or `nameLong` when it is empty, with the title decorations.
     pub(crate) fn window_title(&self) -> String {
         let root_name = self.workspace().map(Workspace::label).unwrap_or_default();
-        let active_editor = self.editors.active().map(|editor| self.editor_name(editor)).unwrap_or_default();
+        let active_editor = self.title_editor().map(|editor| self.editor_name(editor)).unwrap_or_default();
         let parts: Vec<_> = [active_editor, root_name].into_iter().filter(|part| !part.is_empty()).collect();
         let title = match parts.is_empty() {
             true => crate::product::name_long().to_string(),
@@ -1816,7 +1830,7 @@ impl Workbench {
     /// windowTitle.ts `getCommandCenterLabel` with commandCenterControl.ts `showFileName: showTabs === 'none'`: the
     /// active editor's short title, dirty marked, else the workspace name, else "Search", after the title decorations.
     fn command_center_label(&self) -> String {
-        let file_name = self.editors.active().filter(|_| self.editor_show_tabs() == "none").map(|editor| {
+        let file_name = self.title_editor().filter(|_| self.editor_show_tabs() == "none").map(|editor| {
             let dirty = if self.editor_shows_dirty(editor) { "\u{25cf} " } else { "" };
             format!("{dirty}{}", self.editor_name(editor))
         });
@@ -2247,7 +2261,7 @@ impl Workbench {
                     .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                         let modifiers = event.modifiers();
                         let mode = workbench.list_click_mode();
-                        let multi_select = if mode.alt_multi_select { modifiers.alt } else { modifiers.platform };
+                        let multi_select = mode.multi_select(modifiers);
                         let double_click = event.click_count() == 2;
                         window.focus(&workbench.explorer.focus.clone(), cx);
                         let tree = workbench.folder.as_mut().expect("rows exist only with a folder");

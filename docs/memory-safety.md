@@ -32,7 +32,7 @@ RSCode is Rust, so memory safety is the default. It stops being the default in t
 
 ## Inventory
 
-Every file of `native/crates` that has `unsafe` code, with what it calls and the facts its blocks rely on. The per-block fact is the `SAFETY` comment in the file. If this table and the code disagree on the set of files, `bun port/tools/docs-check.ts` fails.
+Every file of `native/crates` that has `unsafe` code, with what it calls and the facts its blocks rely on. The per-block fact is the `SAFETY` comment in the file. If this table and the code disagree on the set of files, `bun port/tools/ci/docs-check.ts` fails.
 
 | File | Calls | Relies on |
 |---|---|---|
@@ -76,6 +76,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/workbench/menubar.rs` | `NSMenuItem` with a selector | The selectors are ones AppKit answers. Main thread. |
 | `app/src/workbench/process_explorer.rs` | libc `kill`, `sysconf` | The pid is a row of the process list. |
 | `app/src/workbench/terminal_quick_fix.rs` | libc `kill` | The pid is a field of digits from `lsof`, never 0 or negative (`capture_pid`). |
+| `exthost/src/job.rs` | Windows job creation, limits and process assignment. Tests query the console and wait for a process. | Each unnamed job has a single non-inheritable owned handle. The limit buffer and both handles stay live through their calls. |
 | `exthost/src/main_thread_secret_state/windows.rs` | Credential Manager | Credentials that the system allocates are freed once with `CredFree`. |
 | `exthost/src/pipe.rs` | Named pipes with overlapped I/O | A buffer and its `OVERLAPPED` outlive the operation: the function returns only after the operation ends. |
 | `exthost/src/request/macos.rs` | NSURLSession, CFNetwork proxies and PAC, GSS | Copy-rule objects are released once. The PAC callback writes into a slot that outlives its run loop. |
@@ -90,17 +91,17 @@ Each check fails on a violation. "Shown red" names the planted violation that pr
 | No `unsafe` in the nine pure crates | `#![forbid(unsafe_code)]` at each crate root | Every build | An `unsafe` block added to `diff/src/lib.rs` stops the build. |
 | An unsafe operation in an `unsafe fn` needs its own block | `unsafe_op_in_unsafe_fn = "deny"` in `native/Cargo.toml` | Every build | A raw pointer read without a block in an `unsafe fn` of `exthost` stops the build. |
 | Each block has a `SAFETY` comment | `clippy::undocumented_unsafe_blocks = "deny"` in `native/Cargo.toml` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, in the `safety` jobs of `.github/workflows/ci.yml` | A block without a comment in `exthost/src/utc.rs` fails clippy. |
-| `unsafe` only in the listed files | `bun port/tools/docs-check.ts` | Seconds, anywhere, and in the `checks` job of `.github/workflows/ci.yml` | A file with `unsafe` that is not in the inventory fails the check. |
+| `unsafe` only in the listed files | `bun port/tools/ci/docs-check.ts` | Seconds, anywhere, and in the `checks` job of `.github/workflows/ci.yml` | A file with `unsafe` that is not in the inventory fails the check. |
 | No known vulnerable dependency | `cargo deny --locked check advisories` with `native/deny.toml` | Seconds, needs the advisory database. In the `checks` job of `.github/workflows/ci.yml` | The first run on the lock file failed on four advisories. |
 
 Notes on the checks:
 
 - Clippy sees only the code of the OS it builds for, so the gate is one run per OS. `native/Cargo.toml` turns the other clippy lints off except a few that catch leftovers (`dbg!`, `todo!`, a lock held across `.await`, an `allow` without a reason), and `-D warnings` fails the run on any rustc warning. All three run from a laptop through the Studio:
-  - macOS: `port/tools/studio 'cd native && cargo gc clippy --workspace --all-targets --locked -- -D warnings'`
-  - Windows: `port/tools/windows-build 'cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc --locked -- -D warnings'`
-  - Linux: `port/tools/linux-build 'cd native && rustup component add clippy && cargo gc clippy --workspace --all-targets --locked -- -D warnings'`. The image of `port/tools/linux/Dockerfile` has no clippy, so each run adds it.
+  - macOS: `port/tools/infra/studio 'cd native && cargo gc clippy --workspace --all-targets --locked -- -D warnings'`
+  - Windows: `port/tools/build/windows-build 'cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc --locked -- -D warnings'`
+  - Linux: `port/tools/build/linux-build 'cd native && rustup component add clippy && cargo gc clippy --workspace --all-targets --locked -- -D warnings'`. The image of `port/tools/linux/Dockerfile` has no clippy, so each run adds it.
 - An ignored advisory in `native/deny.toml` has a reason. If the reason no longer holds, remove the entry.
-- `.github/workflows/ci.yml` runs clippy in its own `safety` job on macOS arm64 and Linux x64 and arm64, none of them expected red, so a missing SAFETY comment fails the run on each. Windows is paused and out of ci.yml: there the `port/tools/windows-build` command of this list is the gate.
+- `.github/workflows/ci.yml` runs clippy in its own `safety` job on macOS arm64 and Linux x64 and arm64, none of them expected red, so a missing SAFETY comment fails the run on each. Windows is paused and out of ci.yml: there the `port/tools/build/windows-build` command of this list is the gate.
 
 ## What the checks do not prove
 

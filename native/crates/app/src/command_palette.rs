@@ -211,7 +211,7 @@ pub struct MenuItem {
 }
 
 /// The reference's command titles and `MenuId.CommandPalette` items without the extensions' ones, dumped from
-/// 1.147.0 by port/tools/ref-commands. `labels` is what the Keyboard Shortcuts editor shows for each command id.
+/// 1.147.0 by port/tools/reference/ref-commands. `labels` is what the Keyboard Shortcuts editor shows for each command id.
 /// The dump's `productService.nameShort` (the update commands' category) and `applicationName` (the Shell Command
 /// titles) become the port's.
 pub(crate) static REFERENCE: LazyLock<Value> = LazyLock::new(|| {

@@ -1,9 +1,19 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useState, type MouseEvent } from "react";
 
 import mark from "../../../port/assets/icon.png";
 import { Desktop } from "../desktop";
 import { Footer } from "../footer";
 import { Icon, RustMark } from "../icon";
+import {
+  architectureOf,
+  downloadFor,
+  latest,
+  platformOf,
+  repo,
+  type Architecture,
+  type Platform,
+} from "../platform";
 import { pageHead } from "../seo";
 
 export const Route = createFileRoute("/")({
@@ -16,35 +26,52 @@ export const Route = createFileRoute("/")({
   component: Page,
 });
 
-const repo = "https://github.com/rokartur/rscode";
-const latest = `${repo}/releases/latest`;
 // Each icon has its own move while the pointer is on its button.
 const platforms = [
   {
     os: "macos",
     name: "macOS",
     icon: "apple",
-    href: latest,
     hover: "group-hover/download:motion-safe:animate-wiggle",
   },
   {
     os: "linux",
     name: "Linux",
     icon: "linux",
-    href: latest,
     hover: "group-hover/download:motion-safe:animate-hop",
   },
   {
     os: "windows",
     name: "Windows",
     icon: "windows",
-    href: latest,
     hover: "group-hover/download:motion-safe:animate-pop",
   },
 ] as const;
 const rise = "motion-safe:animate-rise motion-reduce:animate-fade";
 
 function Page() {
+  const [choice, setChoice] = useState<Platform>();
+  const [busy, setBusy] = useState(false);
+
+  async function download(event: MouseEvent<HTMLAnchorElement>, os: Platform, arch?: Architecture) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (!arch && os === platformOf(navigator.userAgent, navigator.maxTouchPoints)) {
+        arch = await architectureOf(navigator);
+      }
+      if (!arch) {
+        setChoice(os);
+        return;
+      }
+      window.location.assign(await downloadFor(os, arch));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="mx-auto w-full max-w-[1148px] px-5 pb-20 text-base/tight [--indent:0px] sm:px-6 sm:pb-28 sm:[--indent:42px]">
       <header className={`ml-(--indent) w-fit pt-8 sm:pt-10 ${rise}`}>
@@ -77,14 +104,52 @@ function Page() {
           </p>
           <p className={`${rise} mt-8 flex flex-wrap gap-2.5 [animation-delay:180ms]`}>
             {platforms.map((platform) => (
-              <DownloadAction key={platform.os} platform={platform} />
+              <DownloadAction
+                key={platform.os}
+                platform={platform}
+                onClick={(event) => download(event, platform.os)}
+              />
             ))}
           </p>
+          <div aria-live="polite" className="text-sm text-muted">
+            {busy ? (
+              <p className="mt-3">Checking GitHub for the latest release…</p>
+            ) : (
+              choice && (
+                <p className="mt-3 flex flex-wrap items-center gap-3">
+                  {platforms.find(({ os }) => os === choice)?.name}
+                  {(["arm64", "x64"] as const).map((arch) => (
+                    <a
+                      key={arch}
+                      href={latest}
+                      className="text-fg underline underline-offset-3"
+                      onClick={(event) => download(event, choice, arch)}
+                    >
+                      {choice === "macos"
+                        ? arch === "arm64"
+                          ? "Apple Silicon"
+                          : "Intel"
+                        : arch === "arm64"
+                          ? "ARM64"
+                          : "x64"}
+                    </a>
+                  ))}
+                </p>
+              )
+            )}
+          </div>
           <p
             className={`${rise} mt-4 text-xs/[1.35] tracking-[0.005em] text-subtle [animation-delay:240ms]`}
           >
-            <a href={`${repo}#download`} className="text-fg/70 underline-offset-3 hover:underline">
+            <a
+              href={`${repo}#install-from-the-terminal`}
+              className="text-fg/70 underline-offset-3 hover:underline"
+            >
               Terminal commands
+            </a>{" "}
+            ·{" "}
+            <a href={latest} className="text-fg/70 underline-offset-3 hover:underline">
+              All downloads
             </a>{" "}
             · Free and open source, Apache-2.0. Extensions from Open VSX.
           </p>
@@ -114,10 +179,17 @@ function Page() {
   );
 }
 
-function DownloadAction({ platform }: { platform: (typeof platforms)[number] }) {
+function DownloadAction({
+  platform,
+  onClick,
+}: {
+  platform: (typeof platforms)[number];
+  onClick: (event: MouseEvent<HTMLAnchorElement>) => void;
+}) {
   return (
     <a
-      href={platform.href}
+      href={latest}
+      onClick={onClick}
       data-os={platform.os}
       aria-label={`Download for ${platform.name}`}
       className="group/download flex h-10 items-center gap-2 rounded-xl px-4 text-[15px] font-medium whitespace-nowrap ring-1 ring-fg/15 transition-[background-color,box-shadow,opacity,scale] duration-150 ease-out ring-inset hover:bg-hover hover:ring-fg/25 active:scale-[0.97] detected:order-first detected:bg-primary detected:px-[18px] detected:text-on-primary detected:ring-0 detected:hover:bg-primary detected:hover:opacity-90"

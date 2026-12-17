@@ -27,10 +27,10 @@ pub const ICONS: [&str; 83] = [
 ];
 
 /// iconPicker.ts `getPickableIcons`: the codicons but `blank` and the small and compact glyphs, one id per font character, from
-/// port/tools/gen-icon-registry.ts.
+/// port/tools/generate/gen-icon-registry.ts.
 static PICKER_ICONS: LazyLock<Vec<String>> = LazyLock::new(|| serde_json::from_str(include_str!("../icon_picker.json")).expect("icon_picker.json is a list of ids"));
 
-/// codiconsMetadata.ts' search terms by codicon id, from port/tools/gen-icon-registry.ts.
+/// codiconsMetadata.ts' search terms by codicon id, from port/tools/generate/gen-icon-registry.ts.
 static SEARCH_TERMS: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| serde_json::from_str(include_str!("../icon_search_terms.json")).expect("icon_search_terms.json maps ids to terms"));
 
 /// userDataProfileIcons.ts `DEFAULT_ICON` (`settings-view-bar-icon`, drawn as the settings gear).

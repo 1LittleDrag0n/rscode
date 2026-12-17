@@ -64,7 +64,7 @@ impl Workbench {
         });
         self.commands.register("workbench.action.openLogsFolder", |workbench, _, _, cx| {
             if let Some(logs_home) = workbench.window_logs_folder().and_then(|folder| folder.parent().map(Path::to_path_buf)) {
-                // shortcut: the port has no main process writing main.log; its session folder is revealed instead.
+                // shortcut: main.log holds only panics (main.rs `log_panics_to`); without one the session folder is revealed instead.
                 let main_log = logs_home.join("main.log");
                 cx.reveal_path(if main_log.exists() { &main_log } else { &logs_home });
             }

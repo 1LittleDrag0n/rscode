@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Makes a Debian package of a port/tools/package-linux folder, as VS Code 1.150.0's build/gulpfile.vscode.linux.ts
+// Makes a Debian package of a port/tools/linux/package-linux folder, as VS Code 1.150.0's build/gulpfile.vscode.linux.ts
 // `prepareDebPackage` and `buildDebPackage` do: the folder in /usr/share/<applicationName>, upstream's desktop entry,
 // URL handler, workspace MIME type and shell completions, the folder's icon in /usr/share/pixmaps, the appdata
 // (port/tools/linux/code.appdata.xml) and the maintainer scripts: upstream's prerm, and postinst and postrm from
@@ -11,8 +11,8 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { displayVersion } from '../app-files.ts';
-import { vscodeSrc } from '../vscode-src.ts';
+import { displayVersion } from '../package/app-files.ts';
+import { vscodeSrc } from '../lib/vscode-src.ts';
 import { elfFiles, fill, writeSystemFiles } from './system-files.ts';
 
 function fail(message: string): never {
@@ -28,7 +28,7 @@ const folder = resolve(folderArg);
 const out = resolve(outArg);
 const productFile = join(folder, 'resources/app/product.json');
 if (!existsSync(productFile)) {
-	fail(`no ${productFile}: not a port/tools/package-linux folder`);
+	fail(`no ${productFile}: not a port/tools/linux/package-linux folder`);
 }
 const product = JSON.parse(readFileSync(productFile, 'utf8'));
 const name: string = product.applicationName;
