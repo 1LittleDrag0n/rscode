@@ -315,8 +315,8 @@ fn evaluate_single_variable(
             || id.to_string(),
             |path| path.to_string_lossy().into_owned(),
         )),
-        "pathSeparator" | "/" => Ok("/".to_string()),
-        "pathListSeparator" | ":" => Ok(":".to_string()),
+        "pathSeparator" | "/" => Ok(config::variables::PATH_SEPARATOR.to_string()),
+        "pathListSeparator" | ":" => Ok(config::variables::PATH_LIST_SEPARATOR.to_string()),
         _ => Ok(id.to_string()),
     }
 }
@@ -340,6 +340,7 @@ fn js_string(value: &Value) -> String {
         Value::String(text) => text.clone(),
         Value::Array(items) => items.iter().map(js_string).collect::<Vec<_>>().join(","),
         Value::Object(_) => "[object Object]".to_string(),
+        Value::Number(number) => config::variables::js_number(number.as_f64().expect("JSON numbers are finite")),
         other => other.to_string(),
     }
 }
@@ -432,6 +433,12 @@ mod tests {
         assert_eq!(run("${config:editor.fontFamily}", true).unwrap_err(), "Brak editor.fontFamily dla ${config:editor.fontFamily}");
         assert_eq!(run("${workspaceFolder:src}", true).unwrap_err(), "Brak src (workspaceFolder)");
         assert_eq!(run("${command:foo} ${input:bar}", true).unwrap(), "${command:foo} ${input:bar}");
+    }
+
+    #[test]
+    fn configuration_numbers_resolve_like_javascript() {
+        let config = settings(json!({ "editor": { "fontSize": 2.0, "lineHeight": 1.5 } }));
+        assert_eq!(resolve("${config:editor.fontSize} ${config:editor.lineHeight}", &context(true), &config).unwrap(), "2 1.5");
     }
 
     #[test]
@@ -783,8 +790,8 @@ mod tests {
             ("${selectedText}", "hello"),
             ("${userHome}", "/Users/me"),
             ("${cwd}", "/VSCode/workspaceLocation"),
-            ("${pathSeparator}${/}", "//"),
-            ("${pathListSeparator}${:}", "::"),
+            ("${pathSeparator}${/}", if cfg!(windows) { r"\\" } else { "//" }),
+            ("${pathListSeparator}${:}", if cfg!(windows) { ";;" } else { "::" }),
             ("${execPath}", "${execPath}"),
         ];
         for (text, expected) in cases {

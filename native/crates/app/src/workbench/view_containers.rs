@@ -171,20 +171,31 @@ pub(super) fn valid_view_containers(extensions: &[exthost::scan::ScannedExtensio
 
 /// viewsExtensionPoint.ts `isValidViewsContainer`; its warning for an empty title keeps the location.
 fn validate_view_containers(descriptors: &Value) -> Result<(), (Severity, String)> {
-    let Some(descriptors) = descriptors.as_array() else { return Err((Severity::Error, "views containers must be an array".into())) };
-    let id_error = "property `id` is mandatory and must be of type `string` with non-empty value. Only alphanumeric characters, '_', and '-' are allowed.";
+    let Some(descriptors) = descriptors.as_array() else {
+        return Err((Severity::Error, crate::nls::localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#viewcontainer requirearray"), "views containers must be an array").into_owned()));
+    };
     for descriptor in descriptors {
         let id = descriptor["id"].as_str().unwrap_or_default();
         if id.is_empty() || !id.chars().all(|char| char.is_ascii_alphanumeric() || char == '_' || char == '-') {
-            return Err((Severity::Error, id_error.into()));
+            return Err((
+                Severity::Error,
+                crate::nls::localize_args(
+                    "vs/workbench/api/browser/viewsExtensionPoint#requireidstring",
+                    "property `{0}` is mandatory and must be of type `string` with non-empty value. Only alphanumeric characters, '_', and '-' are allowed.",
+                    &["id"],
+                ),
+            ));
         }
         for property in ["title", "icon"] {
             if !descriptor[property].is_string() {
-                return Err((Severity::Error, format!("property `{property}` is mandatory and must be of type `string`")));
+                return Err((Severity::Error, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#requirestring", "property `{0}` is mandatory and must be of type `string`", &[property])));
             }
         }
         if descriptor["title"].as_str().is_some_and(|title| title.trim().is_empty()) {
-            return Err((Severity::Warning, "property `title` is mandatory and must be of type `string` with non-empty value".into()));
+            return Err((
+                Severity::Warning,
+                crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#requirenonemptystring", "property `{0}` is mandatory and must be of type `string` with non-empty value", &["title"]),
+            ));
         }
     }
     Ok(())

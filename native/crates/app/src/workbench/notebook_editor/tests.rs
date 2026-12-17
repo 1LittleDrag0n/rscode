@@ -165,6 +165,28 @@ fn apply_cell_edits(workbench: &gpui::Entity<Workbench>, cell_edits: serde_json:
     });
 }
 
+/// mainThreadNotebookDocuments.ts sends metadata only for ChangeDocumentMetadata.
+#[gpui::test]
+fn notebook_change_events_distinguish_unchanged_and_updated_metadata(cx: &mut TestAppContext) {
+    use exthost::rpc::Arg;
+
+    let (workbench, cx, receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "x", "outputs": [] }]), cx);
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+    cx.run_until_parked();
+
+    run(&workbench, "type", cx);
+    run(&workbench, "notebook.cell.insertCodeCellBelow", cx);
+    apply_cell_edits(&workbench, json!([{ "editType": 5, "metadata": { "custom": true } }]), cx);
+    apply_cell_edits(&workbench, json!([{ "editType": 5, "metadata": {} }]), cx);
+
+    let metadata: Vec<_> = receiver
+        .try_iter()
+        .filter(|message| message.proxy == "ExtHostNotebookDocuments" && message.method == "$acceptModelChanged")
+        .map(|message| Arg::from_value(message.args[3].clone()))
+        .collect();
+    assert_eq!(metadata, [Arg::Undefined, Arg::Undefined, Arg::Json(json!({ "custom": true })), Arg::Json(json!({}))]);
+}
+
 fn markup_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext) {
     let cells = json!([
         { "cellKind": 1, "language": "markdown", "source": "# header 1", "outputs": [], "metadata": {} },
@@ -322,6 +344,31 @@ fn the_focused_cell_is_the_code_editor_the_workbench_edits(cx: &mut TestAppConte
     run(&workbench, "notebook.cell.insertCodeCellBelow", cx);
     run(&workbench, "type", cx);
     assert_eq!(sources(&workbench, cx), ["x", "1"]);
+    workbench.update(cx, |workbench, _| {
+        workbench.update_setting("workbench.editor.showTabs", json!("none"));
+        assert_eq!(workbench.window_title(), "Untitled-1.ipynb");
+        assert_eq!(workbench.command_center_label(), "● Untitled-1.ipynb");
+    });
+}
+
+#[gpui::test]
+fn a_pinch_over_an_inactive_cell_zooms_without_moving_focus(cx: &mut TestAppContext) {
+    let cells = json!([
+        { "cellKind": 2, "language": "python", "source": "a = 1", "outputs": [], "metadata": {} },
+        { "cellKind": 2, "language": "python", "source": "b = 2", "outputs": [], "metadata": {} },
+    ]);
+    let (workbench, cx, _) = workbench_with_cells(cells, cx);
+    let handle = workbench.update(cx, |workbench, _| {
+        workbench.update_setting("editor.mouseWheelZoom", json!(true));
+        assert_eq!(workbench.active_notebook_editor().unwrap().focus, 0);
+        workbench.host.notebooks.models[0].cells[1].handle
+    });
+    let position = cx.debug_bounds(format!("notebook-cell-editor-{handle}").leak()).unwrap().center();
+    cx.simulate_event(gpui::PinchEvent { position, delta: 0.1, ..Default::default() });
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.editor_zoom.level() > 0.);
+        assert_eq!(workbench.active_notebook_editor().unwrap().focus, 0);
+    });
 }
 
 #[gpui::test]

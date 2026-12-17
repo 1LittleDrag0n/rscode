@@ -173,7 +173,7 @@ impl Workbench {
             workbench.breakpoints_changed(crate::debug::BreakpointsChange::default(), true, cx);
             let ids: Vec<String> = workbench.debug.sessions.iter().map(|session| session.id.clone()).collect();
             for id in ids {
-                workbench.send_all_breakpoints(&id, cx);
+                workbench.send_all_breakpoints(&id, &[], cx);
             }
             Outcome::done()
         });
@@ -673,6 +673,31 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "abcd", "saveBeforeRestart");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// rscode#909, debugService.ts `removeBreakpoints`: the file of a removed breakpoint is sent again, with no breakpoints
+    /// once its last one is gone, so the adapter stops there no more.
+    #[gpui::test]
+    fn removing_the_last_breakpoint_of_a_file_sends_the_file_with_none(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        let uri = crate::debug::uri_from_string("file:///tmp/a.dart");
+        workbench.update(cx, |workbench, _| {
+            let mut session = Session::new("s".into(), 1, json!({ "name": "s", "type": "dart", "request": "launch" }), json!({}), None, json!({}));
+            session.initialized = true;
+            workbench.debug.sessions.push(session);
+            workbench.debug.model.add_breakpoints(&uri, vec![BreakpointData::at(2)]);
+        });
+        host.try_iter().count();
+
+        workbench.update(cx, |workbench, cx| workbench.toggle_breakpoint(&uri, 2, None, cx));
+        let sent: Vec<Value> = host.try_iter().filter(|message| message.method == "$sendDAMessage").map(|message| message.args[1].clone()).collect();
+        let set = sent.iter().find(|request| request["command"] == "setBreakpoints").expect("the file is sent again");
+        assert_eq!(set["arguments"]["source"]["path"]["path"], "/tmp/a.dart");
+        assert_eq!(set["arguments"]["breakpoints"], json!([]));
     }
 
     #[gpui::test]

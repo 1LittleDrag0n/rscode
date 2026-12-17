@@ -355,10 +355,14 @@ impl Workbench {
         self.part_composites(part).into_iter().filter(|tab| !unpinned.iter().any(|id| id == tab.id) || Some(tab.id) == active).collect()
     }
 
+    fn panel_tab_visible(&self, tab: &CompositeTab) -> bool {
+        self.panel.views.iter().find(|view| view.view_id == tab.view).is_none_or(|view| (view.visible)(self))
+    }
+
     /// The part's composite bar items, pinned or not (`visibleItems`): the built-in containers by registration order
     /// while their view is in them, then the generated ones.
     pub(super) fn part_composites(&self, part: Part) -> Vec<CompositeTab> {
-        let tabs = self.part_containers(part).into_iter().filter(|tab| self.panel.views.iter().find(|view| view.view_id == tab.view).is_none_or(|view| (view.visible)(self))).collect();
+        let tabs = self.part_containers(part).into_iter().filter(|tab| self.panel_tab_visible(tab)).collect();
         self.in_bar_order(part, tabs, |tab| tab.id)
     }
 
@@ -396,8 +400,9 @@ impl Workbench {
         self.tree_views.containers.iter().filter(|container| container.location == Part::Panel).map(|container| container.id).collect()
     }
 
-    /// The part's last active view, else its default: Terminal in the panel (terminal.contribution.ts registers it
-    /// with `isDefault`), the first container in the secondary side bar.
+    /// The part's last active view, else Terminal when no panel container was active yet or the first container with
+    /// views when the last active one has none (`layout.ts` `setPanelHidden(false)`), and the first container in the
+    /// secondary side bar.
     pub(super) fn active_container_in(&self, part: Part) -> Option<&'static str> {
         let (active, key) = match part {
             Part::AuxiliaryBar => (self.panel.auxiliary_active, ACTIVE_AUXILIARY_BAR_KEY),
@@ -408,9 +413,17 @@ impl Workbench {
         let containers = self.part_containers(part);
         let default = match part {
             Part::AuxiliaryBar => containers.first(),
-            _ => containers.iter().find(|tab| Some(tab.id) == default_view_container(Part::Panel)),
+            _ if id.is_none() => containers
+                .iter()
+                .find(|tab| Some(tab.id) == default_view_container(Part::Panel))
+                .or_else(|| containers.iter().find(|tab| self.panel_tab_visible(tab))),
+            _ => containers.iter().find(|tab| self.panel_tab_visible(tab)),
         };
-        containers.iter().find(|tab| Some(tab.id) == id.as_deref()).or(default).map(|tab| tab.id)
+        containers
+            .iter()
+            .find(|tab| Some(tab.id) == id.as_deref() && (part == Part::AuxiliaryBar || self.panel_tab_visible(tab)))
+            .or(default)
+            .map(|tab| tab.id)
     }
 
     /// panelpart.css: a left, right or top panel turns its split and maximize icons to face the editor.
@@ -1149,7 +1162,7 @@ mod tests {
     #[test]
     fn the_focused_filter_takes_the_room_the_tabs_leave() {
         // The reference at 1024x768: a 710px title, Problems, Output and Debug Console, the "..." item, the filter's
-        // 4px margin, two actions, the separator and the global actions (port/results/problems.md).
+        // 4px margin, two actions, the separator and the global actions (port/results/workbench/problems.md).
         assert_eq!(filter_room(710., 306., true, 113.), 255.);
     }
 
@@ -1200,7 +1213,7 @@ mod tests {
     }
 
     /// connectedPaneTabs.css `.title:first-child { border-top-left-radius: inherit }`: the title rounds its top corners
-    /// at the part's 8px; square, it filled the card's corners outside the border (port/results/corners.md panel-tl).
+    /// at the part's 8px; square, it filled the card's corners outside the border (port/results/appearance/corners.md panel-tl).
     #[gpui::test]
     fn the_title_inherits_the_cards_radius(cx: &mut gpui::TestAppContext) {
         let (workbench, cx, ..) = crate::workbench::goto_symbol::tests::open(cx, "panel-title-corners", "");

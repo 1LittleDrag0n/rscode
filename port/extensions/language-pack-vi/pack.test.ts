@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { validTranslation } from '../../tools/readme-translation.ts';
+import { validTranslation } from '../../tools/translation/readme-translation.ts';
 
 const manifest = JSON.parse(readFileSync(join(import.meta.dir, 'package.json'), 'utf8'));
 const localization = manifest.contributes.localizations[0];

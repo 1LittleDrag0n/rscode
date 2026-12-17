@@ -99,10 +99,14 @@ impl Workbench {
         if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME {
             return;
         }
-        // A notebook editor's history entry is its notebook (a cell model is what its code editor edits).
+        // A notebook editor's history entry is its notebook (a cell model is what its code editor edits), a custom editor's
+        // or media preview's the file it shows (historyService.ts keeps the editor input; customEditorInput.ts's resource is
+        // that file, not the webview panel's placeholder). shortcut: a custom editor of another scheme keeps its placeholder,
+        // and reopening an entry uses the file's default editor, so a custom editor picked with Reopen With reopens in the
+        // default one where upstream reopens the same editor; upgrade when the history holds editor inputs.
         let path = match self.active_notebook_resource() {
             Some((_, path)) => path,
-            None => editor.document().path.clone(),
+            None => self.webview_resource(&editor.document().path).unwrap_or_else(|| editor.document().path.clone()),
         };
         if self.quick_access.editor_history.entries.first() == Some(&path) || self.history_exclude_matcher()(&path, None) {
             return;

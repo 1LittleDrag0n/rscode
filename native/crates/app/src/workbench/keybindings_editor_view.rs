@@ -138,6 +138,8 @@ pub struct KeybindingsEditor {
     /// Record Keys is checked: keys pressed in the search are typed as their user settings labels.
     recording: bool,
     recorded: Vec<Chord>,
+    /// The modifiers held at the last modifiers change, to tell a modifier going down from one going up.
+    held: gpui::Modifiers,
     define: Option<Define>,
     pub when: Option<WhenEdit>,
     /// The command whose row is revealed and selected once the model has it bound (`unAssignedKeybindingItemToRevealAndFocus`).
@@ -171,6 +173,9 @@ pub struct KeybindingsEditor {
 pub(super) struct Define {
     row: Option<(Entry, bool)>,
     chords: Vec<Chord>,
+    /// The input's native caret: when a key last moved it, and the timer that redraws its blink until the widget hides.
+    caret_moved: Instant,
+    _blink: Task<()>,
 }
 
 /// The `WhenInputWidget` of a row's When column.
@@ -195,6 +200,7 @@ impl KeybindingsEditor {
             sort_by_precedence: false,
             recording: false,
             recorded: Vec::new(),
+            held: gpui::Modifiers::default(),
             define: None,
             when: None,
             reveal_command: None,
@@ -224,9 +230,13 @@ impl KeybindingsEditor {
     }
 }
 
-/// `printKeybinding` of `KeybindingsSearchWidget`: a third chord starts over. GPUI reports no key down for a lone
-/// modifier, so the incomplete chord upstream replaces never shows.
+/// `printKeybinding` of `KeybindingsSearchWidget`: a third chord starts over.
 pub fn record_chord(chords: &mut Vec<Chord>, chord: Chord) {
+    // A chord with no dispatch string (a lone modifier) is incomplete: the next key replaces it.
+    if let Some(last) = chords.last_mut().filter(|last| last.dispatch().is_none()) {
+        *last = chord;
+        return;
+    }
     if chords.len() == 2 {
         chords.clear();
     }
@@ -625,6 +635,22 @@ impl Workbench {
         false
     }
 
+    /// `KeybindingsSearchWidget._onKeyDown` of a modifier key going down: GPUI reports it as a modifiers change, not a
+    /// keystroke, so the recorders see it here. The modifiers held so far make an incomplete chord (`ctrl`,
+    /// `ctrl+shift`) that the next key replaces; a modifier going up records nothing, as upstream listens to keydown only.
+    pub(super) fn keybindings_editor_modifiers_changed(&mut self, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        let held = std::mem::replace(&mut self.keybindings_editor.held, modifiers);
+        // Only the recorders take a modifier: a press anywhere else returns before building a chord.
+        let editor = &self.keybindings_editor;
+        if !editor.define_focus.is_focused(window) && !editor.search_focus.is_focused(window) {
+            return;
+        }
+        let pressed = [(modifiers.control && !held.control, "control"), (modifiers.shift && !held.shift, "shift"), (modifiers.alt && !held.alt, "alt"), (modifiers.platform && !held.platform, "platform")];
+        let Some((_, key)) = pressed.into_iter().find(|(down, _)| *down) else { return };
+        let chord = Chord::from_keystroke(&gpui::Keystroke { modifiers, key: key.to_string(), key_char: None });
+        self.keybindings_editor_record_key(chord, &Resolution::NoMatchingKb, window, cx);
+    }
+
     /// The modal's key handler: a key bound to a `workbench.*` command the modal does not allow does nothing while
     /// focus is in the modal, unless `workbench.editor.useModal` is `all`, or `off`, where no modal part exists.
     pub(super) fn modal_blocks_command(&self, resolution: &Resolution, window: &Window) -> bool {
@@ -675,8 +701,10 @@ impl Workbench {
 
     /// `DefineKeybindingWidget.define`: the widget takes the focus and records until Enter, Escape or a blur.
     pub(super) fn show_define_widget(&mut self, row: Option<(Entry, bool)>, window: &mut Window, cx: &mut Context<Self>) {
+        let blink = Self::caret_blink_task(window, cx);
+        let caret_moved = cx.background_executor().now();
         let editor = &mut self.keybindings_editor;
-        editor.define = Some(Define { row, chords: Vec::new() });
+        editor.define = Some(Define { row, chords: Vec::new(), caret_moved, _blink: blink });
         let focus = editor.define_focus.clone();
         window.focus(&focus, cx);
         // `onBlur` cancels.
@@ -687,6 +715,7 @@ impl Workbench {
     fn record_define_chord(&mut self, chord: Chord, cx: &mut Context<Self>) {
         let Some(define) = self.keybindings_editor.define.as_mut() else { return };
         record_chord(&mut define.chords, chord);
+        define.caret_moved = cx.background_executor().now();
         cx.notify();
     }
 
@@ -703,6 +732,7 @@ impl Workbench {
             return self.hide_define(None, window, cx);
         }
         define.chords.clear();
+        define.caret_moved = cx.background_executor().now();
         cx.notify();
     }
 
@@ -1581,7 +1611,14 @@ impl Workbench {
             output = output.child(div().mx(px(4.)).flex().children(chord.key_caps().into_iter().map(|label| self.key_cap(&label, false))));
         }
         let input_border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(transparent()) };
+        // keybindingWidgets.ts: the widget's KeybindingsSearchWidget is a centered native input, so its caret blinks
+        // after the recorded keys.
+        let since_moved = cx.background_executor().now().saturating_duration_since(define.caret_moved);
+        let caret_on = focused && self.native_caret_on(since_moved);
+        let foreground = self.foreground_or("input.foreground");
+        let caret = div().debug_selector(|| "define-keybinding-caret".into()).w(px(1.)).h(px(17.)).when(caret_on, |caret| caret.bg(foreground));
         let input = div()
+            .debug_selector(|| "define-keybinding-input".into())
             .mt(px(10.))
             .w(px(DEFINE_WIDTH))
             .h(px(30.))
@@ -1592,8 +1629,9 @@ impl Workbench {
             .bg(self.color("input.background"))
             .border_1()
             .border_color(input_border)
-            .text_color(self.foreground_or("input.foreground"))
-            .child(value.clone());
+            .text_color(foreground)
+            .child(value.clone())
+            .child(caret);
         let label = value.clone();
         div()
             .id("define-keybinding-widget")

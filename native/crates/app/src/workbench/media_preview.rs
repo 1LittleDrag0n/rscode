@@ -508,7 +508,7 @@ pub(super) fn encode_path(path: &Path) -> String {
 }
 
 /// webview.ts `asWebviewUri` without a remote, with `encodeAuthority`.
-fn as_webview_uri(resource: &files::Resource) -> String {
+pub(super) fn as_webview_uri(resource: &files::Resource) -> String {
     let mut authority = String::new();
     for character in resource.authority.chars() {
         if character.is_ascii_alphanumeric() {

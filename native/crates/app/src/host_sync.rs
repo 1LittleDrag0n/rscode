@@ -385,7 +385,7 @@ impl HostSync {
         let was_dirty = model.dirty;
         let event = model.cell_content_changed(index);
         let uri = model.uri.clone();
-        self.send("ExtHostNotebookDocuments", "$acceptModelChanged", vec![uri.clone(), json!({ exthost::rpc::WITH_BUFFERS_KEY: event }), json!(true), Value::Null]);
+        self.send("ExtHostNotebookDocuments", "$acceptModelChanged", vec![uri.clone(), json!({ exthost::rpc::WITH_BUFFERS_KEY: event }), json!(true), exthost::rpc::undefined()]);
         if !was_dirty {
             self.send("ExtHostNotebookDocuments", "$acceptDirtyStateChanged", vec![uri, json!(true)]);
         }
@@ -1153,7 +1153,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("code-gpui-live-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("src")).unwrap();
         std::fs::write(folder.join("src/main.ts"), "export const answer = 42;\n").unwrap();
-        // Built extensions, as main.rs reads them; port/tools/pixel-check points this at the reference checkout.
+        // Built extensions, as main.rs reads them; port/tools/ui/pixel-check points this at the reference checkout.
         let extensions_dir = std::env::var_os("VSCODE_GPUI_EXTENSIONS").map(PathBuf::from).unwrap_or_else(|| app_root.join("extensions"));
         let extensions = scan_builtin_extensions(&extensions_dir).unwrap();
         let user_data = folder.join(".user-data");
