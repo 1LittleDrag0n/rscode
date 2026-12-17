@@ -759,6 +759,7 @@ impl Workbench {
 
     /// terminalInstance.ts `reuseTerminal` of a task terminal: `launch` runs in it, after `initial_text`.
     pub(super) fn reuse_terminal(&mut self, id: u32, mut launch: ShellLaunchConfig, initial_text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_terminal_notifications(id, window, cx);
         self.prepare_terminal_launch(&mut launch);
         let colors = TerminalColors::new(&self.theme);
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
@@ -1066,6 +1067,7 @@ impl Workbench {
     /// terminalGroup.ts `_onInstanceDisposed`: the next pane of the group becomes active; an empty group goes, and
     /// with it the view when it was the last one and `terminal.integrated.hideOnLastClosed` is on.
     pub(super) fn dispose_terminal(&mut self, id: u32, exit_reason: u8, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_terminal_notifications(id, window, cx);
         let view = &mut self.terminal_view;
         let had_focus = view.focus.is_focused(window);
         let Some(index) = view.instances.iter().position(|instance| instance.id == id) else { return };

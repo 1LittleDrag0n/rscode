@@ -285,6 +285,8 @@ impl TerminalInstance {
     pub fn reuse(&mut self, launch: ShellLaunchConfig, initial_text: &str, colors: &colors::TerminalColors) -> Option<PtyReceiver> {
         self.process(b"\n\x1b[G", colors);
         self.process(initial_text.as_bytes(), colors);
+        self.osc99_sequences.clear();
+        self.osc99 = Default::default();
         self.waiting_on_exit = false;
         self.exit_code = None;
         self.spawn_error = None;
@@ -569,7 +571,8 @@ impl TerminalInstance {
             self.record(json!({ "type": "input", "data": data }));
         }
         self.last_input_event = Some(data.to_owned());
-        self.write_input(data, Input::User);
+        self.write_to_pty(data.as_bytes().to_vec(), Input::User);
+        self.follow_input(data);
     }
 
     /// `record` of Record Terminal Session: the event goes to the recording, if one runs.
@@ -580,11 +583,10 @@ impl TerminalInstance {
         }
     }
 
-    fn write_input(&mut self, data: &str, source: Input) {
+    fn follow_input(&mut self, data: &str) {
         self.term.scroll_display(Scroll::Bottom);
         self.term.clear_selection();
         self.prompt_input.user_input(data);
-        self.write_to_pty(data.as_bytes().to_vec(), source);
         if let Some(on_input) = &mut self.on_input {
             on_input();
         }
@@ -596,20 +598,23 @@ impl TerminalInstance {
         if should_execute && !text.ends_with('\r') {
             text.push('\r');
         }
-        self.send_to_process(&text, Input::User);
+        self.write_to_pty(text.as_bytes().to_vec(), Input::User);
+        self.sent_text(&text);
     }
 
     /// terminal.notification.contribution.ts writeToProcess uses sendText(data, false).
     /// OSC 99 responses are already single-line and must share the parser's reply budget.
     pub fn answer_notification(&mut self, text: &str) {
-        self.send_to_process(text, Input::Reply);
+        if self.write_to_pty(text.as_bytes().to_vec(), Input::Reply) {
+            self.sent_text(text);
+        }
     }
 
-    fn send_to_process(&mut self, text: &str, source: Input) {
+    fn sent_text(&mut self, text: &str) {
         if self.recording.is_some() {
             self.record(json!({ "type": "sendText", "data": text }));
         }
-        self.write_input(text, source);
+        self.follow_input(text);
     }
 
     /// xterm.js `paste`: line breaks become carriage returns, wrapped in bracketed paste mode markers when the
@@ -628,11 +633,14 @@ impl TerminalInstance {
         }
     }
 
-    fn write_to_pty(&mut self, data: Vec<u8>, source: Input) {
+    fn write_to_pty(&mut self, data: Vec<u8>, source: Input) -> bool {
         if let Some(pty) = &self.pty {
-            pty.flow.write(data, source);
+            pty.flow.write(data, source)
         } else if let Some(process_input) = &mut self.process_input {
             process_input(&String::from_utf8_lossy(&data));
+            true
+        } else {
+            false
         }
     }
 

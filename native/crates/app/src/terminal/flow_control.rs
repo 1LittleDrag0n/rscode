@@ -74,7 +74,7 @@ impl FlowControl {
         Ok(())
     }
 
-    pub(super) fn write(&self, bytes: Vec<u8>, source: Input) {
+    pub(super) fn write(&self, bytes: Vec<u8>, source: Input) -> bool {
         let cost = match source {
             Input::User => 0,
             Input::Reply => bytes.len().max(64),
@@ -85,6 +85,9 @@ impl FlowControl {
             && input.send((bytes, cost)).is_ok()
         {
             state.replies += cost;
+            true
+        } else {
+            false
         }
     }
 
