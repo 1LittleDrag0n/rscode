@@ -378,7 +378,14 @@ impl Workbench {
             workbench.create_new_terminal(window, cx);
             Outcome::done()
         });
-        self.commands.register("workbench.action.terminal.split", |workbench, _, window, cx| {
+        self.commands.register("workbench.action.terminal.split", |workbench, args, window, cx| {
+            // terminalService.ts `getInstanceHost`: TerminalLocation.Panel uses the group service.
+            if args.first().is_some_and(|options| options["location"] == 1) {
+                if workbench.terminal_view.group_active_instance_id().is_none() {
+                    return Outcome::done();
+                }
+                workbench.terminal_view.active_editor = None;
+            }
             workbench.create_terminal(None, true, window, cx);
             Outcome::done()
         });
@@ -402,8 +409,9 @@ impl Workbench {
             workbench.show_terminal_profiles(true, false, window, cx);
             Outcome::done()
         });
+        // terminalActions.ts `Kill` uses groupService.activeInstance, even with a terminal editor active.
         self.commands.register("workbench.action.terminal.kill", |workbench, _, window, cx| {
-            if let Some(id) = workbench.terminal_view.active_instance_id() {
+            if let Some(id) = workbench.terminal_view.group_active_instance_id() {
                 workbench.kill_terminal(id, window, cx);
             }
             Outcome::done()
@@ -1517,8 +1525,20 @@ impl Workbench {
             // fixed (22 + 16 - 3): taffy sizes a row with a negative-margin child to 0.
             .child(div().w(px(35.)).flex_none().flex().items_center().child(self.action_bar_item(TERMINAL_VIEW_ID, "new", self.search_action("add", "workbench.action.terminal.new", true, cx).debug_selector(|| "terminal-new".into()), cx)).child(self.action_bar_item(TERMINAL_VIEW_ID, "new-profile", self.terminal_profile_chevron(foreground, Vec::new(), cx).debug_selector(|| "terminal-new-profile".into()), cx)))
             .when(show_inline_actions, |actions| {
-                let split = self.turned_action("split-horizontal", self.panel_title_icon_turns(), "workbench.action.terminal.split", true, cx).debug_selector(|| "terminal-split".into());
-                actions.child(self.action_bar_item(TERMINAL_VIEW_ID, "split", split, cx)).child(self.action_bar_item(TERMINAL_VIEW_ID, "kill", self.search_action("trash", "workbench.action.terminal.kill", true, cx), cx))
+                // terminalView.ts `panelOnlySplitAction`: only the view title forces Split into the panel.
+                let hover = self.color("toolbar.hoverBackground");
+                let split = self.turned_icon("split-horizontal", 22., 16., foreground, self.panel_title_icon_turns())
+                    .id("workbench.action.terminal.split")
+                    .debug_selector(|| "terminal-split".into())
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|action| action.bg(hover))
+                    .on_click(cx.listener(|workbench, _, window, cx| {
+                        cx.stop_propagation();
+                        workbench.execute_command("workbench.action.terminal.split", vec![json!({ "location": 1 })], window, cx);
+                    }));
+                let kill = self.search_action("trash", "workbench.action.terminal.kill", true, cx).debug_selector(|| "terminal-kill".into());
+                actions.child(self.action_bar_item(TERMINAL_VIEW_ID, "split", split, cx)).child(self.action_bar_item(TERMINAL_VIEW_ID, "kill", kill, cx))
             })
             .child(self.action_bar_item(TERMINAL_VIEW_ID, "more", self.terminal_more_actions(foreground, cx).debug_selector(|| "terminal-more".into()), cx))
     }
