@@ -160,20 +160,25 @@ fn default_terminal(os: Os) -> String {
     }
 }
 
+/// CreateProcessW requires the extension in lpApplicationName, including for absolute paths.
+fn terminal_executable(os: Os, mut program: PathBuf) -> PathBuf {
+    if os == Os::Windows && program.extension().is_none() {
+        program.set_extension("exe");
+    }
+    program
+}
+
 /// Resolve before changing directories. A relative PATH entry (including an empty one) would
 /// let the selected folder supply the terminal executable.
 fn terminal_binary(exec: &Path, path: &std::ffi::OsStr, cwd: Option<&Path>) -> std::io::Result<PathBuf> {
     check_unc_access(exec)?;
     if exec.is_absolute() {
-        return Ok(exec.to_owned());
+        return Ok(terminal_executable(OS, exec.to_owned()));
     }
     if exec.file_name() == Some(exec.as_os_str()) {
         let canonical_cwd = cwd.map(|path| check_unc_access(path).and_then(|()| path.canonicalize())).transpose()?;
         for dir in std::env::split_paths(path).filter(|dir| dir.is_absolute() && Some(dir.as_path()) != cwd && check_unc_access(dir).is_ok()) {
-            let mut candidate = dir.join(exec);
-            if cfg!(windows) && candidate.extension().is_none() {
-                candidate.set_extension("exe");
-            }
+            let candidate = terminal_executable(OS, dir.join(exec));
             #[cfg(unix)]
             let found = {
                 use std::os::unix::fs::PermissionsExt;
@@ -281,7 +286,16 @@ mod tests {
     }
 
     #[test]
-    fn the_workspace_cannot_supply_the_terminal() {
+    fn windows_supplies_the_exe_extension_for_names_and_full_paths() {
+        for program in ["cmd", r"C:\Windows\System32\cmd", r"C:\My Tools\terminal"] {
+            assert_eq!(terminal_executable(Os::Windows, program.into()), PathBuf::from(format!("{program}.exe")));
+            assert_eq!(terminal_executable(Os::Linux, program.into()), Path::new(program));
+        }
+        assert_eq!(terminal_executable(Os::Windows, "wt.EXE".into()), Path::new("wt.EXE"));
+    }
+
+    #[test]
+    fn terminal_lookup_skips_relative_entries_and_aliases_of_the_selected_folder() {
         let executable = std::env::current_exe().unwrap();
         let dir = executable.parent().unwrap();
         let name = Path::new(executable.file_name().unwrap());
