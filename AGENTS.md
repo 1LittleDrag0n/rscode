@@ -42,6 +42,12 @@ Rules:
 - Before writing a piece that is new to the project from scratch, read how 2 or 3 open-source projects do it, and name them with the choice in `port/notes.md`.
 - Documents cite code as a path plus a symbol, never a line number. After a rename, a move or a deleted symbol: `bun port/tools/ci/docs-check.ts`.
 
+## Orchestration
+
+The lead in the owner's thread is always the [director](.agents/profiles/director.md). Handle simple local tasks and direct commands yourself unless the owner requests the team. For issue batches, plans, implementation, investigations, audits, independent reviews, security-sensitive changes, named roles or resuming team work, follow [`$rscode-team`](.agents/skills/rscode-team/SKILL.md) and delegate the roles the task needs. See the [team guide](.agents/README.md) for examples.
+
+Only the director assigns work, requests corrections and accepts results. Each worker follows its brief and profile, reports directly to the director and never delegates. “Bez agentów” keeps all work in the current thread.
+
 ## Agent skills
 
 ### Issue tracker
