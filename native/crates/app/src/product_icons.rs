@@ -143,12 +143,12 @@ impl ExtensionIcons {
     pub fn load(extensions: &[ScannedExtension]) -> Self {
         let mut defaults = HashMap::new();
         let mut registered = HashSet::new();
-        let mut font_requests: HashMap<PathBuf, Vec<(String, char)>> = HashMap::new();
+        let mut font_requests = HashMap::<PathBuf, (&str, Vec<(String, char)>)>::new();
         for extension in extensions {
             let Some(icons) = extension.description["contributes"].get("icons").and_then(Value::as_object) else { continue };
             let root = std::cell::OnceCell::new();
             for (id, contribution) in icons {
-                if !is_icon_id(id) || contribution["description"].as_str().is_none_or(str::is_empty) {
+                if !is_icon_id(id) || crate::codicons::is_registered(id) || contribution["description"].as_str().is_none_or(str::is_empty) {
                     continue;
                 }
                 let default = &contribution["default"];
@@ -164,6 +164,7 @@ impl ExtensionIcons {
                 if Path::new(font_path).is_absolute() || font_path.contains('\\') {
                     continue;
                 }
+                let Some(format) = Path::new(font_path).extension().and_then(|ext| ext.to_str()).and_then(font_format_for_extension) else { continue };
                 let location = crate::extension_point_messages::join_path(&extension.location, font_path);
                 if !location.starts_with(&extension.location) {
                     continue;
@@ -174,13 +175,13 @@ impl ExtensionIcons {
                 }
                 // iconRegistry.ts registerIcon keeps the first registration.
                 if registered.insert(id) {
-                    font_requests.entry(location).or_default().push((id.clone(), character));
+                    let (_, requests) = font_requests.entry(location).or_insert_with(|| (format, Vec::new()));
+                    requests.push((id.clone(), character));
                 }
             }
         }
         let mut glyphs = HashMap::new();
-        for (path, requests) in font_requests {
-            let Some(format) = path.extension().and_then(|ext| ext.to_str()).and_then(font_format_for_extension) else { continue };
+        for (path, (format, requests)) in font_requests {
             let Ok(raw) = std::fs::read(&path) else { continue };
             let Some(data) = decompress_font(format, raw) else { continue };
             let Ok(face) = ttf_parser::Face::parse(&data, 0) else { continue };
@@ -282,6 +283,30 @@ mod tests {
         assert_eq!(theme.svg(&crate::codicons::icon_ids("open-editors-view-icon"), 16.), None);
         assert_eq!(theme.svg(&crate::codicons::icon_ids("search-view-icon"), 16.), None);
         assert_eq!(theme.svg(&crate::codicons::icon_ids("run-view-icon"), 16.), theme.svg(&["debug-alt"], 16.));
+    }
+
+    #[test]
+    fn built_in_and_first_valid_icon_registrations_win() {
+        let location = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/product-icons");
+        let extension = |id: &str, icons: Value| ScannedExtension {
+            id: id.into(),
+            location: location.clone(),
+            description: Arc::new(serde_json::json!({ "contributes": { "icons": icons } })),
+        };
+        let alias = serde_json::json!({ "description": "Alias", "default": "ext-target" });
+        let glyph = serde_json::json!({ "description": "Glyph", "default": { "fontPath": "./codicon.woff2", "fontCharacter": "\\EB05" } });
+        let invalid = serde_json::json!({ "description": "Unsupported font", "default": { "fontPath": "./package.json", "fontCharacter": "\\EB05" } });
+        let first = extension("test.first", serde_json::json!({
+            "explorer-view-icon": glyph, "git-commit": glyph, "repo-create": alias, "ext-alias": alias, "ext-retry": invalid
+        }));
+        let second = extension("test.second", serde_json::json!({ "ext-alias": glyph, "ext-target": glyph, "ext-retry": glyph }));
+        let icons = ExtensionIcons::load(&[first, second]);
+
+        assert!(icons.svg(&["explorer-view-icon", "git-commit"], 16.).is_none());
+        assert_eq!(icons.resolve_ids("repo-create"), crate::codicons::icon_ids("repo-create"));
+        assert_eq!(icons.resolve_ids("ext-alias"), ["ext-alias", "ext-target"]);
+        assert!(icons.svg(&["ext-alias"], 16.).is_none());
+        assert!(icons.svg(&["ext-retry"], 16.).is_some());
     }
 
     #[test]

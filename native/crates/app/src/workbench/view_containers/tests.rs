@@ -753,6 +753,8 @@ fn a_contributed_container_icon_loads_its_font_and_is_removed_on_reload(cx: &mut
         assert!(workbench.icon_glyph(&["sample-logo"], 24.).is_none());
     });
     cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds("codicon-sample-logo").is_some(), "the Activity Bar draws the contributed icon");
     workbench.update(cx, |workbench, cx| {
         let ContainerIcon::Codicon(name) = &workbench.tree_views.containers[0].icon else { panic!("expected a theme icon") };
         assert!(std::str::from_utf8(&workbench.icon_glyph(&[name], 16.).unwrap()).unwrap().contains("<path"));
@@ -766,6 +768,8 @@ fn a_contributed_container_icon_loads_its_font_and_is_removed_on_reload(cx: &mut
         workbench.set_tree_views(&[], cx);
         assert!(workbench.icon_glyph(&["sample-logo"], 24.).is_none());
     });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert!(workbench.icon_glyph(&["sample-logo"], 24.).is_none()));
 }
 
 /// viewsExtensionPoint.ts `isValidViewsContainer` messages.
