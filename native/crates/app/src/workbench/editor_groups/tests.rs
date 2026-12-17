@@ -944,3 +944,29 @@ fn keybinding_repeat_focuses_and_moves_real_editor_groups(cx: &mut TestAppContex
     assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string()], vec!["b.txt".to_string()]], 1));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// multiEditorTabsControl.ts handles a tab's events for the editor it drew: a tab of an earlier frame whose neighbor
+/// closed since acts on its own editor, and one closed since does nothing (rscode#867, rscode#905).
+#[gpui::test]
+fn a_click_on_a_tab_of_an_earlier_frame_acts_on_the_editor_it_drew(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    let (dir, workbench, cx) = workbench_with("stale-tab-click", &["a.txt", "b.txt", "c.txt"], cx);
+    let second = cx.debug_bounds("tab-name-1").expect("the second tab").center();
+    let name = |workbench: &Workbench| workbench.editors.active().unwrap().document().path.file_name().unwrap().to_string_lossy().into_owned();
+    let press = |position, button, click_count, cx: &mut VisualTestContext| {
+        cx.simulate_event(MouseDownEvent { position, modifiers: Modifiers::none(), button, click_count, first_mouse: false });
+        cx.simulate_event(MouseUpEvent { position, modifiers: Modifiers::none(), button, click_count });
+    };
+    workbench.update(cx, |workbench, _| {
+        workbench.editors.activate(0);
+        workbench.editors.close(0);
+    });
+    press(second, MouseButton::Left, 2, cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!(name(workbench), "b.txt"));
+    let last = cx.debug_bounds("tab-name-1").expect("c.txt's tab").center();
+    workbench.update(cx, |workbench, _| workbench.editors.close(1));
+    press(last, MouseButton::Left, 2, cx);
+    press(last, MouseButton::Middle, 1, cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!((name(workbench), workbench.editors.editors.len()), ("b.txt".to_string(), 1)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
