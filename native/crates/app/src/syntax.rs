@@ -1196,7 +1196,7 @@ mod tests {
             document.tokens.bracket_match(&theme, &languages, lines, (line, column));
             // The workbench's section headers (minimap_view.rs `section_headers`) and unicode highlights of each model version.
             let find = crate::editor::section_headers::FindOptions {
-                region_start: document.folding_markers.as_deref().map(|markers| &markers.start_with_flags),
+                region_start: document.folding_markers.as_deref(),
                 mark_regex: Some(crate::editor::section_headers::MARK_SECTION_HEADER_REGEX),
                 block_comment: document.block_comment.as_ref().map(|(start, end)| (start.as_str(), end.as_str())),
             };

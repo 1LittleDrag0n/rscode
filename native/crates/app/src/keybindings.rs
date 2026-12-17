@@ -379,7 +379,13 @@ fn parse_chord(input: &str) -> (Option<Chord>, String) {
     if let Some(scan_code) = key.strip_prefix('[').and_then(|key| key.strip_suffix(']')) {
         let key = SCAN_CODES.iter().find(|(name, _)| *name == scan_code).map(|(_, key)| *key);
         let scan_code = SCAN_CODE_INFO.iter().position(|(name, _)| name.to_lowercase() == scan_code);
-        return (key.map(|key| Chord { key, scan_code, ..chord }), remains);
+        // keybindingParser.ts: any scan code makes a `ScanCodeChord`, those with no US key code too (IntlRo, IntlYen).
+        let chord = match (key, scan_code) {
+            (key, Some(scan_code)) => Some(Chord { key: key.unwrap_or(0), scan_code: Some(scan_code), ..chord }),
+            (Some(key), None) => Some(Chord { key, scan_code: None, ..chord }),
+            (None, None) => None,
+        };
+        return (chord, remains);
     }
     chord.key = key_from_user_settings(&key);
     (Some(chord), remains)
@@ -912,7 +918,7 @@ fn rule_item(rule: &Value, key: &str, is_default: bool) -> Option<Item> {
 }
 
 /// The workbench's default keybindings on `os`: the reference's own `--export-default-keybindings` output without the
-/// built-in extensions' rows, which come from `contributes.keybindings` here (port/tools/default-keybindings). Rows
+/// built-in extensions' rows, which come from `contributes.keybindings` here (port/tools/generate/default-keybindings). Rows
 /// without a weight sort below every extension rule (weights under 300); the rest carry their `KeybindingWeight`.
 fn default_table(os: Os) -> &'static str {
     match os {
@@ -945,6 +951,10 @@ fn parse_default_table(os: Os) -> (Vec<Item>, Vec<Weighted>) {
     let mut items = Vec::new();
     let mut weighted = Vec::new();
     for row in &rows {
+        // windowActions.ts binds these to window-wide scaling, which GPUI cannot apply.
+        if matches!(row["command"].as_str(), Some("workbench.action.zoomIn" | "workbench.action.zoomOut" | "workbench.action.zoomReset")) {
+            continue;
+        }
         let item = rule_item(row, row["key"].as_str().expect("every default row has a key"), true).expect("every default row has a command");
         match row.get("weight").and_then(Value::as_u64) {
             None => items.push(item),

@@ -101,11 +101,11 @@ Traps:
 
 ## Check a change
 
-- The file service, operations: `port/tools/cargo-test -p files moves_and_copies`, `port/tools/cargo-test -p files operations`. `files/src/disk.rs` has no unit test.
-- Globs (upstream's `glob.test.ts` cases): `port/tools/cargo-test -p files glob`.
-- The watcher: `port/tools/cargo-test -p files coalesces_like_the_event_coalescer reports_changes_below_the_requested_path`. The second one writes real files and waits for FSEvents.
-- Watcher events in the workbench: `port/tools/cargo-test clean_models_follow_their_file_and_deleted_files_orphan_them`.
-- Watcher errors: `port/tools/cargo-test -p files watcher`, `port/tools/cargo-test -p app workspace_watcher`, `port/tools/cargo-test -p exthost main_thread_files`. The watch limit tests re-run themselves in a user namespace and skip where `unshare -r` fails.
-- Search: `port/tools/cargo-test -p search file_search`, `port/tools/cargo-test -p search text_search`, `port/tools/cargo-test -p search too_many_symlink_loops`.
-- The host side (`workspace.fs`, watch sessions, `findFiles`): `port/tools/cargo-test -p exthost user_data_watch_events_keep_their_scheme`, then upstream's API tests with `port/tools/api-tests` ([testing.md](testing.md)).
-- After a rename or a move: `bun port/tools/docs-check.ts`.
+- The file service, operations: `port/tools/checks/cargo-test -p files moves_and_copies`, `port/tools/checks/cargo-test -p files operations`. `files/src/disk.rs` has no unit test.
+- Globs (upstream's `glob.test.ts` cases): `port/tools/checks/cargo-test -p files glob`.
+- The watcher: `port/tools/checks/cargo-test -p files coalesces_like_the_event_coalescer reports_changes_below_the_requested_path`. The second one writes real files and waits for FSEvents.
+- Watcher events in the workbench: `port/tools/checks/cargo-test clean_models_follow_their_file_and_deleted_files_orphan_them`.
+- Watcher errors: `port/tools/checks/cargo-test -p files watcher`, `port/tools/checks/cargo-test -p app workspace_watcher`, `port/tools/checks/cargo-test -p exthost main_thread_files`. The watch limit tests re-run themselves in a user namespace and skip where `unshare -r` fails.
+- Search: `port/tools/checks/cargo-test -p search file_search`, `port/tools/checks/cargo-test -p search text_search`, `port/tools/checks/cargo-test -p search too_many_symlink_loops`.
+- The host side (`workspace.fs`, watch sessions, `findFiles`): `port/tools/checks/cargo-test -p exthost user_data_watch_events_keep_their_scheme`, then upstream's API tests with `port/tools/extensions/api-tests` ([testing.md](testing.md)).
+- After a rename or a move: `bun port/tools/ci/docs-check.ts`.

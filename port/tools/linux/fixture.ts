@@ -1,4 +1,4 @@
-// A port/tools/package-linux folder and the upstream files port/tools/linux/deb and rpm read, for their tests.
+// A port/tools/linux/package-linux folder and the upstream files port/tools/linux/deb and rpm read, for their tests.
 import { copyFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 

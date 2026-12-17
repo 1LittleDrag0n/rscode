@@ -1,6 +1,6 @@
 //! The display language (mainImpl.ts, base/node/nls.ts): the locale from `--locale`, argv.json `locale` or the OS,
 //! the language pack it resolves to, and the workbench strings that pack translates. Upstream looks each message up by
-//! module and key. Command Palette items carry the `module#key` of the reference's call (port/tools/ref-commands), and
+//! module and key. Command Palette items carry the `module#key` of the reference's call (port/tools/reference/ref-commands), and
 //! its `nlsKeys` give the keys of the menu bar's items and the views' titles; for a palette item without one, the index
 //! of src/vs `localize` calls (build.rs) maps the English message to its module and key. The pack's `vscode`
 //! translation file gives the text.
@@ -165,7 +165,7 @@ fn format(message: &str, arguments: &[impl AsRef<str>]) -> String {
 }
 
 /// `localize` of a menu bar item or a view title: the reference's key for `english` in `scope` (a menu bar menu, view
-/// or view container id; port/tools/ref-commands `nlsKeys`), else `english`: a title the reference has no call for,
+/// or view container id; port/tools/reference/ref-commands `nlsKeys`), else `english`: a title the reference has no call for,
 /// such as a folder's name or an extension's view, stays as it is.
 pub fn localize_in<'a>(scope: &str, english: &'a str) -> Cow<'a, str> {
     #[cfg(test)]

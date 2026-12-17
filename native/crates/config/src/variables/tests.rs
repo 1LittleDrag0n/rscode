@@ -116,7 +116,7 @@ fn file_variables_follow_node_path_rules() {
     assert_eq!(resolve_text(workspace, "${fileBasenameNoExtension}", &context).unwrap(), "main.test");
     assert_eq!(resolve_text(workspace, "${fileDirnameBasename}", &context).unwrap(), "src");
     assert_eq!(resolve_text(workspace, "${fileWorkspaceFolderBasename}", &context).unwrap(), "workspaceLocation");
-    assert_eq!(resolve_text(workspace, "${pathSeparator}${/}${cwd}${userHome}", &context).unwrap(), "///VSCode/workspaceLocation/users/username");
+    assert_eq!(resolve_text(workspace, "${pathSeparator}${/}${cwd}${userHome}", &context).unwrap(), format!("{PATH_SEPARATOR}{PATH_SEPARATOR}/VSCode/workspaceLocation/users/username"));
     assert_eq!(resolve_text(None, "${cwd} ${execPath}", &context).unwrap(), "/cwd ${execPath}");
     context.file_path = Some(format!("{WORKSPACE}/file"));
     assert_eq!(resolve_text(workspace, "${relativeFileDirname}", &context).unwrap(), ".");
@@ -162,6 +162,20 @@ fn substitutes_configuration_variables() {
     // uses original variable as fallback
     assert_eq!(resolve_text(workspace, "abc ${unknownVariable} xyz", &context).unwrap(), "abc ${unknownVariable} xyz");
     assert_eq!(resolve_text(workspace, "abc ${env:unknownVariable} xyz", &context).unwrap(), "abc  xyz");
+}
+
+#[test]
+fn configuration_numbers_resolve_like_javascript() {
+    let context = context(json!({ "editor": { "fontSize": 2.0, "lineHeight": 1.5, "tabSize": 4 } }));
+    let workspace = Some(WORKSPACE);
+    // `String(2.0)` is "2" upstream, so a whole number written with a fraction resolves without it.
+    assert_eq!(resolve_text(workspace, "${config:editor.fontSize} ${config:editor.lineHeight} ${config:editor.tabSize}", &context).unwrap(), "2 1.5 4");
+}
+
+#[test]
+fn configuration_numbers_use_javascript_exponents_and_zero() {
+    let context = context(json!({ "a": -0.0, "b": 1e21, "c": 1.5e-7 }));
+    assert_eq!(resolve_text(Some(WORKSPACE), "${config:a} ${config:b} ${config:c}", &context).unwrap(), "0 1e+21 1.5e-7");
 }
 
 #[test]
@@ -331,9 +345,10 @@ fn variables_split_name_and_argument_at_the_first_colon_except_the_path_list_sep
 fn variables_path_list_separator_and_its_alias() {
     let context = context(json!({}));
     let workspace = Some(WORKSPACE);
-    assert_eq!(resolve_text(workspace, "${pathListSeparator}", &context).unwrap(), ":");
-    assert_eq!(resolve_text(workspace, "${:}", &context).unwrap(), ":");
-    assert_eq!(resolve_text(workspace, "/usr/bin${pathListSeparator}/usr/local/bin", &context).unwrap(), "/usr/bin:/usr/local/bin");
+    let expected = if cfg!(windows) { ";" } else { ":" };
+    assert_eq!(resolve_text(workspace, "${pathListSeparator}", &context).unwrap(), expected);
+    assert_eq!(resolve_text(workspace, "${:}", &context).unwrap(), expected);
+    assert_eq!(resolve_text(workspace, "/usr/bin${pathListSeparator}/usr/local/bin", &context).unwrap(), format!("/usr/bin{expected}/usr/local/bin"));
 }
 
 // configurationResolverService.test.ts: 'inserts resolved values with `$` patterns literally'

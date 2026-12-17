@@ -463,25 +463,27 @@ pub fn active_indent_guide(levels: &[usize], line: usize) -> (Range<usize>, usiz
 /// The indent level of each line, as `getLinesIndentGuides` (guidesTextModelPart.ts) computes it:
 /// a blank line takes its level from the lines with content around it.
 pub fn indent_guides(lines: &[String], tab_size: usize, indent_size: usize, off_side: bool) -> Vec<usize> {
-    let indents: Vec<Option<usize>> = lines.iter().map(|line| indent_level(line, tab_size)).collect();
     let mut levels = Vec::with_capacity(lines.len());
-    for (index, indent) in indents.iter().enumerate() {
-        if let Some(indent) = indent {
-            levels.push(indent.div_ceil(indent_size));
+    let mut previous_indent = None;
+    for (index, line) in lines.iter().enumerate() {
+        let Some(indent) = indent_level(line, tab_size) else {
             continue;
-        }
-        let above = indents[..index].iter().rev().find_map(|indent| *indent);
-        let below = indents[index + 1..].iter().find_map(|indent| *indent);
-        let level = match (above, below) {
-            (Some(above), Some(below)) if above < below => 1 + above / indent_size,
-            (Some(above), Some(below)) if above == below => below.div_ceil(indent_size),
-            (Some(_), Some(below)) if off_side => below.div_ceil(indent_size),
-            (Some(_), Some(below)) => 1 + below / indent_size,
-            // At the top or bottom of the file.
-            _ => 0,
         };
+        let level = indent.div_ceil(indent_size);
+        // Fill the whole run of blank lines now that both surrounding indents are known.
+        if levels.len() < index {
+            let blank_level = match previous_indent {
+                Some(above) if above < indent => 1 + above / indent_size,
+                Some(above) if above == indent || off_side => level,
+                Some(_) => 1 + indent / indent_size,
+                None => 0,
+            };
+            levels.resize(index, blank_level);
+        }
         levels.push(level);
+        previous_indent = Some(indent);
     }
+    levels.resize(lines.len(), 0);
     levels
 }
 
@@ -650,6 +652,12 @@ pub fn is_bidi_format_character(c: char) -> bool {
     matches!(c as u32, 0x202A..=0x202E | 0x2066..=0x2069 | 0x200E..=0x200F | 0x061C)
 }
 
+/// The format characters a font draws without an advance: the zero width space, non-joiner and joiner, and the word
+/// joiner. `_renderLine` counts each as a column for the tab stops; the caret's x is the drawn one, as in the DOM.
+fn is_zero_width_character(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}')
+}
+
 /// The visible columns char `c` takes at visible column `visible` (`charWidth` of `_renderLine`): a full-width
 /// char two, a char past U+FFFF two (upstream counts its two UTF-16 units).
 pub fn char_columns(c: char, visible: usize, tab_size: usize) -> usize {
@@ -662,8 +670,11 @@ pub fn char_columns(c: char, visible: usize, tab_size: usize) -> usize {
 }
 
 /// The drawn width of char `c` in typical half-width columns: a full-width char is as wide as the font draws
-/// it (`typicalFullwidthCharacterWidth`), the rest their `char_columns`.
+/// it (`typicalFullwidthCharacterWidth`), a zero-width one takes no room, the rest their `char_columns`.
 pub fn char_advance(c: char, visible: usize, tab_size: usize) -> f32 {
+    if is_zero_width_character(c) {
+        return 0.;
+    }
     if minimap::is_full_width_character(c as u32) { full_width_columns() } else { char_columns(c, visible, tab_size) as f32 }
 }
 
@@ -682,12 +693,13 @@ pub fn set_full_width_columns(columns: f32) {
     FULL_WIDTH_COLUMNS.set(columns);
 }
 
-/// The char index nearest to x `target` in columns, for a click on the text.
+/// The char index nearest to x `target` in columns, for a click on the text. The left one on a tie, as
+/// `LineLayout::position_at`: a zero-width char starts and ends at one x, and the caret goes before it.
 pub fn column_at_visible(line: &str, target: f32, tab_size: usize) -> usize {
     let (mut visible, mut x) = (0, 0.);
     for (index, c) in line.chars().enumerate() {
         let width = char_advance(c, visible, tab_size);
-        if target < x + width / 2. {
+        if target <= x + width / 2. {
             return index;
         }
         x += width;
@@ -1704,11 +1716,15 @@ impl EditorGroup {
         }
     }
 
+    /// Every code editor of every group: `code_editors` and the other groups' tabs. `active` can return any of
+    /// them, so one left out keeps a cursor past the end of a line another editor of its model shortened.
     fn synced_editors_mut(&mut self) -> impl Iterator<Item = &mut OpenEditor> {
         let others = self.other_groups.iter_mut().flat_map(|group| &mut group.editors);
         let diff_editors = self.diffs.values_mut().flat_map(|diff| [diff.original_editor.as_mut(), diff.modified_editor.as_mut()]).flatten();
         let file_editors = self.multi_diffs.values_mut().flat_map(MultiDiffInput::editors_mut);
-        self.editors.iter_mut().chain(others).chain(diff_editors).chain(file_editors)
+        let input_editors = self.merges.values_mut().flat_map(|merge| &mut merge.input_editors).flatten();
+        let peek_editors = self.peek_editors.iter_mut().map(|peek| &mut peek.editor);
+        self.editors.iter_mut().chain(&mut self.models).chain(others).chain(diff_editors).chain(file_editors).chain(input_editors).chain(peek_editors)
     }
 
     /// Shows the model at `index` of `models` in a new editor.
@@ -1848,8 +1864,11 @@ impl EditorGroup {
         }
     }
 
+    /// editorGroupModel.ts `setEditorActive`: an editor the group does not have changes nothing. A click or key can
+    /// name a tab of an earlier frame that is gone by now (rscode#867).
     pub fn activate(&mut self, index: usize) {
-        let id = self.editors[index].model_id;
+        let Some(editor) = self.editors.get(index) else { return };
+        let id = editor.model_id;
         let shown = self.recent.first().copied();
         self.recent.retain(|recent| *recent != id);
         self.recent.insert(0, id);
@@ -2033,6 +2052,21 @@ mod tests {
     }
 
     #[test]
+    fn activating_an_editor_the_group_does_not_have_changes_nothing() {
+        // editorGroupModel.ts `setEditorActive` returns when `findEditor` finds no editor (rscode#867).
+        let mut group = EditorGroup::default();
+        group.activate(0);
+        assert_eq!(group.active_index(), None);
+
+        let mut document = TextDocument::untitled(Path::new("/w/a.txt"), "a", None, &Languages::new(&[]), &crate::default_settings().lock().unwrap());
+        document.scheme = "file".into();
+        group.open(document, false);
+        let recent = group.recent.clone();
+        group.activate(1);
+        assert_eq!((group.active_index(), &group.recent), (Some(0), &recent));
+    }
+
+    #[test]
     fn long_lines_stop_rendering_after_the_limit() {
         // viewLineRenderer.test.ts 'overflow': "Hello " then "Show more (6 chars)".
         assert_eq!(line_overflow("Hello world!", Some(6)), Some((6, 6, "Show more (6 chars)".to_string())));
@@ -2121,6 +2155,27 @@ mod tests {
         let python = lines("def f():\n    x\n\ny\n");
         assert_eq!(indent_guides(&python, 4, 4, false), [0, 1, 1, 0, 0]);
         assert_eq!(indent_guides(&python, 4, 4, true), [0, 1, 0, 0, 0]);
+        for off_side in [false, true] {
+            assert_eq!(indent_guides(&lines("a\n\n\tb"), 4, 4, off_side), [0, 1, 1]);
+            assert_eq!(indent_guides(&lines("  a\n\n\t\tb"), 4, 4, off_side), [1, 1, 2]);
+            assert_eq!(indent_guides(&lines("    a\n\n\t\tb"), 4, 4, off_side), [1, 2, 2]);
+        }
+    }
+
+    #[test]
+    fn a_long_run_of_blank_lines_takes_one_indent_guide_level() {
+        let blank_count = 16_000;
+        let mut text = lines("\n\tdeep");
+        text.extend([String::new(), " \t".into()].into_iter().cycle().take(blank_count));
+        let after_blanks = text.len();
+        text.extend(lines("  shallow\n\n  same\n"));
+
+        for (off_side, blank_level) in [(false, 2), (true, 1)] {
+            let levels = indent_guides(&text, 4, 2, off_side);
+            assert_eq!(levels[..2], [0, 2]);
+            assert!(levels[2..after_blanks].iter().all(|&level| level == blank_level));
+            assert_eq!(levels[after_blanks..], [1, 1, 1, 0]);
+        }
     }
 
     #[test]

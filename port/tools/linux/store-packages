@@ -4,8 +4,8 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { displayVersion } from '../app-files.ts';
-import { vscodeSrc } from '../vscode-src.ts';
+import { displayVersion } from '../package/app-files.ts';
+import { vscodeSrc } from '../lib/vscode-src.ts';
 import { fill } from './system-files.ts';
 
 if (!process.argv[2]) throw new Error('usage: port/tools/linux/store-packages <folder>');

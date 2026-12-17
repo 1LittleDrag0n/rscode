@@ -3,7 +3,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeFolder, fakeVscodeSrc, stable } from './fixture.ts';
-import { displayVersion } from '../app-files.ts';
+import { displayVersion } from '../package/app-files.ts';
 
 const skip = ['snap', 'unsquashfs', 'flatpak', 'ostree'].some(tool => !Bun.which(tool));
 for (const insider of [false, true]) {
