@@ -270,7 +270,7 @@ impl Workbench {
         if !enabled || launch.is_feature_terminal {
             return;
         }
-        let scripts = self.app_root.join("src/vs/workbench/contrib/terminal/common/scripts");
+        let scripts = self.app_root.join(injection::SCRIPTS_DIR);
         let home = std::env::var("HOME").unwrap_or_default();
         let user_zdotdir = launch.env.get("ZDOTDIR").cloned().unwrap_or(home);
         let user = std::env::var("USER").unwrap_or_default();
