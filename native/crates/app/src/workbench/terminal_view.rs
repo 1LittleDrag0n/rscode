@@ -123,6 +123,8 @@ pub struct TerminalView {
     pub(super) initial_hint_dismissed: std::collections::HashSet<u32>,
     /// Where the title's "..." painted, the anchor of its menu.
     more_actions_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// Where the panel's and the terminal editor's profile chevrons painted, the anchors of their dropdowns.
+    profile_chevron_bounds: [std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>; 2],
 }
 
 #[derive(Default)]
@@ -248,6 +250,7 @@ impl TerminalView {
             extension_links: Default::default(),
             initial_hint_dismissed: Default::default(),
             more_actions_bounds: Default::default(),
+            profile_chevron_bounds: Default::default(),
         }
     }
 
@@ -359,6 +362,48 @@ impl TerminalView {
     }
 }
 
+/// The id prefixes of the dropdown's profile items, followed by the profile's index: each runs its own action.
+const PROFILE_CREATE_ITEM: &str = "workbench.action.terminal.newWithProfile/";
+const PROFILE_SPLIT_ITEM: &str = "workbench.action.terminal.split/";
+
+/// terminalMenus.ts `isAiProfileName`, and `isAiContributedProfile` for a contributed profile.
+fn is_ai_profile(pick: &ProfilePick) -> bool {
+    let name = pick.name().to_lowercase();
+    let ai_extension = matches!(pick, ProfilePick::Contributed(profile) if matches!(profile.extension_id.to_lowercase().as_str(), "github.copilot-chat" | "anthropic.claude-code"));
+    ai_extension || name.contains("copilot") || name.contains("claude")
+}
+
+/// terminalMenus.ts `getTerminalActionBarArgs`'s profile items: a create item per profile (`picks` without the auto
+/// detected ones), the AI profiles first and a separator after them, and the same items for the "Split Terminal with
+/// Profile" submenu. The default profile reads "{0} (Default)"; each item's id is its prefix and its index in `picks`.
+fn profile_dropdown_actions(picks: &[ProfilePick], default_name: &str) -> (Vec<MenuAction>, Vec<MenuAction>) {
+    let item = |prefix: &str, index: usize, pick: &ProfilePick| {
+        // `sanitizedProfileName`.
+        let name = pick.name().replace(['\n', '\r', '\t'], "");
+        let title = match pick.name() == default_name {
+            true => crate::nls::localize_args("vs/workbench/contrib/terminal/browser/terminalMenus#defaultTerminalProfile", "{0} (Default)", &[&name]),
+            false => name,
+        };
+        MenuAction::Command { id: format!("{prefix}{index}"), title, enabled: true, checked: false, alt: None }
+    };
+    // Shell profiles before contributed ones in each half, as `picks` has them.
+    let (ai, other): (Vec<(usize, &ProfilePick)>, Vec<(usize, &ProfilePick)>) = picks.iter().enumerate().partition(|(_, pick)| is_ai_profile(pick));
+    let mut create = Vec::new();
+    let mut split = Vec::new();
+    for (index, pick) in &ai {
+        create.push(item(PROFILE_CREATE_ITEM, *index, pick));
+        split.push(item(PROFILE_SPLIT_ITEM, *index, pick));
+    }
+    if !ai.is_empty() && !other.is_empty() {
+        create.push(MenuAction::Separator);
+    }
+    for (index, pick) in &other {
+        create.push(item(PROFILE_CREATE_ITEM, *index, pick));
+        split.push(item(PROFILE_SPLIT_ITEM, *index, pick));
+    }
+    (create, split)
+}
+
 impl Workbench {
     pub(super) fn register_terminal_actions(&mut self) {
         self.commands.register("workbench.action.terminal.toggleTerminal", |workbench, _, window, cx| {
@@ -396,6 +441,10 @@ impl Workbench {
             }
             workbench.show_terminal_profiles(false, super::terminal_editor::profile_location_is_editor(&args), window, cx);
             Outcome::done()
+        });
+        // terminalActions.ts `ConfigureTerminalSettings`: the settings editor filtered to the terminal's settings.
+        self.commands.register("workbench.action.terminal.openSettings", |workbench, _, window, cx| {
+            workbench.execute_command("workbench.action.openSettings", vec![json!("@feature:terminal")], window, cx)
         });
         self.commands.register("workbench.action.terminal.selectDefaultShell", |workbench, _, window, cx| {
             workbench.show_terminal_profiles(true, false, window, cx);
@@ -1581,13 +1630,91 @@ impl Workbench {
         crate::terminal::label::description(template.as_str().unwrap_or_default(), separator.as_str().unwrap_or(" - "), &input)
     }
 
+    /// terminalView.ts's `DropdownWithPrimaryActionViewItem` dropdown: the chevron opens `getTerminalActionBarArgs`'s menu.
     pub(super) fn terminal_profile_chevron(&self, foreground: gpui::Rgba, args: Vec<Value>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let hover = self.color("toolbar.hoverBackground");
+        let editor = super::terminal_editor::profile_location_is_editor(&args);
         // dropdown.css: the 16x22 chevron overlaps the primary action by 3px (`margin-left: -3px`).
-        self.icon("chevron-down", 16., 12., foreground).h(px(22.)).ml(px(-3.)).id("workbench.action.terminal.newWithProfile").rounded(px(4.)).cursor_pointer().hover(|action| action.bg(hover)).on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
-            cx.stop_propagation();
-            workbench.execute_command("workbench.action.terminal.newWithProfile", args.clone(), window, cx);
-        }))
+        self.icon("chevron-down", 16., 12., foreground)
+            .h(px(22.))
+            .ml(px(-3.))
+            .relative()
+            .id("workbench.action.terminal.newWithProfile")
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|action| action.bg(hover))
+            .child(super::output_view::bounds_tracker(self.terminal_view.profile_chevron_bounds[editor as usize].clone()))
+            .on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.show_terminal_new_dropdown(editor, window, cx);
+            }))
+    }
+
+    /// terminalMenus.ts `getTerminalActionBarArgs`: New Terminal, New Terminal Window and Split Terminal, a create item
+    /// per profile, their split items in a submenu, then `MenuId.TerminalNewDropdownContext`. In a terminal editor the
+    /// profiles open in the active group and split to the side group.
+    fn show_terminal_new_dropdown(&mut self, editor: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let command = |id: &str, key: &str, english: &str| MenuAction::Command { id: format!("workbench.action.terminal.{id}"), title: crate::nls::localize_key(Some(key), english).into_owned(), enabled: true, checked: false, alt: None };
+        let mut actions = vec![
+            command("new", "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.new", "New Terminal"),
+            command("newInNewWindow", "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.newInNewWindow", "New Terminal Window"),
+            command("split", "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.split", "Split Terminal"),
+            MenuAction::Separator,
+        ];
+        let mut picks: Vec<ProfilePick> = self.terminal_profiles().into_iter().filter(|profile| !profile.auto_detected).map(ProfilePick::Shell).collect();
+        picks.extend(self.contributed_terminal_profiles().into_iter().map(ProfilePick::Contributed));
+        let default_name = self.setting(&profiles::setting("defaultProfile")).as_str().unwrap_or_default().to_owned();
+        let (profile_actions, split_actions) = profile_dropdown_actions(&picks, &default_name);
+        actions.extend(profile_actions);
+        let split_title = crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalMenus#split.profile"), "Split Terminal with Profile").into_owned();
+        actions.push(MenuAction::Submenu { title: split_title, actions: split_actions, checked: false });
+        actions.push(MenuAction::Separator);
+        let context = self.key_context(window);
+        actions.extend(crate::menus::menu_actions(&self.menus, MenuId::TerminalNewDropdownContext, &context));
+        let mut runs: HashMap<String, super::context_menu::ItemRun> = HashMap::new();
+        // `splitLocation`: the side group from an editor, else a split of the active terminal.
+        let split: super::context_menu::ItemRun = match editor {
+            true => std::rc::Rc::new(|workbench, window, cx| workbench.create_terminal_editor(None, super::terminal_editor::EditorTarget::Side, window, cx)),
+            false => std::rc::Rc::new(|workbench, window, cx| workbench.create_terminal(None, true, window, cx)),
+        };
+        runs.insert("workbench.action.terminal.split".into(), split);
+        for (index, pick) in picks.into_iter().enumerate() {
+            let (create, split): (super::context_menu::ItemRun, super::context_menu::ItemRun) = match (pick, editor) {
+                (ProfilePick::Shell(profile), true) => {
+                    let side = profile.clone();
+                    (
+                        std::rc::Rc::new(move |workbench, window, cx| workbench.create_terminal_editor(Some(profile.clone()), super::terminal_editor::EditorTarget::Active, window, cx)),
+                        std::rc::Rc::new(move |workbench, window, cx| workbench.create_terminal_editor(Some(side.clone()), super::terminal_editor::EditorTarget::Side, window, cx)),
+                    )
+                }
+                (ProfilePick::Shell(profile), false) => {
+                    let pane = profile.clone();
+                    (
+                        std::rc::Rc::new(move |workbench, window, cx| workbench.create_terminal(Some(profile.clone()), false, window, cx)),
+                        std::rc::Rc::new(move |workbench, window, cx| workbench.create_terminal(Some(pane.clone()), true, window, cx)),
+                    )
+                }
+                // `TerminalLocation.Editor` and `SIDE_GROUP` from an editor, `TerminalLocation.Panel` and `splitActiveTerminal` from the panel.
+                (ProfilePick::Contributed(profile), editor) => {
+                    let (location, split_location) = match editor {
+                        true => (json!(2), json!({ "viewColumn": -2 })),
+                        false => (json!(1), json!({ "splitActiveTerminal": true })),
+                    };
+                    let split_profile = profile.clone();
+                    (
+                        std::rc::Rc::new(move |workbench, window, cx| workbench.create_contributed_terminal(profile.clone(), location.clone(), None, window, cx)),
+                        std::rc::Rc::new(move |workbench, window, cx| workbench.create_contributed_terminal(split_profile.clone(), split_location.clone(), None, window, cx)),
+                    )
+                }
+            };
+            runs.insert(format!("{PROFILE_CREATE_ITEM}{index}"), create);
+            runs.insert(format!("{PROFILE_SPLIT_ITEM}{index}"), split);
+        }
+        let anchor = self.terminal_view.profile_chevron_bounds[editor as usize].get();
+        self.show_dropdown_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+        if let Some(menu) = self.context_menu.as_mut() {
+            menu.item_runs = runs;
+        }
     }
 
     /// The title's "...": terminalMenus.ts's `isHiddenByDefault` ViewTitle items (Start Dictation left out, speech is

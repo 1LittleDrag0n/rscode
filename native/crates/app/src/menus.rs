@@ -202,6 +202,8 @@ pub enum MenuId {
     TerminalEditorInstanceContext,
     TerminalInstanceContext,
     TerminalTabContext,
+    /// `MenuId.TerminalNewDropdownContext`: the static items after the profiles in the New Terminal dropdown.
+    TerminalNewDropdownContext,
     CommentThreadTitle,
     CommentThreadActions,
     /// `MenuId.CommentThreadAdditionalActions`: secondary buttons below a thread widget's body.
@@ -708,6 +710,11 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.changeColorActiveTab", "Change Color...", "3_edit", 0., None, None),
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.sizeToContentWidth", "Toggle Size to Content Width", "3_edit", 0., None, None),
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.killActiveTab", "Kill Terminal", "7_kill", 0., None, None),
+    // terminalMenus.ts: the TerminalNewDropdownContext items.
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.terminal.selectDefaultShell", "Select Default Profile", "3_configure", 0., None, None),
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.terminal.openSettings", "Configure Terminal Settings", "3_configure", 0., None, None),
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.tasks.runTask", "Run Task...", "4_tasks", 1., Some(TASK_EXECUTION_SUPPORTED), None),
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.tasks.configureTaskRunner", "Configure Tasks...", "4_tasks", 2., Some(TASK_EXECUTION_SUPPORTED), None),
     // editor.contribution.ts: the EditorTitleContext items of the commands the port has.
     (MenuId::EditorTitleContext, None, "workbench.action.closeActiveEditor", "Close", "1_close", 10., Some("!activeEditorCannotClose"), None),
     (MenuId::EditorTitleContext, None, "workbench.action.closeOtherEditors", "Close Others", "1_close", 20., None, Some("groupEditorsCount != '1'")),
