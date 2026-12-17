@@ -164,7 +164,12 @@ impl Workbench {
                 Outcome::done()
             });
         }
-        self.commands.register("scm.openInTerminal", |workbench, args, _, _| workbench.open_scm_root_in_external_terminal(&args));
+        self.commands.register("scm.openInTerminal", |workbench, args, _, _| {
+            if let Some(root) = workbench.scm_root_of(&args) {
+                workbench.spawn_external_terminal(Some(root));
+            }
+            Outcome::done()
+        });
         self.commands.register("scm.openInIntegratedTerminal", |workbench, args, window, cx| {
             if let Some(root) = workbench.scm_root_of(&args) {
                 workbench.create_terminal_in(root, window, cx);
@@ -367,17 +372,6 @@ impl Workbench {
     fn scm_root_of(&self, args: &[Value]) -> Option<PathBuf> {
         let provider = self.scm.model.provider(args.first()?["handle"].as_u64()?)?;
         provider.root_uri["path"].is_string().then(|| PathBuf::from(crate::uri::json_fs_path(&provider.root_uri)))
-    }
-
-    /// `scm.openInTerminal`, then externalTerminalService.ts `spawnTerminal` with the root as cwd.
-    fn open_scm_root_in_external_terminal(&self, args: &[Value]) -> Outcome {
-        let Some(root) = self.scm_root_of(args) else { return Outcome::done() };
-        let setting = self.setting(super::external_terminal::external_terminal_setting());
-        let (program, arguments) = super::external_terminal::open_terminal_command(setting.as_str(), Some(&root));
-        match std::process::Command::new(&program).args(&arguments).current_dir(&root).spawn() {
-            Ok(_) => Outcome::done(),
-            Err(error) => Outcome::error(format!("Opening {} in {program}: {error}", root.display())),
-        }
     }
 
     /// The context keys of the view's title (`view`, `ContextKeys` of scmViewPane.ts) and its `config.` reads.

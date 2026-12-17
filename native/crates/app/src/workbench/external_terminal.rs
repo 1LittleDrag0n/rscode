@@ -8,9 +8,14 @@ use crate::quick_input::{Entry, Item, Kind, QuickInput, path_label};
 
 use super::Workbench;
 
-/// externalTerminal.ts `DEFAULT_TERMINAL_OSX`.
-#[cfg(target_os = "macos")]
-const DEFAULT_TERMINAL_OSX: &str = "Terminal.app";
+/// The external-terminal setting of this platform (`IExternalTerminalSettings` in externalTerminalService.ts).
+pub(super) const EXTERNAL_TERMINAL_SETTING: &str = if cfg!(windows) {
+    "terminal.external.windowsExec"
+} else if cfg!(target_os = "macos") {
+    "terminal.external.osxExec"
+} else {
+    "terminal.external.linuxExec"
+};
 
 impl Workbench {
     pub(super) fn register_external_terminal_actions(&mut self) {
@@ -73,13 +78,21 @@ impl Workbench {
         Outcome::done()
     }
 
-    fn spawn_external_terminal(&mut self, cwd: Option<PathBuf>) {
-        let exec = self.setting(external_terminal_setting());
+    pub(super) fn spawn_external_terminal(&mut self, cwd: Option<PathBuf>) {
+        #[cfg(target_os = "windows")]
+        let cwd = cwd.map(|cwd| uppercase_windows_drive(&cwd));
+        let exec = self.setting(EXTERNAL_TERMINAL_SETTING);
         let (program, args) = open_terminal_command(exec.as_str(), cwd.as_deref());
         let mut command = std::process::Command::new(&program);
         command.args(&args);
         if let Some(cwd) = &cwd {
             command.current_dir(cwd);
+        }
+        // Node's `detached: true` on Windows: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x8 | 0x200);
         }
         for (key, _) in std::env::vars_os() {
             if key.to_str().is_some_and(crate::terminal::sanitized_away) {
@@ -95,27 +108,24 @@ impl Workbench {
     }
 }
 
-/// The external-terminal setting of this platform (`IExternalTerminalSettings` in externalTerminalService.ts).
+/// `WindowsExternalTerminalService.spawnTerminal`: make the drive letter uppercase (see #9448).
 #[cfg(target_os = "windows")]
-pub(super) fn external_terminal_setting() -> &'static str {
-    "terminal.external.windowsExec"
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn external_terminal_setting() -> &'static str {
-    "terminal.external.osxExec"
-}
-
-#[cfg(target_os = "linux")]
-pub(super) fn external_terminal_setting() -> &'static str {
-    "terminal.external.linuxExec"
+fn uppercase_windows_drive(cwd: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let mut wide: Vec<u16> = cwd.as_os_str().encode_wide().collect();
+    if wide.len() >= 2 && wide[1] == u16::from(b':') && (u16::from(b'a')..=u16::from(b'z')).contains(&wide[0]) {
+        wide[0] -= u16::from(b'a' - b'A');
+    }
+    PathBuf::from(std::ffi::OsString::from_wide(&wide))
 }
 
 /// `WindowsExternalTerminalService.spawnTerminal`: `cmd.exe /c start /wait <windowsExec>`, with `-d .` for
 /// Windows Terminal and the folder as the argument for cmder.
 #[cfg(target_os = "windows")]
 pub(super) fn open_terminal_command(exec: Option<&str>, cwd: Option<&Path>) -> (String, Vec<String>) {
-    let exec = exec.filter(|exec| !exec.is_empty()).map(str::to_owned).unwrap_or_else(default_windows_terminal);
+    let exec = exec.filter(|exec| !exec.is_empty()).map(str::to_owned).unwrap_or_else(config::external_terminal::default_windows_terminal);
+    let cwd = cwd.map(uppercase_windows_drive);
+    let cwd = cwd.as_deref();
     // `path.basename(exec, '.exe').toLowerCase()`
     let name = Path::new(&exec).file_stem().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     if name == "cmder" {
@@ -138,7 +148,7 @@ pub(super) fn open_terminal_command(exec: Option<&str>, cwd: Option<&Path>) -> (
 /// `MacExternalTerminalService.spawnTerminal`: `/usr/bin/open -a <osxExec> [cwd]`.
 #[cfg(target_os = "macos")]
 pub(super) fn open_terminal_command(exec: Option<&str>, cwd: Option<&Path>) -> (String, Vec<String>) {
-    let terminal_app = exec.filter(|exec| !exec.is_empty()).unwrap_or(DEFAULT_TERMINAL_OSX);
+    let terminal_app = exec.filter(|exec| !exec.is_empty()).unwrap_or(config::external_terminal::DEFAULT_TERMINAL_OSX);
     let mut args = vec!["-a".to_owned(), terminal_app.to_owned()];
     if let Some(cwd) = cwd {
         args.push(cwd.to_string_lossy().into_owned());
@@ -150,21 +160,14 @@ pub(super) fn open_terminal_command(exec: Option<&str>, cwd: Option<&Path>) -> (
 /// `--working-directory=<cwd>` for ghostty.
 #[cfg(target_os = "linux")]
 pub(super) fn open_terminal_command(exec: Option<&str>, cwd: Option<&Path>) -> (String, Vec<String>) {
-    let exec = exec.filter(|exec| !exec.is_empty()).unwrap_or("xterm");
+    let default = config::external_terminal::default_linux_terminal();
+    let exec = exec.filter(|exec| !exec.is_empty()).unwrap_or(default.as_str());
     let ghostty = Path::new(exec).file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("ghostty"));
     let args = match (ghostty, cwd) {
         (true, Some(cwd)) => vec![format!("--working-directory={}", cwd.display())],
         _ => Vec::new(),
     };
     (exec.to_owned(), args)
-}
-
-/// `WindowsExternalTerminalService.getDefaultTerminalWindows`.
-#[cfg(target_os = "windows")]
-fn default_windows_terminal() -> String {
-    let windir = std::env::var("windir").unwrap_or_else(|_| r"C:\Windows".to_owned());
-    let folder = if std::env::var_os("PROCESSOR_ARCHITEW6432").is_some() { "Sysnative" } else { "System32" };
-    format!(r"{windir}\{folder}\cmd.exe")
 }
 
 #[cfg(test)]
@@ -195,6 +198,15 @@ mod tests {
         assert_eq!(args, ["/c", "start", "/wait", r"C:\Windows\System32\wt.exe", "-d ."]);
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn open_terminal_command_uppercases_the_drive_letter() {
+        let (_, args) = open_terminal_command(Some("cmder"), Some(Path::new("c:/work")));
+        assert_eq!(args, ["C:/work"]);
+        assert_eq!(uppercase_windows_drive(Path::new("d:\\work")), PathBuf::from("D:\\work"));
+        assert_eq!(uppercase_windows_drive(Path::new(r"\\server\share")), PathBuf::from(r"\\server\share"));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn open_terminal_command_runs_linux_exec() {
@@ -204,6 +216,8 @@ mod tests {
         let (program, args) = open_terminal_command(Some("ghostty"), Some(Path::new("/work")));
         assert_eq!(program, "ghostty");
         assert_eq!(args, ["--working-directory=/work"]);
+        let (program, _) = open_terminal_command(None, None);
+        assert_eq!(program, config::external_terminal::default_linux_terminal());
     }
 
     /// externalTerminal.contribution.ts `openNativeConsole`: several workspace folders ask with a folder pick.
