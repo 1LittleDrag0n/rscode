@@ -350,6 +350,54 @@ fn drag_tabs_sash(by: f32, cx: &mut gpui::VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// terminalMenus.ts `ViewTitle`: narrowing the list exposes Split and Kill next to the active panel terminal.
+fn click_panel_title_action_with_editor_active(action: &'static str, workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> (u32, u32, u32) {
+    drag_tabs_sash(100., cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.createTerminalEditor", Vec::new(), window, cx));
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 46.);
+    assert!(cx.debug_bounds("terminal-single-tab").is_some());
+    let ids = workbench.read_with(cx, |workbench, _| {
+        let view = &workbench.terminal_view;
+        let groups = view.group_instances();
+        let editor = workbench.active_terminal_editor().unwrap();
+        assert_eq!(view.active_instance_id(), Some(editor));
+        assert_eq!(view.group_active_instance_id(), Some(groups[1][0]));
+        (groups[0][0], groups[1][0], editor)
+    });
+    let button = cx.debug_bounds(action).unwrap().center();
+    cx.simulate_click(button, gpui::Modifiers::none());
+    cx.run_until_parked();
+    ids
+}
+
+/// terminalView.ts `panelOnlySplitAction` splits the panel's active pane even when an editor has focus.
+#[gpui::test]
+fn panel_title_split_adds_a_pane_to_the_active_panel_group(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    let (first, second, editor) = click_panel_title_action_with_editor_active("terminal-split", &workbench, cx);
+    workbench.read_with(cx, |workbench, _| {
+        let view = &workbench.terminal_view;
+        let new = view.active_instance_id().unwrap();
+        assert_eq!(view.group_instances(), vec![vec![first], vec![second, new]]);
+        assert_eq!(view.editor_instances, [editor]);
+    });
+}
+
+/// terminalActions.ts `Kill` uses the group service, while `KillViewOrEditor` follows the active terminal.
+#[gpui::test]
+fn panel_title_kill_removes_only_the_active_panel_terminal(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    let (first, second, editor) = click_panel_title_action_with_editor_active("terminal-kill", &workbench, cx);
+    workbench.read_with(cx, |workbench, _| {
+        let view = &workbench.terminal_view;
+        assert_eq!(view.group_instances(), vec![vec![first]]);
+        assert!(view.instance(second).is_none());
+        assert_eq!(view.editor_instances, [editor]);
+        assert!(view.instance(editor).is_some());
+    });
+}
+
 fn stored_tabs_width(key: &str, workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Option<String> {
     workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get(key).map(str::to_owned))
 }
