@@ -223,6 +223,10 @@ impl Workbench {
                     });
                 });
             } else {
+                // A host request runs in the main window even when an auxiliary window is frontmost.
+                if self.auxiliary_windows.active() != self.auxiliary_part_of_window(window) {
+                    window.activate_window();
+                }
                 window.focus(&self.terminal_view.focus, cx);
             }
         }
