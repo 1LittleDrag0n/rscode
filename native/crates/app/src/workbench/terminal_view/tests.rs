@@ -119,6 +119,50 @@ fn workbench_with_terminals(terminals: usize, cx: &mut gpui::TestAppContext) -> 
     (workbench, cx)
 }
 
+/// terminalNotificationHandler.ts _sendOsc99Response: a child can query even when it never reads.
+#[cfg(unix)]
+#[gpui::test]
+fn osc99_queries_share_the_reply_budget_and_leave_room_for_ctrl_c(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let launch = crate::terminal::ShellLaunchConfig {
+            executable: "/bin/sleep".into(), args: vec!["30".into()], cwd: std::env::temp_dir(), ..Default::default()
+        };
+        let id = workbench.add_terminal(launch, None, window, cx);
+        let instance = workbench.terminal_view.instance_mut(id).unwrap();
+        let writer = instance.stall_pty_writer();
+        instance.osc99_sequences.push("i=q:p=alive;".into());
+        for _ in 0..64 {
+            instance.osc99_sequences.extend(["i=q:p=?;".into(), "i=q:p=alive;".into()]);
+        }
+        workbench.terminal_osc99(id, window, cx);
+        workbench.terminal_view.instance_mut(id).unwrap().input("\x03");
+        let (first, cost) = writer.try_recv().unwrap();
+        assert_eq!(first, b"\x1b]99;i=q:p=alive;\x1b\\");
+        assert!(cost > 0);
+        assert_eq!(writer.try_recv().unwrap(), (vec![3], 0));
+        assert!(writer.try_recv().is_err());
+    });
+}
+
+#[gpui::test]
+fn osc99_answers_reach_extension_ptys_as_sent_text(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.terminal_view.create_detached(80, 24, Default::default());
+        let instance = workbench.terminal_view.instance_mut(id).unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        instance.process_input = Some(Box::new(move |data| sent.send(data.to_owned()).unwrap()));
+        instance.recording = Some(crate::terminal::Recording { events: Vec::new(), last_event: std::time::Instant::now() });
+        instance.osc99_sequences.push("i=q:p=alive;".into());
+        workbench.terminal_osc99(id, window, cx);
+        let reply = received.try_recv().unwrap();
+        assert_eq!(reply, "\x1b]99;i=q:p=alive;\x1b\\");
+        let recording = workbench.terminal_view.instance_mut(id).unwrap().recording.take().unwrap();
+        assert_eq!(recording.events, [serde_json::json!({ "type": "sendText", "data": reply })]);
+    });
+}
+
 /// Presses at `from`, drags to the middle of the editor area above the panel and releases there. gpui starts a drag
 /// after the pointer moves a few pixels with the button down, and the drop takes the group the drag-move handlers
 /// marked, so a drop without them moves nothing.

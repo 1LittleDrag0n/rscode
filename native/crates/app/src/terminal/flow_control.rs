@@ -162,6 +162,19 @@ mod tests {
     const WAIT: Duration = Duration::from_millis(50);
     const TIMEOUT: Duration = Duration::from_secs(2);
 
+    #[cfg(unix)]
+    impl crate::terminal::TerminalInstance {
+        /// Hold the writer's queue without draining it, one packet short of the reply budget.
+        pub(crate) fn stall_pty_writer(&self) -> mpsc::Receiver<(Vec<u8>, usize)> {
+            let flow = &self.pty.as_ref().unwrap().flow;
+            let (sender, receiver) = channel();
+            flow.state.lock().unwrap().input = Some(sender);
+            flow.write(vec![0; REPLY_BUDGET - 64], Input::Reply);
+            receiver.recv().unwrap();
+            receiver
+        }
+    }
+
     fn paused_reader(flow: &Arc<FlowControl>) -> mpsc::Receiver<bool> {
         let (sender, _receiver) = unbounded();
         let (result, resumed) = channel();
