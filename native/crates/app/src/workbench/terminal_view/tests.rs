@@ -390,7 +390,16 @@ fn dragging_the_tabs_sash_resizes_the_list_and_stores_its_width(cx: &mut gpui::T
 
     drag_tabs_sash(-900., cx);
     assert_eq!(tabs_width(cx), 500.);
-    drag_tabs_sash(430., cx);
+    // SplitView resizes continuously, then onDidSashChange snaps and saves on release.
+    let from = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+    let to = from + gpui::point(px(430.), px(0.));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 70., "the sash follows the pointer until release");
+    assert_eq!(stored_tabs_width(WIDTH_HORIZONTAL_KEY, &workbench, cx).as_deref(), Some("500"));
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
     assert_eq!(tabs_width(cx), 80., "70px is too narrow for text");
     assert!(cx.debug_bounds(format!("terminal-tab-title-{id}").leak()).is_some());
     drag_tabs_sash(30., cx);
