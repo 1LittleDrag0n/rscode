@@ -11,6 +11,44 @@ use gpui::{App, Bounds, InputHandler, Pixels, Point, UTF16Selection, WeakEntity,
 use super::{TerminalInstance, Workbench, grid};
 use crate::workbench::menubar::MenubarState;
 
+/// A focus handle can appear in several windows and follow several panes in one frame.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Owner {
+    window: gpui::WindowId,
+    id: u32,
+    generation: u64,
+}
+
+#[cfg(target_os = "macos")]
+impl super::TerminalView {
+    pub(super) fn ime_in_window(&self, id: u32, generation: u64, window: &Window) -> bool {
+        self.ime_blur.as_ref().is_none_or(|(owner, _)| {
+            owner.id != id || owner.generation != generation || owner.window == window.window_handle().window_id()
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Owner {
+    fn blur(self, workbench: &mut Workbench, window: &mut Window, cx: &mut gpui::Context<Workbench>) {
+        let view = &mut workbench.terminal_view;
+        if view.ime_blur.as_ref().is_none_or(|(owner, _)| *owner != self)
+            || (window.is_window_active() && view.focus.is_focused(window))
+        {
+            return;
+        }
+        view.ime_blur = None;
+        if let Some(instance) = view.instance_mut(self.id) && instance.ime_generation == self.generation {
+            let composing = instance.preedit.is_some();
+            instance.reset_ime();
+            if composing {
+                workbench.notify_terminal_parts(self.id, cx);
+            }
+        }
+    }
+}
+
 /// A pane is not an editable document. Do not expose scrollback, shell input
 /// (which could be a password), or the contents of the editor behind it.
 pub(super) struct TerminalIme {
@@ -91,6 +129,10 @@ pub(super) fn leaves_to_ime(keystroke: &gpui::Keystroke) -> bool {
 impl InputHandler for TerminalIme {
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut App) {
         let _ = self.workbench.update(cx, |workbench, cx| {
+            #[cfg(target_os = "macos")]
+            if !workbench.terminal_view.ime_in_window(self.id, self.generation, window) {
+                return;
+            }
             let focused = self.focused(workbench, window);
             let Some(instance) = workbench.terminal_view.instance_mut(self.id) else { return };
             if !self.current(instance) {
@@ -124,7 +166,7 @@ impl InputHandler for TerminalIme {
     fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, _: Option<Range<usize>>, window: &mut Window, cx: &mut App) {
         #[cfg(target_os = "macos")]
         let _ = self.workbench.update(cx, |workbench, cx| {
-            if !self.focused(workbench, window) {
+            if !self.focused(workbench, window) || !workbench.terminal_view.ime_in_window(self.id, self.generation, window) {
                 return;
             }
             let Some(instance) = workbench.terminal_view.instance_mut(self.id) else { return };
@@ -132,16 +174,19 @@ impl InputHandler for TerminalIme {
                 return;
             }
             instance.preedit = printable_insert(range, text, marked_range(instance.preedit())).then(|| text.to_owned());
-            // Losing focus may hide the whole panel. No unfocused paint is guaranteed.
+            // The old pane may never draw unfocused. Keep one listener for this session across updates and repaints.
+            let composing = instance.preedit.is_some();
             let view = &mut workbench.terminal_view;
-            if view.ime_blur.is_none() {
-                view.ime_blur = Some(cx.on_blur(&view.focus, window, |workbench, _, cx| {
-                    if let Some(instance) = workbench.terminal_view.active_instance_mut() && instance.preedit.is_some() {
-                        let id = instance.id;
-                        instance.reset_ime();
-                        workbench.notify_terminal_parts(id, cx);
+            let owner = Owner { window: window.window_handle().window_id(), id: self.id, generation: self.generation };
+            if composing && view.ime_blur.as_ref().is_none_or(|(current, _)| *current != owner) {
+                let blur = cx.on_blur(&view.focus, window, move |workbench, window, cx| owner.blur(workbench, window, cx));
+                // GPUI delivers focus-path changes after drawing. Deactivation can be followed by reactivation before then.
+                let activation = cx.observe_window_activation(window, move |workbench, window, cx| {
+                    if !window.is_window_active() {
+                        owner.blur(workbench, window, cx);
                     }
-                }));
+                });
+                view.ime_blur = Some((owner, [blur, activation]));
             }
             workbench.notify_terminal_parts(self.id, cx);
         });
@@ -154,6 +199,9 @@ impl InputHandler for TerminalIme {
     #[cfg(target_os = "macos")]
     fn unmark_text(&mut self, window: &mut Window, cx: &mut App) {
         let preedit = self.workbench.update(cx, |workbench, _| {
+            if !workbench.terminal_view.ime_in_window(self.id, self.generation, window) {
+                return None;
+            }
             workbench.terminal_view.instance_mut(self.id).filter(|instance| self.current(instance)).and_then(|instance| instance.preedit.take())
         });
         if let Ok(Some(text)) = preedit {
@@ -161,17 +209,20 @@ impl InputHandler for TerminalIme {
         }
     }
 
-    fn marked_text_range(&mut self, _: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+    fn marked_text_range(&mut self, window: &mut Window, cx: &mut App) -> Option<Range<usize>> {
         #[cfg(target_os = "macos")]
         {
             let workbench = self.workbench.upgrade()?;
             let view = &workbench.read(cx).terminal_view;
+            if !view.ime_in_window(self.id, self.generation, window) {
+                return None;
+            }
             let instance = view.instance(self.id).filter(|instance| self.current(instance))?;
             return marked_range(instance.preedit());
         }
         #[cfg(target_os = "linux")]
         {
-            let _ = cx;
+            let _ = (window, cx);
             None
         }
     }
@@ -184,7 +235,8 @@ impl InputHandler for TerminalIme {
     fn dispatches_key_ending_composition(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut App) -> bool {
         keystroke.key != "escape" && self.workbench.upgrade().is_some_and(|entity| {
             let workbench = entity.read(cx);
-            self.focused(workbench, window) && workbench.terminal_view.instance(self.id).is_some_and(|instance| self.current(instance))
+            self.focused(workbench, window) && workbench.terminal_view.ime_in_window(self.id, self.generation, window)
+                && workbench.terminal_view.instance(self.id).is_some_and(|instance| self.current(instance))
         })
     }
 
@@ -222,6 +274,8 @@ mod tests {
     use super::*;
     use crate::terminal::ShellLaunchConfig;
     use crate::workbench::terminal_editor::EditorTarget;
+    #[cfg(target_os = "macos")]
+    use crate::workbench::terminal_view::TerminalLocation;
 
     #[test]
     fn committed_text_is_a_single_printable_insertion() {
@@ -464,6 +518,88 @@ mod tests {
             fresh.unmark_text(window, cx);
         });
         assert_eq!(*received.borrow(), ["tiế"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn terminal_blur_follows_composition_into_another_window(cx: &mut gpui::TestAppContext) {
+        let (workbench, main, mut first, received) = macos_terminal(cx);
+        main.update(|window, cx| first.replace_and_mark_text_in_range(None, "한", None, window, cx));
+        assert_eq!(preedit(&workbench, first.id, main).as_deref(), Some("한"));
+        let id = workbench.update_in(main, |workbench, window, cx| {
+            workbench.auxiliary_windows.main_window = Some(window.window_handle());
+            let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+            let id = workbench.add_terminal_at(launch, TerminalLocation::Editor, window, cx);
+            let sink = received.clone();
+            workbench.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |text| sink.borrow_mut().push(text.to_owned())));
+            workbench.open_terminal_editor(id, EditorTarget::NewWindow, window, cx);
+            id
+        });
+        main.run_until_parked();
+        let handle = workbench.read_with(main, |workbench, _| workbench.group_window(workbench.editors.id).unwrap());
+        let mut other = gpui::VisualTestContext::from_window(handle, main);
+        other.update(|window, cx| {
+            window.activate_window();
+            window.focus(&workbench.read(cx).terminal_view.focus.clone(), cx);
+        });
+        other.run_until_parked();
+        let mut second = other.update(|window, cx| {
+            let mut second = handler(&workbench, id, cx);
+            second.replace_and_mark_text_in_range(None, "tiế", None, window, cx);
+            window.refresh();
+            second
+        });
+        other.run_until_parked();
+        main.update(|window, cx| {
+            first.unmark_text(window, cx);
+            first.replace_text_in_range(None, "한", window, cx);
+            // Even a handler for the same pane in the wrong window cannot consume its preedit.
+            let mut wrong_window = handler(&workbench, id, cx);
+            assert_eq!(wrong_window.marked_text_range(window, cx), None);
+            wrong_window.unmark_text(window, cx);
+            wrong_window.replace_text_in_range(None, "stale", window, cx);
+            window.blur(cx);
+            window.refresh();
+        });
+        main.run_until_parked();
+        assert_eq!(preedit(&workbench, id, main).as_deref(), Some("tiế"), "the previous window cannot cancel this pane");
+        main.update(|window, _| window.activate_window());
+        main.run_until_parked();
+        assert_eq!(preedit(&workbench, id, main), None, "deactivating the editor window ends its composition");
+        other.update(|window, _| window.activate_window());
+        other.run_until_parked();
+        other.update(|window, cx| {
+            let mut fresh = handler(&workbench, id, cx);
+            fresh.replace_and_mark_text_in_range(None, "글", None, window, cx);
+            second.replace_text_in_range(None, "tiế", window, cx);
+            second.unmark_text(window, cx);
+            fresh.unmark_text(window, cx);
+        });
+        assert_eq!(*received.borrow(), ["글"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn reusing_a_terminal_rejects_callbacks_from_the_previous_session(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, mut old, received) = macos_terminal(cx);
+        let id = old.id;
+        cx.update(|window, cx| {
+            old.replace_and_mark_text_in_range(None, "한", None, window, cx);
+            workbench.update(cx, |workbench, cx| {
+                let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+                workbench.reuse_terminal(id, launch, "", window, cx);
+                let sink = received.clone();
+                workbench.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |text| sink.borrow_mut().push(text.to_owned())));
+            });
+            let mut fresh = handler(&workbench, id, cx);
+            assert_eq!(fresh.marked_text_range(window, cx), None);
+            fresh.replace_and_mark_text_in_range(None, "글", None, window, cx);
+            old.replace_and_mark_text_in_range(None, "한", None, window, cx);
+            old.replace_text_in_range(None, "한", window, cx);
+            old.unmark_text(window, cx);
+            fresh.unmark_text(window, cx);
+        });
+        assert_eq!(*received.borrow(), ["글"]);
     }
 
     #[cfg(target_os = "macos")]
