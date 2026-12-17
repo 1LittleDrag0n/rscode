@@ -221,7 +221,6 @@ mod tests {
 
     use super::*;
     use crate::terminal::ShellLaunchConfig;
-    #[cfg(target_os = "linux")]
     use crate::workbench::terminal_editor::EditorTarget;
 
     #[test]
@@ -430,6 +429,41 @@ mod tests {
         assert!(received.borrow().is_empty(), "a menu owns the keyboard");
         assert_eq!(preedit(&workbench, ime.id, cx), None);
         assert!(!cx.update(|window, cx| workbench.read(cx).terminal_composing(window)));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn handler(workbench: &gpui::Entity<Workbench>, id: u32, cx: &App) -> TerminalIme {
+        TerminalIme::new(workbench.downgrade(), workbench.read(cx).terminal_view.instance(id).unwrap(), Bounds::default())
+    }
+
+    /// terminalEditorService.ts onDidActiveEditorChange: the outgoing editor may never draw unfocused.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn switching_to_text_invalidates_the_terminal_editor_before_repaint(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, panel, received) = macos_terminal(cx);
+        let id = panel.id;
+        workbench.update_in(cx, |workbench, window, cx| workbench.move_terminal_to_editor(id, EditorTarget::Active, window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let mut old = handler(&workbench, id, cx);
+            old.replace_and_mark_text_in_range(None, "한", None, window, cx);
+            assert_eq!(old.marked_text_range(window, cx), Some(0..1));
+            workbench.update(cx, |workbench, cx| {
+                workbench.execute_command("workbench.action.files.newUntitledFile", vec![], window, cx);
+                assert_eq!(workbench.terminal_view.active_editor, None);
+                assert!(workbench.terminal_view.instance(id).unwrap().preedit.is_none());
+                workbench.editors.activate(0);
+                workbench.editors_changed(cx);
+                window.focus(&workbench.terminal_view.focus, cx);
+            });
+            let mut fresh = handler(&workbench, id, cx);
+            fresh.replace_and_mark_text_in_range(None, "tiế", None, window, cx);
+            old.replace_text_in_range(None, "한", window, cx);
+            old.unmark_text(window, cx);
+            assert_eq!(fresh.marked_text_range(window, cx), Some(0..3));
+            fresh.unmark_text(window, cx);
+        });
+        assert_eq!(*received.borrow(), ["tiế"]);
     }
 
     #[cfg(target_os = "macos")]

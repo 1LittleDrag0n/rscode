@@ -326,6 +326,14 @@ impl TerminalView {
         }
     }
 
+    /// A text editor or the panel can take over without another paint of the outgoing terminal editor.
+    pub(super) fn clear_active_editor(&mut self) {
+        if self.active_editor.is_some() {
+            self.reset_ime();
+            self.active_editor = None;
+        }
+    }
+
     /// `setActiveInstance`: the group holding `id` and its pane become active.
     pub(super) fn set_active(&mut self, id: u32) {
         if self.active_instance_id() != Some(id) {
@@ -638,10 +646,7 @@ impl Workbench {
 
     pub(super) fn show_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_panel_view(TERMINAL_VIEW_ID, cx);
-        if self.terminal_view.active_editor.is_some() {
-            self.terminal_view.reset_ime();
-            self.terminal_view.active_editor = None;
-        }
+        self.terminal_view.clear_active_editor();
         window.focus(&self.terminal_view.focus, cx);
         self.sync_terminals_to_host();
     }
