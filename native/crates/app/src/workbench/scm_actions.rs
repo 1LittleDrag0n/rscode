@@ -372,11 +372,9 @@ impl Workbench {
     /// `scm.openInTerminal`, then externalTerminalService.ts `spawnTerminal` with the root as cwd.
     fn open_scm_root_in_external_terminal(&self, args: &[Value]) -> Outcome {
         let Some(root) = self.scm_root_of(args) else { return Outcome::done() };
-        let setting = self.setting(super::external_terminal::external_terminal_setting());
-        let (program, arguments) = super::external_terminal::open_terminal_command(setting.as_str(), Some(&root));
-        match std::process::Command::new(&program).args(&arguments).current_dir(&root).spawn() {
-            Ok(_) => Outcome::done(),
-            Err(error) => Outcome::error(format!("Opening {} in {program}: {error}", root.display())),
+        match self.launch_external_terminal(Some(&root)) {
+            Ok(()) => Outcome::done(),
+            Err(error) => Outcome::error(format!("Opening {} in an external terminal: {error}", root.display())),
         }
     }
 
