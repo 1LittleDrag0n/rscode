@@ -1,6 +1,10 @@
+#[cfg(windows)]
+mod windows;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use files::unc::check_unc_access;
 use gpui::{Context, Task, Window};
 use serde_json::Value;
 
@@ -19,7 +23,7 @@ impl Workbench {
             let cwd = workbench.native_console_cwd(window, cx);
             cx.spawn(async move |workbench, cx| {
                 let Some(cwd) = cwd.await else { return };
-                workbench.update(cx, |workbench, _| workbench.spawn_external_terminal(cwd)).ok();
+                workbench.update(cx, |workbench, cx| workbench.spawn_external_terminal(cwd, cx)).ok();
             })
             .detach();
             Outcome::done()
@@ -57,45 +61,82 @@ impl Workbench {
     /// externalTerminal.contribution.ts `openInTerminal` and `openInIntegratedTerminal`: a terminal in each distinct
     /// folder of the resources, a file's parent for a file.
     fn open_resources_in_terminal(&mut self, args: &[Value], integrated: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let mut cwds: Vec<PathBuf> = Vec::new();
-        for resource in self.multi_selected_resources(args, window) {
-            let cwd = if resource.is_dir() { resource } else { resource.parent().map(Path::to_path_buf).unwrap_or(resource) };
-            if !cwds.contains(&cwd) {
-                cwds.push(cwd);
-            }
-        }
-        for cwd in cwds {
-            match integrated {
-                true => self.create_terminal_in(cwd, window, cx),
-                false => self.spawn_external_terminal(Some(cwd)),
-            }
-        }
-        Outcome::done()
+        let resources = self.multi_selected_resources(args, window);
+        let folders = cx.background_executor().spawn(async move { terminal_folders(resources) });
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        cx.spawn_in(window, async move |workbench, cx| {
+            let folders = folders.await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                for cwd in folders {
+                    match integrated {
+                        true => workbench.create_terminal_in(cwd, window, cx),
+                        false => workbench.spawn_external_terminal(Some(cwd), cx),
+                    }
+                }
+            });
+            let _ = sender.send(Ok(Value::Null));
+        })
+        .detach();
+        Outcome::Pending(receiver)
     }
 
-    fn spawn_external_terminal(&mut self, cwd: Option<PathBuf>) {
-        if let Err(error) = self.launch_external_terminal(cwd.as_deref()) {
-            self.notify_error(error.to_string());
-        }
+    fn spawn_external_terminal(&self, cwd: Option<PathBuf>, cx: &mut Context<Self>) {
+        let launch = self.launch_external_terminal(cwd, cx);
+        cx.spawn(async move |workbench, cx| {
+            if let Err(error) = launch.await {
+                let _ = workbench.update(cx, |workbench, cx| {
+                    workbench.notify_error(error.to_string());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
-    pub(super) fn launch_external_terminal(&self, cwd: Option<&Path>) -> std::io::Result<()> {
+    pub(super) fn launch_external_terminal(&self, cwd: Option<PathBuf>, cx: &Context<Self>) -> Task<std::io::Result<()>> {
         let configured = configured_terminal(OS, &self.settings.lock().unwrap().configuration);
-        let exec = configured.unwrap_or_else(|| default_terminal(OS));
-        let program = match OS {
-            Os::Macintosh => PathBuf::from(exec),
-            _ => terminal_binary(Path::new(&exec), &std::env::var_os("PATH").unwrap_or_default(), cwd)?,
-        };
-        let mut command = open_terminal_command(OS, &program, cwd);
-        for (key, _) in std::env::vars_os() {
-            if key.to_str().is_some_and(crate::terminal::sanitized_away) {
-                command.env_remove(key);
-            }
-        }
-        let mut child = command.spawn()?;
-        std::thread::spawn(move || child.wait());
-        Ok(())
+        cx.background_executor().spawn(async move { launch(configured, cwd.as_deref()) })
     }
+}
+
+/// externalTerminal.contribution.ts `resolveAll` only keeps successful stats.
+fn terminal_folders(resources: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    for resource in resources {
+        let Ok(stat) = check_unc_access(&resource).and_then(|()| resource.metadata()) else { continue };
+        let cwd = if stat.is_dir() { resource } else { resource.parent().map(Path::to_path_buf).unwrap_or(resource) };
+        if !folders.contains(&cwd) {
+            folders.push(cwd);
+        }
+    }
+    folders
+}
+
+fn launch(configured: Option<String>, cwd: Option<&Path>) -> std::io::Result<()> {
+    if let Some(cwd) = cwd {
+        check_unc_access(cwd)?;
+    }
+    let exec = configured.unwrap_or_else(|| default_terminal(OS));
+    let program = match OS {
+        Os::Macintosh => {
+            check_unc_access(Path::new(&exec))?;
+            PathBuf::from(exec)
+        }
+        _ => terminal_binary(Path::new(&exec), &std::env::var_os("PATH").unwrap_or_default(), cwd)?,
+    };
+    let mut command = open_terminal_command(OS, &program, cwd);
+    #[cfg(windows)]
+    if windows_launcher(&program) == WindowsLauncher::Console {
+        return windows::spawn(&program, command.get_current_dir());
+    }
+    for (key, _) in std::env::vars_os() {
+        if key.to_str().is_some_and(crate::terminal::sanitized_away) {
+            command.env_remove(key);
+        }
+    }
+    let mut child = command.spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// externalTerminal.contribution.ts registers these as APPLICATION. The schema was dumped on macOS,
@@ -143,30 +184,55 @@ fn default_linux_terminal(debian: bool, env: impl Fn(&str) -> Option<String>) ->
 /// Resolve before changing directories. A relative PATH entry (including an empty one) would
 /// let the selected folder supply the terminal executable.
 fn terminal_binary(exec: &Path, path: &std::ffi::OsStr, cwd: Option<&Path>) -> std::io::Result<PathBuf> {
+    check_unc_access(exec)?;
     if exec.is_absolute() {
         return Ok(exec.to_owned());
     }
     if exec.file_name() == Some(exec.as_os_str()) {
-        for dir in std::env::split_paths(path).filter(|dir| dir.is_absolute() && Some(dir.as_path()) != cwd) {
+        let canonical_cwd = cwd.map(|path| check_unc_access(path).and_then(|()| path.canonicalize())).transpose()?;
+        for dir in std::env::split_paths(path).filter(|dir| dir.is_absolute() && Some(dir.as_path()) != cwd && check_unc_access(dir).is_ok()) {
             let mut candidate = dir.join(exec);
             if cfg!(windows) && candidate.extension().is_none() {
                 candidate.set_extension("exe");
             }
             #[cfg(unix)]
-            {
+            let found = {
                 use std::os::unix::fs::PermissionsExt;
-                if candidate.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
-                    return Ok(candidate);
-                }
-            }
+                candidate.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            };
             // App execution aliases such as wt.exe can be reparse points.
             #[cfg(windows)]
-            if candidate.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
-                return Ok(candidate);
+            let found = candidate.symlink_metadata().is_ok_and(|m| !m.is_dir());
+            if !found {
+                continue;
             }
+            // Compare the directories, leaving execution aliases themselves intact.
+            if let Some(cwd) = &canonical_cwd {
+                let Ok(resolved) = dir.canonicalize() else { continue };
+                if &resolved == cwd || cfg!(windows) && resolved.as_os_str().eq_ignore_ascii_case(cwd.as_os_str()) {
+                    continue;
+                }
+            }
+            return Ok(candidate);
         }
     }
     Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("Terminal executable not found: {}", exec.display())))
+}
+
+#[derive(PartialEq, Eq)]
+enum WindowsLauncher {
+    Console,
+    WindowsTerminal,
+    Cmder,
+}
+
+fn windows_launcher(exec: &Path) -> WindowsLauncher {
+    let name = exec.to_string_lossy().rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    match name.strip_suffix(".exe").unwrap_or(&name) {
+        "cmder" => WindowsLauncher::Cmder,
+        "wt" => WindowsLauncher::WindowsTerminal,
+        _ => WindowsLauncher::Console,
+    }
 }
 
 /// externalTerminalService.ts `spawnTerminal` and the cases of externalTerminalService.test.ts. Each argument stays separate even when a path contains shell syntax.
@@ -194,10 +260,9 @@ fn open_terminal_command(os: Os, exec: &Path, cwd: Option<&Path>) -> Command {
         }
         Os::Windows => {
             let mut command = Command::new(exec);
-            let name = exec.to_string_lossy().rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
-            let name = name.strip_suffix(".exe").unwrap_or(&name);
+            let launcher = windows_launcher(exec);
             let cwd = cwd.map(|path| crate::quick_input::normalize_drive_letter(&path.to_string_lossy()));
-            if name == "cmder" {
+            if launcher == WindowsLauncher::Cmder {
                 command.args(cwd);
                 exthost::hide_console(&mut command);
                 return command;
@@ -205,17 +270,9 @@ fn open_terminal_command(os: Os, exec: &Path, cwd: Option<&Path>) -> Command {
             if let Some(cwd) = cwd {
                 command.current_dir(cwd);
             }
-            if name == "wt" {
+            if launcher == WindowsLauncher::WindowsTerminal {
                 command.args(["-d", "."]);
                 exthost::hide_console(&mut command);
-            } else {
-                // Start the executable directly in its own console. No cmd /c wrapper window,
-                // and no new process group that would disable Ctrl+C (#205417).
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE);
-                }
             }
             command
         }
@@ -265,6 +322,69 @@ mod tests {
         assert!(terminal_binary(name, &path, Some(dir)).is_err());
         assert!(terminal_binary(&Path::new(".").join(name), &path, None).is_err());
         assert_eq!(terminal_binary(name, &path, None).unwrap(), executable);
+        let alias = dir.join("..").join(dir.file_name().unwrap());
+        assert!(terminal_binary(name, alias.as_os_str(), Some(dir)).is_err());
+    }
+
+    fn restrict_unc() -> impl Drop {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                files::unc::restrict_unc_access_on_this_thread(None);
+            }
+        }
+        files::unc::restrict_unc_access_on_this_thread(Some(&[]));
+        Reset
+    }
+
+    #[test]
+    fn restricted_unc_programs_and_working_directories_are_refused_before_launch() {
+        let _reset = restrict_unc();
+        let blocked = Path::new("//blocked/share/terminal.exe");
+        let result = terminal_binary(blocked, std::ffi::OsStr::new(""), None);
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        let result = launch(Some("invalid\0".into()), Some(blocked));
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restricted_paths_are_skipped_in_explorer_and_path_lookup() {
+        // A second leading slash makes a real local path look like UNC to the allowlist.
+        let executable = std::env::current_exe().unwrap();
+        let dir = executable.parent().unwrap();
+        let restricted = PathBuf::from(format!("/{}", dir.display()));
+        let path = std::env::join_paths([restricted.as_path(), dir]).unwrap();
+        let _reset = restrict_unc();
+        assert_eq!(terminal_binary(Path::new(executable.file_name().unwrap()), &path, None).unwrap().as_os_str(), executable.as_os_str());
+        let folders = terminal_folders(vec![restricted.clone(), executable.clone(), dir.to_path_buf()]);
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].as_os_str(), dir.as_os_str());
+        assert!(terminal_folders(vec![restricted]).is_empty());
+    }
+
+    #[gpui::test]
+    fn scm_open_in_terminal_returns_the_launch_error_asynchronously(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (sender, _messages) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx)
+        });
+        let _reset = restrict_unc();
+        let outcome = workbench.update_in(cx, |workbench, window, cx| {
+            let root = json!({"scheme": "file", "authority": "blocked", "path": "/share/repo"});
+            workbench.scm.model.apply("$registerSourceControl", &[json!(7), Value::Null, json!("git"), json!("Git"), root]);
+            workbench.execute_command("scm.openInTerminal", vec![json!({"handle": 7})], window, cx)
+        });
+        let Outcome::Pending(mut result) = outcome else { panic!("expected a background launch") };
+        assert!(result.try_recv().unwrap().is_none());
+        cx.run_until_parked();
+        let error = result.try_recv().unwrap().unwrap().unwrap_err();
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("repo") && message.contains("UNC host 'blocked' access is not allowed"), "{message}");
     }
 
     #[test]

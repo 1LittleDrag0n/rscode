@@ -164,9 +164,12 @@ impl Workbench {
                 Outcome::done()
             });
         }
-        self.commands.register("scm.openInTerminal", |workbench, args, _, _| workbench.open_scm_root_in_external_terminal(&args));
+        self.commands.register("scm.openInTerminal", |workbench, args, _, cx| workbench.open_scm_root_in_external_terminal(&args, cx));
         self.commands.register("scm.openInIntegratedTerminal", |workbench, args, window, cx| {
             if let Some(root) = workbench.scm_root_of(&args) {
+                if let Err(error) = files::unc::check_unc_access(&root) {
+                    return Outcome::error(error.to_string());
+                }
                 workbench.create_terminal_in(root, window, cx);
             }
             Outcome::done()
@@ -370,12 +373,16 @@ impl Workbench {
     }
 
     /// `scm.openInTerminal`, then externalTerminalService.ts `spawnTerminal` with the root as cwd.
-    fn open_scm_root_in_external_terminal(&self, args: &[Value]) -> Outcome {
+    fn open_scm_root_in_external_terminal(&self, args: &[Value], cx: &mut Context<Self>) -> Outcome {
         let Some(root) = self.scm_root_of(args) else { return Outcome::done() };
-        match self.launch_external_terminal(Some(&root)) {
-            Ok(()) => Outcome::done(),
-            Err(error) => Outcome::error(format!("Opening {} in an external terminal: {error}", root.display())),
-        }
+        let launch = self.launch_external_terminal(Some(root.clone()), cx);
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        cx.spawn(async move |_, _| {
+            let result = launch.await.map(|()| Value::Null).map_err(|error| crate::commands::error_value(&format!("Opening {} in an external terminal: {error}", root.display())));
+            let _ = sender.send(result);
+        })
+        .detach();
+        Outcome::Pending(receiver)
     }
 
     /// The context keys of the view's title (`view`, `ContextKeys` of scmViewPane.ts) and its `config.` reads.
