@@ -137,6 +137,9 @@ impl Workbench {
     pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) {
         self.extension_locks.dispose(cx);
         self.host.stop_extension_host();
+        if let Some(host) = &self.lifecycle.host_shutdown {
+            host.close();
+        }
         self.host.started = false;
         self.host.folder_locations_requested = false;
         // `_doStopExtensionHosts` disposes the host's manager, so its exit is no longer heard (`extension_host_exited`).
