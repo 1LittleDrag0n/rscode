@@ -230,6 +230,89 @@ fn a_root_scm_input_has_symmetric_insets(cx: &mut TestAppContext) {
     assert_eq!(f32::from(list.origin.x + list.size.width - (input.origin.x + input.size.width)), 4. + 8.);
 }
 
+/// scmInput.ts and scmViewPane.ts `InputRenderer` (#618): the input editor types and pastes line breaks, and its field
+/// grows with its lines, 20px each (`scm.inputFontSize` 13 times 1.5) with 2px padding and the 1px border, from
+/// `scm.inputMinLineCount` up to `scm.inputMaxLineCount` lines.
+#[gpui::test]
+fn the_scm_input_takes_line_breaks_and_grows_with_its_lines(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-input-lines", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/zeta"), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench.focus_scm_input(window, cx);
+    });
+    cx.run_until_parked();
+    let field_height = |lines: f32| lines * 20. + 4. + 2.;
+    let drawn = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        f32::from(cx.debug_bounds("scm-input-field-0").expect("the view draws the input").size.height)
+    };
+    let value = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.scm.model.provider(0).unwrap().input.value.clone());
+    assert_eq!(drawn(cx), field_height(1.));
+
+    cx.simulate_input("subject");
+    cx.simulate_keystrokes("enter shift-enter");
+    cx.simulate_input("body");
+    assert_eq!(value(&workbench, cx), "subject\n\nbody");
+    assert_eq!(drawn(cx), field_height(3.));
+
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("\r\nline 4".into()));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.input_text_command("editor.action.clipboardPasteAction", window, cx)));
+    assert_eq!(value(&workbench, cx), "subject\n\nbody\nline 4");
+    assert_eq!(drawn(cx), field_height(4.));
+
+    let twelve = (1..=12).map(|line| line.to_string()).collect::<Vec<_>>().join("\n");
+    workbench.update_in(cx, |workbench, window, cx| workbench.edit_scm_input(|input| input.set_value(twelve), window, cx));
+    assert_eq!(drawn(cx), field_height(10.));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_user_setting("scm.inputMaxLineCount", json!(3));
+        workbench.edit_scm_input(|input| input.set_value(String::new()), window, cx);
+        workbench.update_user_setting("scm.inputMinLineCount", json!(2));
+        cx.notify();
+    });
+    assert_eq!(drawn(cx), field_height(2.));
+}
+
+/// scmInput.ts: the input editor draws its first line, caret and placeholder at its 2px top padding however tall
+/// `scm.inputMinLineCount` makes it, so Enter adds a line below without moving them, and its glyphs take
+/// `scm.inputFontSize` with the line height (review of #763).
+#[gpui::test]
+fn the_scm_input_keeps_its_first_line_at_the_top_in_its_font_size(cx: &mut TestAppContext) {
+    use crate::workbench::input_box_view::InputId;
+    let (workbench, _receiver, cx) = workbench_in("scm-input-top", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_user_setting("scm.inputMinLineCount", json!(3));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/zeta"), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench.focus_scm_input(window, cx);
+    });
+    // The window y of the first line, less the field's top: the 1px border and the 2px padding.
+    let first_line = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let field = cx.debug_bounds("scm-input-field-0").expect("the view draws the input");
+        let (top, font_size) = workbench.read_with(cx, |workbench, _| workbench.input_first_line(InputId::ScmInput));
+        (top - f32::from(field.origin.y), font_size, f32::from(field.size.height))
+    };
+    // The empty input: the placeholder and the caret.
+    assert_eq!(first_line(&workbench, cx), (3., 13., 3. * 20. + 4. + 2.));
+    cx.simulate_input("fix");
+    assert_eq!(first_line(&workbench, cx), (3., 13., 3. * 20. + 4. + 2.));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(first_line(&workbench, cx), (3., 13., 3. * 20. + 4. + 2.));
+
+    workbench.update_in(cx, |workbench, _, cx| {
+        workbench.update_user_setting("scm.inputMinLineCount", json!(1));
+        workbench.update_user_setting("scm.inputFontSize", json!(20));
+        cx.notify();
+    });
+    // Two lines of 30px (20 times 1.5).
+    assert_eq!(first_line(&workbench, cx), (3., 20., 2. * 30. + 4. + 2.));
+}
+
 /// scmViewService.ts: a click selects one repository, Cmd+click adds one in `multiple` mode, `single` mode keeps the
 /// first shown, and `toggleRepositoryVisibility` in `single` mode swaps the shown repository.
 #[gpui::test]

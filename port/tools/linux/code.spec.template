@@ -9,7 +9,7 @@ Requires: @@DEPENDENCIES@@
 AutoReqProv: no
 
 # Upstream's resources/linux/rpm/code.spec.template as it runs for code-oss, filled in by port/tools/linux/rpm: no yum
-# repository, no Copilot command, no chrome-sandbox. The folder is stripped already (port/tools/package-linux), so no
+# repository, no Copilot command, no chrome-sandbox. The folder is stripped already (port/tools/linux/package-linux), so no
 # brp script and no debuginfo package.
 %global __os_install_post %{nil}
 %global debug_package %{nil}

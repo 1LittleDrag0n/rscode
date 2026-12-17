@@ -298,7 +298,7 @@ fn truncate_middle_keeps_both_ends() {
 }
 
 #[cfg(target_os = "macos")]
-/// The menu bar against 1.147.0's `IMenubarData` (`port/tools/ref-menubar`, menus and keybinding labels kept in
+/// The menu bar against 1.147.0's `IMenubarData` (`port/tools/reference/ref-menubar`, menus and keybinding labels kept in
 /// `reference-empty.json` and `reference-file.json`): every reference item whose command the port registers, in the
 /// reference's order, groups, labels and enablement, nothing more. Open Recent's entries depend on the history.
 fn assert_menubar_matches_the_reference(reference: &str, folder: Option<&Path>, file: Option<&Path>, cx: &mut TestAppContext) {

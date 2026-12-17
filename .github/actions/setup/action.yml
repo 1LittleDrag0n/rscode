@@ -96,7 +96,7 @@ runs:
     # Windows keeps Zig's global cache in %LOCALAPPDATA%, not where the script writes.
     - if: runner.os != 'Windows'
       shell: bash
-      run: port/tools/fetch-ghostty-zig-packages
+      run: port/tools/build/fetch-ghostty-zig-packages
     # Saved from main only, as longbridge/gpui-component's CI does: PR caches scoped to their ref would evict main's.
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
@@ -156,7 +156,7 @@ runs:
     # After the cache too: it fetches only what port/product.json lists at another version, which the cache key leaves out.
     - if: inputs.upstream-mode == 'full' && inputs.build-exthost == 'true'
       shell: bash
-      run: port/tools/fetch-builtin-extensions
+      run: port/tools/build/fetch-builtin-extensions
     - if: inputs.upstream-mode == 'full' && inputs.build-exthost == 'true'
       shell: bash
-      run: bun port/tools/build-exthost
+      run: bun port/tools/build/build-exthost

@@ -233,6 +233,7 @@ fn main() -> anyhow::Result<()> {
     if cli_start {
         std::process::exit(cli::main(args, &user_data, &working_dir, &app_root));
     }
+    log_panics_to(exthost::session::window_logs_path(&user_data).parent().expect("a session folder").join("main.log"));
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
         println!("{}", cli::version_message());
         return Ok(());
@@ -248,7 +249,7 @@ fn main() -> anyhow::Result<()> {
     let launches = launch::listen(&socket);
     let screenshot = flag_value("--screenshot").map(PathBuf::from);
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
-    // Typed before the capture, as port/tools/ref-screenshot types KEYS into the reference.
+    // Typed before the capture, as port/tools/reference/ref-screenshot types KEYS into the reference.
     let screenshot_keys: Vec<Keystroke> = flag_value("--screenshot-keys").unwrap_or_default().split_whitespace().map(parse_keystroke).collect::<Result<_, _>>()?;
     // Before any scan: the display language decides the manifests' messages and the `--goto` error below
     // (argvHelper.ts), so the NLS resolves before they are built.
@@ -594,7 +595,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let color_themes = theme::color_themes(&extensions)?;
     let keybindings_file = profile.current.keybindings_resource.clone();
 
-    // Same size as the reference capture in port/tools/ref-screenshot, so pixel diffs line up.
+    // Same size as the reference capture in port/tools/reference/ref-screenshot, so pixel diffs line up.
     let mut bounds = Bounds::centered(None, size(px(1024.), px(768.)), cx);
     // A half-point origin (an odd display height, e.g. 1650 px over screen sharing) makes the drawable 1 point taller.
     bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
@@ -776,6 +777,31 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
 
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.
 static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| version_for_quality(product::quality()));
+
+/// A panic in an AppKit or Win32 callback cannot unwind and aborts the app, and the crash report has no message
+/// (rscode#539): the message and its backtrace go to the session's main.log too, as Electron's main process logs there.
+fn log_panics_to(main_log: PathBuf) {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default(info);
+        let thread = std::thread::current();
+        let message = format!("thread '{}' {info}\n{}", thread.name().unwrap_or("<unnamed>"), std::backtrace::Backtrace::force_capture());
+        output::logger::LogFile { path: main_log.clone(), rotating: true, formatted: true }.append(5, &message);
+    }));
+}
+
+#[test]
+fn a_panic_is_written_to_the_main_log() {
+    let main_log = std::env::temp_dir().join(format!("rscode-panic-log-{}/main.log", std::process::id()));
+    let previous = std::panic::take_hook();
+    log_panics_to(main_log.clone());
+    let _ = std::thread::Builder::new().name("panicking".into()).spawn(|| panic!("index out of bounds")).unwrap().join();
+    std::panic::set_hook(previous);
+    let text = std::fs::read_to_string(&main_log).unwrap();
+    std::fs::remove_dir_all(main_log.parent().unwrap()).unwrap();
+    assert!(text.contains(concat!("[error] thread 'panicking' panicked at ", file!(), ":")), "{text}");
+    assert!(text.contains("index out of bounds"), "{text}");
+}
 
 fn version_for_quality(quality: Option<&str>) -> String {
     match quality {
