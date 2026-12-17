@@ -1436,6 +1436,7 @@ impl WindowsWindowInner {
     ) -> Option<isize> {
         self.report_visibility();
         if wparam.0 == 1 {
+            self.state.fast_frame_request.wake_for_frame();
             self.draw_window(handle, false);
         }
         None
