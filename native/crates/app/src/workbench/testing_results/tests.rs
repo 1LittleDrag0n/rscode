@@ -108,6 +108,37 @@ fn task_and_test_output_show_in_a_detached_terminal(cx: &mut TestAppContext) {
     });
 }
 
+/// testResultsOutput.ts `TerminalMessagePeek` attaches a `DetachedTerminal`, which has no drag and drop controller: a
+/// file dropped on the output types nothing into it and leaves the terminal focus alone.
+#[gpui::test]
+fn a_file_dropped_on_the_output_terminal_types_nothing(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-terminal-drop", TESTS, cx);
+    cx.update(|window, _| window.activate_window());
+    workbench.update_in(cx, |workbench, _, cx| {
+        add_results(workbench);
+        workbench.testing.results[0].append_output("t1", "run start\r\n", None, None);
+        workbench.open_panel_view(crate::workbench::testing_view::TEST_RESULTS_VIEW_ID, cx);
+        workbench.testing_view.results_subject = Some(InspectSubject::Task { result: "r1".into(), task: 0 });
+    });
+    cx.run_until_parked();
+    let center = workbench.update_in(cx, |workbench, _, _| {
+        let id = workbench.testing_view.results_terminal.as_ref().expect("the results terminal").0;
+        workbench.terminal_view.instance_mut(id).unwrap().recording = Some(crate::terminal::Recording { events: Vec::new(), last_event: std::time::Instant::now() });
+        workbench.terminal_view.pane_bounds.get(&id).expect("the output terminal is painted").center()
+    });
+    let paths = gpui::ExternalPaths(["/tmp/dropped.txt"].into_iter().map(std::path::PathBuf::from).collect());
+    cx.simulate_event(gpui::FileDropEvent::Entered { position: center, paths });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position: center });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position: center });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(!workbench.terminal_view.focus.is_focused(window), "the terminal focus stays where it was");
+        let id = workbench.testing_view.results_terminal.as_ref().unwrap().0;
+        let events = workbench.terminal_view.instance_mut(id).unwrap().recording.take().unwrap().events;
+        assert!(events.iter().all(|event| !matches!(event["type"].as_str(), Some("sendText" | "input"))), "dropping on test output sent terminal input: {events:?}");
+    });
+}
+
 /// testResultsOutput.ts `MarkdownTestMessagePeek`: an opened markdown message renders its markdown, without an editor.
 #[gpui::test]
 fn an_opened_markdown_message_renders_its_markdown(cx: &mut TestAppContext) {

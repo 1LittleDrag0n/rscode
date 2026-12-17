@@ -79,7 +79,7 @@ The `exthost` crate holds no terminal logic, only the proxy ids of the terminal 
 
 ## Restart
 
-On quit the buffers of the persistent terminals are written as escape sequences that redraw them (`app/src/terminal/serialize.rs`, the serialize addon's format) and the layout of the groups beside them. On start `app/src/workbench/terminal_editor.rs::revive_terminals` starts new shells and replays the stored text onto each terminal's screen. The processes are new: only the screen content comes back, where upstream's pty host can reconnect to a live process after a window reload.
+On quit and on a window reload the buffers of the persistent terminals are written as escape sequences that redraw them (`app/src/terminal/serialize.rs`, the serialize addon's format) and the layout of the groups beside them. On start `app/src/workbench/terminal_editor.rs::revive_terminals` starts new shells and replays the stored text onto each terminal's screen. The processes are new: only the screen content comes back, where upstream's pty host can reconnect to a live process after a window reload.
 
 ## Check a change
 
