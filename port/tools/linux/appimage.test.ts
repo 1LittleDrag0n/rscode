@@ -14,14 +14,15 @@ for (const [version, channel] of [['1.151.0.2', 'latest'], ['1.151.0.3-insider',
 			const folder = join(dir, 'AppDir');
 			fakeFolder(folder, stable);
 			const desktop = `${stable.linuxDesktopName}.desktop`;
-			const original = '[Desktop Entry]\nName=RSCode\n\n[Desktop Action new-empty-window]\nName=New Empty Window\n';
+			const original = '[Desktop Entry]\nName=RSCode\nIcon=rscode\n\n[Desktop Action new-empty-window]\nName=New Empty Window\n';
 			writeFileSync(join(folder, desktop), original);
 			const name = `RSCode-${version}-linux-${process.arch}.AppImage`;
 			const image = join(dir, name);
 			await Bun.$`${join(import.meta.dir, 'appimage')} ${folder} rscode ${image} ${version}`.quiet();
 			const info = await Bun.$`${image} --appimage-updateinformation`.text();
 			expect(info.trim()).toBe(`gh-releases-zsync|rokartur|rscode|${channel}|RSCode-*-linux-${process.arch}.AppImage.zsync`);
-			await Bun.$`${image} --appimage-extract ${desktop}`.cwd(dir).quiet();
+			await Bun.$`${image} --appimage-extract`.cwd(dir).quiet();
+			expect(readFileSync(join(dir, 'squashfs-root', '.DirIcon'))).toEqual(readFileSync(join(folder, 'rscode.png')));
 			const entry = readFileSync(join(dir, 'squashfs-root', desktop), 'utf8').split('[Desktop Action')[0];
 			expect(entry.split('\n')).toEqual(expect.arrayContaining([
 				'X-AppImage-Name=RSCode',

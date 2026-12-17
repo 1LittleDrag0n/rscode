@@ -165,6 +165,60 @@ fn dragging_the_single_terminal_tab_over_an_editor_group_moves_it_into_the_group
     });
 }
 
+/// terminalInstance.ts `TerminalInstanceDragAndDropController.onDrop`: files dropped from the file manager focus the
+/// terminal under the pointer and type the first one's path, quoted for its shell (`sendPath(path, false)`), unexecuted.
+#[gpui::test]
+fn a_file_dropped_from_finder_types_its_quoted_path_at_the_prompt(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    cx.update(|window, _| window.activate_window());
+    let (id, center) = workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.terminal_view.group_instances()[0][0];
+        workbench.terminal_view.instance_mut(id).unwrap().recording = Some(crate::terminal::Recording { events: Vec::new(), last_event: std::time::Instant::now() });
+        window.blur(cx);
+        (id, workbench.terminal_view.pane_bounds[&id].center())
+    });
+    cx.run_until_parked();
+    let paths = gpui::ExternalPaths(["/tmp/a folder/it's.txt", "/tmp/second.txt"].into_iter().map(std::path::PathBuf::from).collect());
+    cx.simulate_event(gpui::FileDropEvent::Entered { position: center, paths });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position: center });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position: center });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(workbench.terminal_view.focus.is_focused(window), "the drop focuses the terminal");
+        let instance = workbench.terminal_view.instance_mut(id).unwrap();
+        let quoted = instance.prepare_path_for_shell("/tmp/a folder/it's.txt");
+        assert_ne!(quoted, "/tmp/a folder/it's.txt", "the shell reads the path back quoted");
+        let events = instance.recording.take().unwrap().events;
+        assert_eq!(events, vec![serde_json::json!({ "type": "sendText", "data": quoted })], "only the first path, without a carriage return");
+    });
+}
+
+/// editorDropTarget.ts: a terminal editor registers no drop target, so the group's overlay covers it and takes a file
+/// from the file manager, opening it, rather than the terminal typing its path.
+#[gpui::test]
+fn a_file_dropped_on_a_terminal_editor_opens_in_its_group(cx: &mut gpui::TestAppContext) {
+    let file = std::env::temp_dir().join(format!("code-gpui-terminal-editor-drop-{}.txt", std::process::id()));
+    std::fs::write(&file, "dropped\n").unwrap();
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    cx.update(|window, _| window.activate_window());
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.createTerminalEditor", Vec::new(), window, cx));
+    cx.run_until_parked();
+    let (id, center) = workbench.update_in(cx, |workbench, _, _| {
+        let id = workbench.active_terminal_editor().expect("a terminal editor");
+        workbench.terminal_view.instance_mut(id).unwrap().recording = Some(crate::terminal::Recording { events: Vec::new(), last_event: std::time::Instant::now() });
+        (id, workbench.terminal_view.pane_bounds[&id].center())
+    });
+    cx.simulate_event(gpui::FileDropEvent::Entered { position: center, paths: gpui::ExternalPaths([file.clone()].into_iter().collect()) });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position: center });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position: center });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, _, _| {
+        assert_eq!(workbench.terminal_view.instance_mut(id).unwrap().recording.take().unwrap().events, Vec::<serde_json::Value>::new(), "the terminal types nothing");
+        assert_eq!(workbench.editors.active().map(|editor| editor.document().path.clone()), Some(file.clone()), "the file opens in the group");
+    });
+    std::fs::remove_file(&file).unwrap();
+}
+
 /// terminalResizeDimensionsOverlay.ts hides `cols x rows` on a 500ms timeout, not on the next frame that happens to paint.
 #[gpui::test]
 fn the_resize_overlay_hides_half_a_second_after_the_resize(cx: &mut gpui::TestAppContext) {
@@ -313,7 +367,23 @@ fn dragging_the_tabs_sash_resizes_the_list_and_stores_its_width(cx: &mut gpui::T
     let pane = pane_width(cx);
     assert_eq!(tabs_width(cx), 120.);
 
-    drag_tabs_sash(-100., cx);
+    let editor_renders = |cx: &mut gpui::VisualTestContext| {
+        use crate::workbench::{layout::Part, part_view::CachedPart};
+        workbench.read_with(cx, |workbench, cx| workbench.part_view_entity(CachedPart::Grid(Part::Editor)).unwrap().read(cx).renders)
+    };
+    let from = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+    let to = from - gpui::point(px(100.), px(0.));
+    cx.simulate_mouse_move(from, None, gpui::Modifiers::none());
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let before = editor_renders(cx);
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 220.);
+    assert_eq!(editor_renders(cx), before, "dragging the sash reuses the editor");
+    assert_eq!(stored_tabs_width(WIDTH_HORIZONTAL_KEY, &workbench, cx), None, "only release writes to storage");
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
     assert_eq!(tabs_width(cx), 220.);
     assert_eq!(pane_width(cx), pane - 100., "the terminal gives the list its width");
     assert_eq!(stored_tabs_width(WIDTH_HORIZONTAL_KEY, &workbench, cx).as_deref(), Some("220"));
@@ -334,7 +404,9 @@ fn dragging_the_tabs_sash_resizes_the_list_and_stores_its_width(cx: &mut gpui::T
 fn the_tabs_sash_is_at_the_right_of_a_list_at_the_left(cx: &mut gpui::TestAppContext) {
     let (workbench, cx) = workbench_with_terminals(2, cx);
     workbench.update(cx, |workbench, cx| {
-        workbench.settings.lock().unwrap().update_value("terminal.integrated.tabs.location", Some(&serde_json::json!("left")), config::service::Target::User, None, &[]).unwrap();
+        let mut user = config::model::ConfigurationModel::default();
+        user.set_value("terminal.integrated.tabs.location", serde_json::json!("left"));
+        workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
         cx.notify();
     });
     cx.run_until_parked();
@@ -342,6 +414,10 @@ fn the_tabs_sash_is_at_the_right_of_a_list_at_the_left(cx: &mut gpui::TestAppCon
     assert_eq!(sash.center().x, list.right());
     drag_tabs_sash(40., cx);
     assert_eq!(tabs_width(cx), 160.);
+    drag_tabs_sash(-97., cx);
+    assert_eq!(tabs_width(cx), 80., "63px snaps up");
+    drag_tabs_sash(-18., cx);
+    assert_eq!(tabs_width(cx), 46., "62px snaps down");
 }
 
 /// terminalTabbedView.ts `_handleOnDidSashReset`.
@@ -350,7 +426,9 @@ fn a_double_click_on_the_tabs_sash_fits_the_labels_then_collapses_the_list(cx: &
     let (workbench, cx) = workbench_with_terminals(2, cx);
     cx.simulate_resize(size(px(1800.), px(768.)));
     workbench.update(cx, |workbench, cx| {
-        workbench.settings.lock().unwrap().update_value("terminal.integrated.tabs.description", Some(&serde_json::json!("")), config::service::Target::User, None, &[]).unwrap();
+        let mut user = config::model::ConfigurationModel::default();
+        user.set_value("terminal.integrated.tabs.description", serde_json::json!(""));
+        workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
         for instance in &mut workbench.terminal_view.instances {
             instance.user_title = Some("a name longer than the list".into());
         }
@@ -388,6 +466,31 @@ fn each_panel_orientation_keeps_its_own_tabs_width(cx: &mut gpui::TestAppContext
     assert_eq!(stored_tabs_width(WIDTH_HORIZONTAL_KEY, &workbench, cx), None);
     run("workbench.action.positionPanelBottom", cx);
     assert_eq!(tabs_width(cx), 120.);
+    drag_tabs_sash(-80., cx);
+    run("workbench.action.positionPanelRight", cx);
+    assert_eq!(tabs_width(cx), 146.);
+    run("workbench.action.positionPanelBottom", cx);
+    assert_eq!(tabs_width(cx), 200.);
+
+    workbench.update(cx, |workbench, cx| workbench.drop_view_on_location(super::TERMINAL_VIEW_ID, crate::workbench::layout::Part::SideBar, None, cx));
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 146., "the moved view uses the vertical width even with the panel below");
+}
+
+/// terminalTabbedView.ts `layout` restores the profile width subject to the terminal's 120px minimum.
+#[gpui::test]
+fn a_narrow_panel_clamps_the_saved_tabs_width_without_overwriting_it(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.profile_storage.lock().unwrap().set("tabs-list-width-vertical", "500".into());
+        workbench.execute_command("workbench.action.positionPanelRight", Vec::new(), window, cx);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let view = &workbench.terminal_view;
+        assert_eq!(view.pane_bounds[&view.active_instance_id().unwrap()].size.width, px(120.));
+        assert_eq!(workbench.profile_storage.lock().unwrap().get("tabs-list-width-vertical"), Some("500"));
+    });
 }
 
 fn cwd_pair(folder: &str, cwd: Option<&str>) -> super::WorkspaceFolderCwdPair {

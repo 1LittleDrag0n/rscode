@@ -49,10 +49,27 @@ fn view_customizations_reuse_the_parsed_maps_until_profile_storage_changes(cx: &
     assert_eq!(imported["viewLocations"], json!({}));
     assert!(Rc::ptr_eq(&imported, &customizations(cx)));
 
+    profile.lock().unwrap().set(VIEWS_CUSTOMIZATIONS_KEY, json!({ "viewLocations": { OUTLINE_VIEW: SCM_CONTAINER } }).to_string());
+    assert_eq!(customizations(cx)["viewLocations"][OUTLINE_VIEW], SCM_CONTAINER);
+
     let next_profile = Arc::new(Mutex::new(Storage::in_memory()));
     workbench.update(cx, |workbench, _| workbench.restore_profile_state(next_profile.clone(), next_profile));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.container_location(SCM_CONTAINER)), Part::SideBar);
     assert_eq!(*customizations(cx), *initial);
+}
+
+/// `visibleViewDescriptors`: the Graph moved into another side bar container is not drawn while no repository has a history
+/// provider, as in the panel. Drawing it ran `movable_view_pane`'s "Graph shows with a history provider" and aborted.
+#[gpui::test]
+fn a_graph_moved_into_another_container_is_not_drawn_without_a_history_provider(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.move_view_to_container(SCM_HISTORY_VIEW, EXPLORER_CONTAINER, cx);
+        assert!(workbench.views_in(EXPLORER_CONTAINER).iter().any(|view| view.id == SCM_HISTORY_VIEW), "the Graph is in the Explorer");
+        assert!(workbench.active_scm_provider().is_none());
+        workbench.prepare_moved_view_panes(window, cx);
+        assert!(workbench.moved_view_panes.borrow().iter().all(|pane| pane.id != SCM_HISTORY_VIEW));
+    });
 }
 
 #[gpui::test]
@@ -60,7 +77,8 @@ fn move_view_lists_only_the_visible_views(cx: &mut TestAppContext) {
     let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
     // layoutActions.ts lists `visibleViewDescriptors`: Open Editors is hidden by default.
     let listed = workbench.read_with(cx, |workbench, _| {
-        workbench.views_in(EXPLORER_CONTAINER).into_iter().filter(|view| workbench.movable_view_shown(view)).map(|view| view.id).collect::<Vec<_>>()
+        let when_context = workbench.view_when_context();
+        workbench.views_in(EXPLORER_CONTAINER).into_iter().filter(|view| workbench.movable_view_shown(view, &when_context)).map(|view| view.id).collect::<Vec<_>>()
     });
     assert!(!listed.contains(&OPEN_EDITORS_VIEW), "{listed:?}");
     assert!(listed.contains(&OUTLINE_VIEW), "{listed:?}");
@@ -251,7 +269,7 @@ fn outline_moved_into_problems_lies_beside_it_in_the_bottom_panel(cx: &mut TestA
 fn a_moved_view_is_hidden_by_the_state_of_the_container_it_is_in(cx: &mut TestAppContext) {
     let profile = Arc::new(Mutex::new(Storage::in_memory()));
     let (workbench, cx) = open(profile.clone(), cx);
-    let shown = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.movable_view_shown(&workbench.movable_view(OUTLINE_VIEW).unwrap()));
+    let shown = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.movable_view_shown(&workbench.movable_view(OUTLINE_VIEW).unwrap(), &workbench.view_when_context()));
     workbench.update(cx, |workbench, cx| {
         workbench.toggle_view_visibility("explorer", OUTLINE_VIEW, cx);
         workbench.move_view_to_container(OUTLINE_VIEW, SCM_CONTAINER, cx);
@@ -774,28 +792,14 @@ fn a_header_dragged_over_a_bar_item_shows_the_insert_line_on_its_side(cx: &mut T
     cx.simulate_mouse_move(item.center() - gpui::point(gpui::px(0.), quarter), gpui::MouseButton::Left, gpui::Modifiers::none());
     let before = cx.debug_bounds("bar-insert-before").expect("the line above SCM");
     assert_eq!((before.size.width, before.size.height, before.top()), (item.size.width, gpui::px(2.), item.top()));
+    // compositeBarActions.ts `updateFromDragging`: crossing the midpoint stays on the same side until the force zone.
+    let middle = gpui::point(item.center().x, item.top() + item.size.height * 0.55);
+    cx.simulate_mouse_move(middle, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert!(cx.debug_bounds("bar-insert-before").is_some());
     cx.simulate_mouse_move(item.center() + gpui::point(gpui::px(0.), quarter), gpui::MouseButton::Left, gpui::Modifiers::none());
     assert!(cx.debug_bounds("bar-insert-before").is_none() && cx.debug_bounds("bar-insert-after").is_some());
     cx.simulate_mouse_move(header, gpui::MouseButton::Left, gpui::Modifiers::none());
     assert!(cx.debug_bounds("bar-insert-after").is_none());
-    cx.simulate_mouse_up(header, gpui::MouseButton::Left, gpui::Modifiers::none());
-}
-
-/// compositeBarActions.ts `updateFromDragging`: the line's side flips only in the outer 40% zones.
-#[gpui::test]
-fn the_insert_line_keeps_its_side_until_the_pointer_enters_the_force_zone(cx: &mut TestAppContext) {
-    let (_workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
-    let header = cx.debug_bounds("pane-header-outline").unwrap().center();
-    let item = cx.debug_bounds(SCM_CONTAINER).unwrap();
-    let at = |fraction: f32| gpui::point(item.center().x, item.top() + item.size.height * fraction);
-    cx.simulate_mouse_down(header, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(header + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(at(0.2), gpui::MouseButton::Left, gpui::Modifiers::none());
-    assert!(cx.debug_bounds("bar-insert-before").is_some(), "the top force zone shows the line above");
-    cx.simulate_mouse_move(at(0.55), gpui::MouseButton::Left, gpui::Modifiers::none());
-    assert!(cx.debug_bounds("bar-insert-before").is_some(), "past the midpoint but before the bottom force zone the line stays above");
-    cx.simulate_mouse_move(at(0.8), gpui::MouseButton::Left, gpui::Modifiers::none());
-    assert!(cx.debug_bounds("bar-insert-after").is_some(), "the bottom force zone shows the line below");
     cx.simulate_mouse_up(header, gpui::MouseButton::Left, gpui::Modifiers::none());
 }
 
@@ -956,15 +960,4 @@ fn a_drop_past_the_items_goes_after_an_unpinned_last_item(cx: &mut TestAppContex
     cx.simulate_mouse_up(gap, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| ids(workbench)).last(), Some(&EXPLORER_CONTAINER));
-}
-
-#[gpui::test]
-fn view_customizations_parse_once_until_the_stored_value_changes(cx: &mut TestAppContext) {
-    let profile = Arc::new(Mutex::new(Storage::in_memory()));
-    let (workbench, cx) = open(profile.clone(), cx);
-    let first = workbench.read_with(cx, |workbench, _| workbench.view_customizations());
-    assert!(workbench.read_with(cx, |workbench, _| std::rc::Rc::ptr_eq(&first, &workbench.view_customizations())), "an unchanged value is not parsed again");
-    profile.lock().unwrap().set(VIEWS_CUSTOMIZATIONS_KEY, json!({ "viewLocations": { OUTLINE_VIEW: SCM_CONTAINER } }).to_string());
-    let changed = workbench.read_with(cx, |workbench, _| workbench.view_customizations());
-    assert_eq!(changed["viewLocations"][OUTLINE_VIEW], SCM_CONTAINER);
 }

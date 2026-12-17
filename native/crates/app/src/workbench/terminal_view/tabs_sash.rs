@@ -4,19 +4,18 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, CursorStyle, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Task, Window, canvas, div, prelude::*, px};
+use gpui::{AnyElement, Context, CursorStyle, EntityId, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Task, Window, canvas, div, prelude::*, px};
 
-use super::TERMINAL_VIEW_ID;
 use crate::workbench::Workbench;
 use crate::workbench::action_widget::text_width;
 use crate::workbench::layout::Part;
-use crate::workbench::part_view::redraw_after_frame;
+use crate::workbench::part_view::{CachedPart, redraw_after_frame};
 
 /// terminalTabsList.ts `TerminalTabsListSizes`.
 pub(super) const NARROW_VIEW_WIDTH: f32 = 46.;
 const WIDE_VIEW_MINIMUM_WIDTH: f32 = 80.;
 const DEFAULT_WIDTH: f32 = 120.;
-const MIDPOINT_VIEW_WIDTH: f32 = (NARROW_VIEW_WIDTH + WIDE_VIEW_MINIMUM_WIDTH) / 2.;
+pub(super) const MIDPOINT_VIEW_WIDTH: f32 = (NARROW_VIEW_WIDTH + WIDE_VIEW_MINIMUM_WIDTH) / 2.;
 const ACTIONBAR_MINIMUM_WIDTH: f32 = 105.;
 const MAXIMUM_WIDTH: f32 = 500.;
 /// terminalTabbedView.ts `_setupSplitView`: the terminals' `minimumSize`.
@@ -36,6 +35,11 @@ pub(super) struct TabsSash {
     drag: Option<Drag>,
     /// The painted width of the terminals and the list together, 0 before the first paint.
     body_width: Rc<Cell<f32>>,
+}
+
+pub(super) struct TabsWidth {
+    wanted: f32,
+    pub(super) shown: f32,
 }
 
 struct Drag {
@@ -59,9 +63,9 @@ fn snapped_width(width: f32) -> f32 {
     }
 }
 
-/// `_updateHasText`.
+/// terminalTabsList.ts `layout` includes the midpoint, while `_updateHasText` in the view title excludes it.
 pub(super) fn has_text(width: f32) -> bool {
-    width > MIDPOINT_VIEW_WIDTH
+    width >= MIDPOINT_VIEW_WIDTH
 }
 
 /// terminalTabsList.ts `layout`: the rows have room for their inline actions.
@@ -70,35 +74,41 @@ pub(super) fn has_action_bar(width: f32) -> bool {
 }
 
 impl Workbench {
-    /// terminalGroup.ts `_panelOrientation`: vertical beside the editors, in a side panel or a side bar.
-    fn terminal_is_vertical(&self) -> bool {
-        self.container_location(TERMINAL_VIEW_ID) != Part::Panel || !self.arrangement().panel.is_horizontal()
+    /// terminalGroup.ts `layout`: the view may have moved out of its original container.
+    fn terminal_tabs_storage(&self, part: EntityId) -> (&'static str, f32) {
+        let in_panel = self.part_views.get(&CachedPart::Grid(Part::Panel)).is_some_and(|panel| panel.entity_id() == part);
+        if in_panel && self.arrangement().panel.is_horizontal() {
+            (WIDTH_HORIZONTAL_KEY, DEFAULT_WIDTH)
+        } else {
+            (WIDTH_VERTICAL_KEY, NARROW_VIEW_WIDTH)
+        }
     }
 
     /// `_getLastListWidth`, or the width a drag gives the list.
-    fn terminal_tabs_wanted_width(&self) -> f32 {
+    fn terminal_tabs_wanted_width(&self, part: EntityId) -> f32 {
         if let Some(drag) = &self.terminal_view.tabs_sash.drag {
             return drag.width;
         }
-        let (key, default) = if self.terminal_is_vertical() { (WIDTH_VERTICAL_KEY, NARROW_VIEW_WIDTH) } else { (WIDTH_HORIZONTAL_KEY, DEFAULT_WIDTH) };
+        let (key, default) = self.terminal_tabs_storage(part);
         let stored = self.profile_storage.lock().unwrap().get(key).and_then(|width| width.parse::<f32>().ok());
         stored.filter(|width| *width >= 1.).map_or(default, f32::trunc)
     }
 
     /// The tabs list's width, within its limits and the view.
-    pub(super) fn terminal_tabs_width(&self) -> f32 {
-        self.terminal_tabs_wanted_width().clamp(NARROW_VIEW_WIDTH, maximum_width(self.terminal_view.tabs_sash.body_width.get()))
+    pub(super) fn terminal_tabs_width(&self, part: EntityId) -> TabsWidth {
+        let wanted = self.terminal_tabs_wanted_width(part);
+        let shown = wanted.clamp(NARROW_VIEW_WIDTH, maximum_width(self.terminal_view.tabs_sash.body_width.get()));
+        TabsWidth { wanted, shown }
     }
 
-    fn store_terminal_tabs_width(&self, width: f32) {
-        let key = if self.terminal_is_vertical() { WIDTH_VERTICAL_KEY } else { WIDTH_HORIZONTAL_KEY };
+    fn store_terminal_tabs_width(&self, part: EntityId, width: f32) {
+        let (key, _) = self.terminal_tabs_storage(part);
         self.profile_storage.lock().unwrap().set(key, width.to_string());
     }
 
-    /// Records the view's width, and draws again when the list `shown` wide no longer fits in it.
-    pub(super) fn terminal_body_tracker(&self, shown: f32) -> impl IntoElement + use<> {
+    /// Draw again only when a change in the available space changes the list's width.
+    pub(super) fn terminal_body_tracker(&self, TabsWidth { wanted, shown }: TabsWidth) -> impl IntoElement + use<> {
         let body_width = self.terminal_view.tabs_sash.body_width.clone();
-        let wanted = self.terminal_tabs_wanted_width();
         canvas(
             move |bounds, window, cx| {
                 let width = f32::from(bounds.size.width);
@@ -114,7 +124,7 @@ impl Workbench {
     }
 
     /// The sash over the list's inner edge.
-    pub(super) fn terminal_tabs_sash(&self, at_left: bool, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn terminal_tabs_sash(&self, at_left: bool, width: f32, part: EntityId, cx: &mut Context<Self>) -> AnyElement {
         let sash = &self.terminal_view.tabs_sash;
         let (size, hover_size) = (self.sash_size(), self.sash_hover_size());
         let highlight = div().absolute().top_0().bottom_0().left(px((size - hover_size) / 2.)).w(px(hover_size));
@@ -135,39 +145,38 @@ impl Workbench {
             .w(px(size))
             .children(self.sash_highlight("terminal-tabs-sash", sash.hovered || sash.drag.is_some(), highlight))
             .cursor(cursor)
-            .on_hover(cx.listener(|workbench, hovered: &bool, window, cx| {
+            .on_hover(cx.listener(move |workbench, hovered: &bool, window, cx| {
                 let delay = workbench.sash_hover_delay();
                 let sash = &mut workbench.terminal_view.tabs_sash;
                 sash.hovered = false;
                 sash.hover = hovered.then(|| {
                     cx.spawn_in(window, async move |workbench, cx| {
                         cx.background_executor().timer(delay).await;
-                        let _ = workbench.update(cx, |workbench, cx| {
+                        let _ = workbench.update(cx, move |workbench, cx| {
                             workbench.terminal_view.tabs_sash.hovered = true;
-                            cx.notify();
+                            gpui::App::notify(cx, part);
                         });
                     })
                 });
-                cx.notify();
+                gpui::App::notify(cx, part);
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
+                cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     if event.click_count == 2 {
-                        workbench.reset_terminal_tabs_width(window);
+                        workbench.reset_terminal_tabs_width(part, width, window);
                     } else {
-                        let width = workbench.terminal_tabs_width();
                         workbench.terminal_view.tabs_sash.drag = Some(Drag { from: f32::from(event.position.x), start: width, width });
                     }
-                    cx.notify();
+                    gpui::App::notify(cx, part);
                 }),
             )
             .into_any_element()
     }
 
     /// `_handleOnDidSashReset`: the width that shows every label, or icons only when the list has it already.
-    fn reset_terminal_tabs_width(&self, window: &Window) {
+    fn reset_terminal_tabs_width(&self, part: EntityId, width: f32, window: &Window) {
         let view = &self.terminal_view;
         let mut ideal = WIDE_VIEW_MINIMUM_WIDTH;
         for group in &view.groups {
@@ -179,7 +188,7 @@ impl Workbench {
             }
         }
         let ideal = ideal.ceil();
-        self.store_terminal_tabs_width(if self.terminal_tabs_width() == ideal { NARROW_VIEW_WIDTH } else { ideal });
+        self.store_terminal_tabs_width(part, if width.ceil() == ideal { NARROW_VIEW_WIDTH } else { ideal });
     }
 
     /// While the sash is dragged, its moves and release anywhere in the window.
@@ -193,25 +202,37 @@ impl Workbench {
                     // Only the part that holds the terminal draws the moves.
                     let part = window.current_view();
                     let moved = workbench.clone();
-                    window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if !phase.capture() {
+                            return;
+                        }
+                        // SplitView disables pointer input to the panes while dragging. Otherwise a move
+                        // over the terminal updates its hover and can be sent to a mouse-reporting pty.
+                        cx.stop_propagation();
                         moved.update(cx, |workbench, cx| {
                             let sash = &mut workbench.terminal_view.tabs_sash;
                             let maximum = maximum_width(sash.body_width.get());
                             let Some(drag) = &mut sash.drag else { return };
                             let delta = f32::from(event.position.x) - drag.from;
                             let width = (drag.start + if at_left { delta } else { -delta }).round();
-                            drag.width = snapped_width(width).min(maximum);
-                            gpui::App::notify(cx, part);
+                            let width = snapped_width(width).min(maximum);
+                            if drag.width != width {
+                                drag.width = width;
+                                gpui::App::notify(cx, part);
+                            }
                         });
                     });
                     let released = workbench.clone();
-                    window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                        if !phase.capture() || event.button != MouseButton::Left {
+                            return;
+                        }
                         released.update(cx, |workbench, cx| {
                             let Some(drag) = workbench.terminal_view.tabs_sash.drag.take() else { return };
                             if drag.width != drag.start {
-                                workbench.store_terminal_tabs_width(drag.width);
+                                workbench.store_terminal_tabs_width(part, drag.width);
                             }
-                            cx.notify();
+                            gpui::App::notify(cx, part);
                         });
                     });
                 },
@@ -229,7 +250,7 @@ mod tests {
     #[test]
     fn the_list_is_narrow_or_wide_enough_for_text() {
         assert_eq!([46., 62., 63., 79., 80., 213.].map(snapped_width), [46., 46., 80., 80., 80., 213.]);
-        assert_eq!([46., 80.].map(has_text), [false, true]);
+        assert_eq!([46., 63., 80.].map(has_text), [false, true, true]);
         assert_eq!([105., 106.].map(has_action_bar), [false, true]);
     }
 

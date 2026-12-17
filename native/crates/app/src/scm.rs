@@ -188,6 +188,16 @@ impl Scm {
             return ScmChange::Changed;
         }
         let Some(provider) = self.provider_mut(handle) else { return ScmChange::None };
+        // The arms below index args[1]/args[2]; a short call from an extension must not panic, so pad to the arity
+        // they assume, which leaves a missing argument as null the way upstream reads undefined (#816).
+        let mut padded;
+        let args: &[Value] = if args.len() >= 3 {
+            args
+        } else {
+            padded = args.to_vec();
+            padded.resize(3, Value::Null);
+            &padded
+        };
         match method {
             "$updateSourceControl" => update_features(provider, &args[1]),
             "$registerGroups" => {
@@ -333,5 +343,17 @@ mod tests {
         assert!(scm.provider(0).unwrap().groups[1].resources.is_empty());
         scm.apply("$unregisterSourceControl", &[json!(0)]);
         assert!(scm.providers.is_empty());
+    }
+
+    #[test]
+    fn short_calls_do_not_panic_after_a_provider_is_registered() {
+        // Once a provider is registered, the match arms index args[1]/args[2]. A buggy or hostile extension can send
+        // any of these with just the handle; a missing argument must read as null, not abort the window (#816).
+        let mut scm = Scm::default();
+        scm.apply("$registerSourceControl", &[json!(0), json!(null), json!("git"), json!("Git"), json!({ "scheme": "file", "path": "/r" })]);
+        for method in ["$updateSourceControl", "$registerGroups", "$updateGroup", "$updateGroupLabel", "$unregisterGroup", "$spliceResourceStates", "$setInputBoxValue", "$setInputBoxEnablement", "$showValidationMessage"] {
+            scm.apply(method, &[json!(0)]);
+        }
+        assert!(scm.provider(0).is_some());
     }
 }

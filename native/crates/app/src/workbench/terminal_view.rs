@@ -17,7 +17,7 @@ use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::channel::oneshot;
 use ghostty_vt::{Config, CursorShape, CursorStyle, Scroll, SelectionType, Side, TermMode};
-use gpui::{Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
+use gpui::{Bounds, ClipboardItem, Context, Div, ExternalPaths, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
 use config::configuration::Overrides;
 use config::service::Target;
 use config::workspace::WorkspaceFolder;
@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use self::grid::{CellMetrics, GUTTER, Look, SCROLLBAR_WIDTH, SCROLLBAR_WIDTH_MODERN};
 use super::Workbench;
+use super::explorer_actions::DraggedItems;
 use super::panel::PanelView;
 use super::task_service::WaitOnExit;
 use crate::commands::Outcome;
@@ -352,7 +353,7 @@ impl TerminalView {
         enabled
             && match hide_condition {
                 "never" => true,
-                "singleTerminal" => self.groups.iter().map(|group| group.instances.len()).sum::<usize>() > 1,
+                "singleTerminal" => self.groups.len() > 1 || self.groups.first().is_some_and(|group| group.instances.len() > 1),
                 "singleGroup" => self.groups.len() > 1,
                 _ => false,
             }
@@ -595,7 +596,7 @@ impl Workbench {
                 workbench.terminal_view.drawn_in = Some(window.current_view());
                 workbench.terminal_body(window, cx).into_any_element()
             },
-            actions: |workbench, _, cx| workbench.terminal_title_actions(cx).into_any_element(),
+            actions: |workbench, window, cx| workbench.terminal_title_actions(window, cx).into_any_element(),
             visible: |_| true,
             badge: |_| None,
         });
@@ -1449,14 +1450,14 @@ impl Workbench {
 
     /// The view's title actions in the panel title (terminalMenus.ts `MenuId.ViewTitle`): the active terminal while
     /// the tabs list is hidden or narrow, New with the profile dropdown, Split and Kill while it is hidden or narrow.
-    pub(super) fn terminal_title_actions(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn terminal_title_actions(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         // terminalMenus.ts: the active terminal entry and the inline Split and Kill actions follow
         // `tabs.showActiveTerminal` and `tabs.showActions` (`shouldShowViewInlineActions`) over the group count and
         // the tabs list's width.
         let tabs_enabled = self.setting("terminal.integrated.tabs.enabled") == true;
         let single_group = self.terminal_view.groups.len() == 1;
         // `isTerminalTabsNarrow`.
-        let tabs_narrow = !single_group && self.terminal_tabs_shown() && !tabs_sash::has_text(self.terminal_tabs_width());
+        let tabs_narrow = !single_group && self.terminal_tabs_shown() && self.terminal_tabs_width(window.current_view()).shown <= tabs_sash::MIDPOINT_VIEW_WIDTH;
         let shown_for = |key: &str| match self.setting(key).as_str() {
             Some("always") => true,
             Some("singleTerminal" | "singleGroup") => single_group,
@@ -1772,7 +1773,7 @@ impl Workbench {
             panes = panes.children(self.terminal_find_widget(window, cx)).children(self.terminal_suggest_widget(window, cx));
         }
         let tabs_left = self.setting("terminal.integrated.tabs.location") == "left";
-        let tabs_width = self.terminal_tabs_shown().then(|| self.terminal_tabs_width());
+        let tabs = self.terminal_tabs_shown().then(|| self.terminal_tabs_width(window.current_view()));
         div()
             .id("terminal-view")
             .track_focus(&view.focus)
@@ -1783,14 +1784,34 @@ impl Workbench {
             .bg(background)
             .when(tabs_left, |body| body.flex_row_reverse())
             .child(panes)
-            .when_some(tabs_width, |body, width| body.child(self.terminal_body_tracker(width)).child(self.terminal_tabs_list(tabs_left, width, window.current_view(), cx)).child(self.terminal_tabs_sash(tabs_left, width, cx)))
+            .when_some(tabs, |body, width| {
+                let part = window.current_view();
+                let shown = width.shown;
+                body.child(self.terminal_body_tracker(width)).child(self.terminal_tabs_list(tabs_left, shown, part, cx)).child(self.terminal_tabs_sash(tabs_left, shown, part, cx))
+            })
             .children(self.terminal_tabs_sash_drag(tabs_left, cx))
     }
 
     pub(super) fn terminal_pane(&self, id: u32, border_left: bool, border: gpui::Rgba, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
+        // terminalInstance.ts `TerminalInstanceDragAndDropController` takes drops in the panel's terminals only: a terminal
+        // editor's go to editorDropTarget.ts's overlay, and the Test Results output is a `DetachedTerminal`, which has none.
+        let detached = self.terminal_view.detached.iter().any(|instance| instance.id == id);
+        let takes_drops = !detached && !self.terminal_view.editor_instances.contains(&id);
+        let drop_group = SharedString::from(format!("terminal-drop-{id}"));
+        let drop_overlay = takes_drops.then(|| {
+            let background = self.theme.color("terminal.dropBackground").unwrap_or(self.color("editorGroup.dropBackground"));
+            div()
+                .absolute()
+                .inset_0()
+                .bg(background)
+                .opacity(0.)
+                .group_drag_over::<ExternalPaths>(drop_group.clone(), |style| style.opacity(1.))
+                .group_drag_over::<DraggedItems>(drop_group.clone(), |style| style.opacity(1.))
+        });
         div()
             .id(("terminal-pane", id as usize))
+            .group(drop_group)
             .flex_1()
             .min_w_0()
             .h_full()
@@ -1805,6 +1826,17 @@ impl Workbench {
             .children(self.terminal_navigation_highlight(id))
             .children(self.terminal_decorations(id, cx))
             .children(self.terminal_initial_hint(id, cx))
+            .children(drop_overlay)
+            .when(takes_drops, |pane| {
+                pane.on_drop(cx.listener(move |workbench, paths: &ExternalPaths, window, cx| {
+                    cx.stop_propagation();
+                    workbench.drop_path_on_terminal(id, paths.paths().first(), window, cx);
+                }))
+                .on_drop(cx.listener(move |workbench, items: &DraggedItems, window, cx| {
+                    cx.stop_propagation();
+                    workbench.drop_path_on_terminal(id, items.paths.first(), window, cx);
+                }))
+            })
             .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
                 workbench.terminal_view.hovered = hovered.then_some(id);
                 if !hovered {
@@ -2005,6 +2037,18 @@ impl Workbench {
             actions = self.open_terminal_appearance_menu(id, actions);
         }
         self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+    }
+
+    /// terminalInstance.ts `TerminalInstanceDragAndDropController.onDrop`: the first dropped file or folder, from the
+    /// Explorer or the file manager, focuses the terminal and is typed at its prompt unexecuted (`sendPath(path, false)`).
+    fn drop_path_on_terminal(&mut self, id: u32, path: Option<&PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = path else { return };
+        self.terminal_view.set_active(id);
+        window.focus(&self.terminal_view.focus, cx);
+        let Some(instance) = self.terminal_view.instance_mut(id) else { return };
+        let path = instance.prepare_path_for_shell(&path.to_string_lossy());
+        instance.send_text(&path, false);
+        cx.notify();
     }
 
     fn terminal_mouse_down(&mut self, id: u32, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {

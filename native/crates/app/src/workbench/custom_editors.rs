@@ -657,7 +657,13 @@ impl Workbench {
     /// notebookServiceImpl.ts, whose `canSupportResource` takes `untitled`); a glob that names another scheme or is empty
     /// does not apply (`isGlobPatternApplicableToUntitled`).
     pub(super) fn untitled_editors(&self) -> Vec<(String, String, String, u8, bool)> {
-        let mut editors = vec![(TEXT_EDITOR_ID.to_owned(), "Text Editor".to_owned(), "Built-in".to_owned(), RANK_BUILTIN, false)];
+        let mut editors = vec![(
+            TEXT_EDITOR_ID.to_owned(),
+            crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editor.contribution#textEditor"), "Text Editor").into_owned(),
+            crate::nls::localize_key(Some("vs/workbench/contrib/customEditor/common/contributedCustomEditors#builtinProviderDisplayName"), "Built-in").into_owned(),
+            RANK_BUILTIN,
+            false,
+        )];
         for contribution in self.editor_contributions() {
             if contribution.rank == RANK_EXCLUSIVE || editors.iter().any(|(id, ..)| *id == contribution.view_type) || !contribution.patterns.iter().any(|pattern| glob_applies_to_untitled(pattern)) {
                 continue;
@@ -1548,5 +1554,21 @@ mod tests {
         assert!(matches("**/x/*.png"));
         assert!(!matches("*.bin"));
         assert!(resource_matcher(WEBVIEW_PANEL_SCHEME, Path::new("webview-panel/a.png")).is_none());
+    }
+
+    /// textCodeEditor.ts `getName` and editorTypePicker.ts `builtinProviderLabel`: the untitled picker's text editor row.
+    #[gpui::test]
+    fn untitled_editor_picks_follow_the_display_language_pack(cx: &mut gpui::TestAppContext) {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/browser/parts/editor/editor.contribution": { "textEditor": "Texteditor" },
+            "vs/workbench/contrib/customEditor/common/contributedCustomEditors": { "builtinProviderDisplayName": "Integriert" },
+        }));
+        let root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let editors = workbench.read_with(cx, |workbench, _| workbench.untitled_editors());
+        let [text_editor, ..] = editors.as_slice() else { panic!("the text editor row first: {editors:?}") };
+        assert_eq!((text_editor.1.as_str(), text_editor.2.as_str()), ("Texteditor", "Integriert"));
     }
 }

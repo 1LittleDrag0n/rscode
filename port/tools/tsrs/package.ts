@@ -29,7 +29,8 @@ export async function copyTsrs(extension: string, platform: string, arch: string
 	}
 	const sdk = join(extension, 'tsrs');
 	mkdirSync(sdk, { recursive: true });
-	await Bun.$`tar -xzf ${archive} -C ${sdk} --strip-components=1`;
+	// Git Bash's tar interprets a drive letter in the archive name as a remote host.
+	await Bun.$`tar -xzf - --strip-components=1 < ${Bun.file(archive)}`.cwd(sdk);
 	rmSync(join(sdk, 'tsgo.exe'), { force: true });
 	if (platform !== 'win32') chmodSync(join(sdk, 'tsrs'), 0o755);
 	cpSync(join(import.meta.dir, 'tsrs.js'), join(extension, 'out', 'tsrs.js'));

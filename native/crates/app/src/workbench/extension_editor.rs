@@ -171,13 +171,19 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The modal editor group (Settings UI, Profiles, Workspace Trust, etc.) draws over the editor grid, so an
+    /// extension editor's native webview must hide while the modal is open too.
+    fn extension_editor_webview_covered(&self) -> bool {
+        self.webview_covered() || self.modal_group_open()
+    }
+
     /// Runs each render: the active extension editor's markdown has its webview, the others none.
     pub(super) fn update_extension_editor_webviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.extension_editors.is_empty() || !crate::webview::supported() {
             return;
         }
         let active = self.editors.active().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone());
-        let covered = self.webview_covered();
+        let covered = self.extension_editor_webview_covered();
         let styles = self.extension_markdown_styles();
         let tokens_css = self.tokens_css();
         let theme_styles = self.webview_theme_styles();
@@ -478,7 +484,7 @@ impl Workbench {
             return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child(no_content.to_owned()));
         }
         // `place` unhides the view: a covered one stays hidden.
-        let view = webview.filter(|_| !self.webview_covered()).map(Webview::view);
+        let view = webview.filter(|_| !self.extension_editor_webview_covered()).map(Webview::view);
         div().flex_1().min_h_0().h_full().child(
             canvas(
                 move |bounds, window, cx| {
@@ -747,7 +753,8 @@ fn format_size(size: u64) -> String {
         _ if size < KB => crate::nls::localize_args("vs/platform/files/common/files#sizeB", "{0}B", &[&size.to_string()]),
         _ if size < KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeKB", "{0}KB", &[&format!("{:.2}", size / KB)]),
         _ if size < KB * KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeMB", "{0}MB", &[&format!("{:.2}", size / KB / KB)]),
-        _ => crate::nls::localize_args("vs/platform/files/common/files#sizeGB", "{0}GB", &[&format!("{:.2}", size / KB / KB / KB)]),
+        _ if size < KB * KB * KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeGB", "{0}GB", &[&format!("{:.2}", size / KB / KB / KB)]),
+        _ => crate::nls::localize_args("vs/platform/files/common/files#sizeTB", "{0}TB", &[&format!("{:.2}", size / KB / KB / KB / KB)]),
     }
 }
 
@@ -841,6 +848,7 @@ mod tests {
         assert_eq!(group_thousands(999), "999");
         assert_eq!(format_size(512), "512B");
         assert_eq!(format_size(2048), "2.00KB");
+        assert_eq!(format_size(3 * 1024 * 1024 * 1024 * 1024), "3.00TB");
         let day = 86_400_000.;
         let now = 1_000_000_000_000.;
         assert_eq!(from_now_at(now - 5. * day, now), "5 days ago");
@@ -891,6 +899,45 @@ mod tests {
         assert!(ran.borrow().is_empty(), "an installed extension's readme runs no command");
         click(&workbench, true, cx);
         assert_eq!(*ran.borrow(), ["update.showCurrentReleaseNotes"]);
+    }
+
+    #[gpui::test]
+    fn extension_editor_webview_is_covered_while_modal_settings_is_open(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let installed = exthost::scan::ScannedExtension {
+            id: "test.ext".into(),
+            location: app_root.join("extensions/theme-defaults"),
+            description: json!({ "name": "ext", "publisher": "test", "version": "1.0.0" }).into(),
+        };
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.extensions_viewlet.installed = vec![installed];
+            let extension = workbench.find_extension("test.ext").unwrap();
+            workbench.open_extension_editor(extension, false, window, cx);
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert!(!workbench.modal_group_open());
+            assert!(!workbench.extension_editor_webview_covered());
+        });
+        let grid = workbench.read_with(cx, |workbench, _| workbench.editors.id);
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_settings_editor(None, None, window, cx));
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.with_group(grid, |workbench| {
+                assert!(workbench.modal_group_open());
+                assert_eq!(workbench.editors.active().unwrap().document().scheme, EXTENSION_EDITOR_SCHEME);
+                workbench.update_extension_editor_webviews(window, cx);
+                assert!(workbench.extension_editor_webview_covered());
+            });
+        });
+        workbench.update_in(cx, |workbench, window, cx| workbench.close_modal_group(window, cx));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert!(!workbench.modal_group_open());
+            assert!(!workbench.extension_editor_webview_covered());
+        });
     }
 
     /// The Settings feature of Markdown Language Features in an editor 900px wide, the side bar hidden; with its count of features.
