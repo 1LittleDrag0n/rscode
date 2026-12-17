@@ -629,3 +629,18 @@ fn the_process_title_is_the_executables_name() {
     }
     assert!(!instance.process_title.is_empty() && !instance.process_title.contains('/'), "{}", instance.process_title);
 }
+
+/// node-pty unixTerminal.ts `process` falls back to the launch file when the foreground process is gone.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_launch_file_supplies_the_title_when_the_foreground_process_is_gone() {
+    let (mut instance, receiver) = TerminalInstance::new(1, shell("exit 0", ""), 20, 5, Config::default());
+    let mut receiver = receiver.expect("the shell spawned");
+    assert_eq!(read_until_exit(&mut receiver).1, Some(0));
+    // The title poll can run before the workbench handles the queued exit.
+    instance.process_title = "python".into();
+    instance.shell_type = Some("python");
+    assert!(instance.refresh_process());
+    assert_eq!(instance.process_title, "sh");
+    assert_eq!(instance.shell_type, Some("sh"));
+}
