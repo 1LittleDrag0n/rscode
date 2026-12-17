@@ -5,9 +5,11 @@
 //! webview (backLayerWebView.ts with the upstream webviewPreloads.ts and the contributed renderers), which spans the
 //! list's content and moves with its scroll; the focused cell's model is the one the group's code editor edits.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use exthost::scan::ScannedExtension;
 use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, Modifiers, MouseButton, MouseDownEvent, Pixels, ScrollDelta, ScrollEvent, Window, canvas, div, point, prelude::*, px, size};
 use serde_json::{Value, json};
 
@@ -359,8 +361,9 @@ impl Workbench {
         let events = self.webview_events(window, cx);
         let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
         let model = self.host.notebooks.model(notebook).expect("an active notebook editor shows an open notebook");
-        let renderers = renderers::renderers(&self.extensions);
-        let preloads: Vec<renderers::StaticPreload> = renderers::static_preloads(&self.extensions).into_iter().filter(|preload| preload.view_type == model.view_type).collect();
+        let extensions = webview_extensions(&self.extensions);
+        let renderers = renderers::renderers(&extensions);
+        let preloads: Vec<renderers::StaticPreload> = renderers::static_preloads(&extensions).into_iter().filter(|preload| preload.view_type == model.view_type).collect();
         let base = uri_parts(&model.uri).ok().filter(|(scheme, _)| *scheme == "file").and_then(|(_, path)| path.parent().map(std::path::Path::to_path_buf));
         // `_getResourceRootsCache`: the renderers' and preloads' folders, the workspace folders, the notebook's folder.
         let mut roots: Vec<std::path::PathBuf> = renderers.iter().filter_map(|renderer| renderer.entrypoint.parent().map(std::path::Path::to_path_buf)).collect();
@@ -406,14 +409,15 @@ impl Workbench {
         back_layer.kernel = kernel.as_ref().map(|kernel| kernel.id.clone());
         let Some(kernel) = kernel else { return true };
         let mut roots = back_layer.resource_roots.clone();
-        roots.extend(uri_parts(&kernel.extension_location).ok().map(|(_, path)| path));
+        roots.extend(uri_parts(&kernel.extension_location).ok().and_then(|(scheme, path)| (scheme == "file" && path.is_absolute()).then_some(path)));
         back_layer.webview.set_local_resource_roots(crate::webview::file_roots(&roots));
         let mut resources = Vec::new();
         for preload in &kernel.preloads {
             let Ok((scheme, path)) = uri_parts(preload) else { continue };
             let uri = match scheme {
                 "http" | "https" => notebook::uri_string(preload),
-                _ => webview_uri(&path),
+                "file" if path.is_absolute() => webview_uri(&path),
+                _ => continue,
             };
             if back_layer.preloaded.insert(uri.clone()) {
                 resources.push(json!({ "uri": uri, "originalUri": notebook::uri_string(preload) }));
@@ -1499,6 +1503,7 @@ impl Workbench {
                     .absolute()
                     .inset_0()
                     .block_mouse_except_scroll()
+                    .on_pinch(self.editor_pinch(editor.model_id, cx))
                     .child(canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).size_full())
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1842,10 +1847,22 @@ fn parse_cell_id(id: &str) -> Option<u64> {
     id.strip_prefix("cell-")?.parse().ok()
 }
 
+/// Resolve relative extension folders before the notebook derives renderer/preload URLs and the matching allowed roots.
+fn webview_extensions(extensions: &[ScannedExtension]) -> Cow<'_, [ScannedExtension]> {
+    if extensions.iter().all(|extension| extension.location.is_absolute()) {
+        return Cow::Borrowed(extensions);
+    }
+    Cow::Owned(extensions.iter().cloned().filter_map(|mut extension| {
+        if !extension.location.is_absolute() {
+            extension.location = std::path::absolute(&extension.location).ok()?;
+        }
+        Some(extension)
+    }).collect())
+}
+
 /// common/webview.ts `asWebviewUri` of a file.
 fn webview_uri(path: &std::path::Path) -> String {
-    let path = path.to_string_lossy();
-    format!("https://file+.vscode-resource.vscode-cdn.net{}", path.replace('%', "%25").replace(' ', "%20").replace('#', "%23"))
+    super::media_preview::as_webview_uri(&files::Resource::from_fs_path(path))
 }
 
 /// `encodeURIComponent`.
@@ -1876,6 +1893,33 @@ mod unit_tests {
     #[test]
     fn encodes_as_encode_uri_component() {
         assert_eq!(query_component("{\"a\":\"b c/é\"}"), "%7B%22a%22%3A%22b%20c%2F%C3%A9%22%7D");
+    }
+
+    #[test]
+    fn notebook_asset_urls_use_the_absolute_extension_folder() {
+        let root = std::path::Path::new(if cfg!(windows) { "renderer #100%" } else { "renderer? #100%" });
+        let catalog = [ScannedExtension {
+            id: "test.fixture".into(),
+            location: root.into(),
+            description: json!({
+                "enabledApiProposals": ["contribNotebookStaticPreloads"],
+                "contributes": {
+                    "notebookRenderer": [{ "id": "markdown", "entrypoint": "index.js", "mimeTypes": ["text/markdown"] }],
+                    "notebookPreload": [{ "type": "fixture", "entrypoint": "preload.js" }],
+                },
+            }).into(),
+        }];
+        let extensions = webview_extensions(&catalog);
+        let renderer = renderers::renderers(&extensions).pop().unwrap();
+        let preload = renderers::static_preloads(&extensions).pop().unwrap();
+        for (entrypoint, name) in [(renderer.entrypoint, "index.js"), (preload.entrypoint, "preload.js")] {
+            let url = url::Url::parse(&webview_uri(&entrypoint)).unwrap();
+            let resource = crate::webview::resource_uri(url.host_str().unwrap(), &crate::uri::percent_decode(url.path()), "").expect("asset uses the local resource host");
+            assert_eq!(resource, files::Resource::from_fs_path(&std::path::absolute(root.join(name)).unwrap()));
+            let asset_root = entrypoint.parent().unwrap().to_path_buf();
+            assert!(crate::webview::is_contained(&resource, &crate::webview::file_roots(&[asset_root])));
+        }
+        assert!(!catalog[0].location.is_absolute(), "the shared extension catalog is unchanged");
     }
 
     #[test]
