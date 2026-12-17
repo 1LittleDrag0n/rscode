@@ -1322,3 +1322,46 @@ fn new_with_profile_creates_the_named_profile(cx: &mut TestAppContext) {
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// terminalMenus.ts `getTerminalActionBarArgs` (rscode#1056): the panel's chevron opens the New Terminal dropdown,
+/// not the profile picker. A Copilot or Claude profile comes first, the default profile is marked, the same
+/// profiles split from a submenu, and a profile item creates its terminal in the panel.
+#[gpui::test]
+fn the_new_terminal_chevron_opens_the_profiles_dropdown(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let dir = std::env::temp_dir().join(format!("code-gpui-new-dropdown-{}", std::process::id()));
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
+    let shell = if cfg!(windows) { format!("{}\\System32\\cmd.exe", std::env::var("windir").unwrap()) } else { "/bin/cat".to_owned() };
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        let profiles = serde_json::json!({ "Named": { "path": shell }, "Claude Shell": { "path": shell } });
+        workbench.settings.lock().unwrap().update_value_derived(&crate::terminal::profiles::setting("profiles"), Some(&profiles)).unwrap();
+        workbench.settings.lock().unwrap().update_value_derived(&crate::terminal::profiles::setting("defaultProfile"), Some(&serde_json::json!("Named"))).unwrap();
+        workbench.show_terminal_new_dropdown(false, window, cx);
+    });
+    let actions = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the dropdown shows").levels[0].actions.clone());
+    let title = |action: &MenuAction| match action {
+        MenuAction::Command { title, .. } | MenuAction::Submenu { title, .. } => title.clone(),
+        MenuAction::Separator => "---".to_owned(),
+    };
+    let titles: Vec<String> = actions.iter().map(title).collect();
+    let submenu = titles.iter().position(|title| title == "Split Terminal with Profile").expect("the split submenu");
+    // The platform's default profiles that exist (bash on Linux) are listed beside the configured ones.
+    assert_eq!(titles[..6], ["New Terminal", "New Terminal Window", "Split Terminal", "---", "Claude Shell", "---"]);
+    let named = titles.iter().position(|title| title == "Named (Default)").expect("the default profile is marked");
+    assert!(named < submenu && !titles[6..submenu].contains(&"---".to_owned()), "{titles:?}");
+    let MenuAction::Submenu { actions: split, .. } = &actions[submenu] else { unreachable!() };
+    assert_eq!(split.iter().map(title).collect::<Vec<_>>(), titles[4..submenu].iter().filter(|title| *title != "---").cloned().collect::<Vec<_>>());
+    assert!(titles[submenu..].contains(&"Select Default Profile".to_owned()), "{titles:?}");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.find_id(|owner| matches!(owner, Owner::Terminal(TerminalInput::Profiles { .. }))).is_none()), "no picker");
+
+    let MenuAction::Command { id, .. } = &actions[named] else { unreachable!() };
+    let id = id.clone();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&id, Vec::new(), window, cx)));
+    let launched = workbench.read_with(cx, |workbench, _| workbench.terminal_view.active_instance_id().and_then(|id| workbench.terminal_view.instance(id)).map(|instance| instance.launch.executable.clone()));
+    assert_eq!(launched.as_deref(), Some(Path::new(&shell)), "the profile's terminal in the panel");
+    let _ = std::fs::remove_dir_all(dir);
+}

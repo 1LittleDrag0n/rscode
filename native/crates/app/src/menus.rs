@@ -218,6 +218,8 @@ pub enum MenuId {
     /// `MenuId.CommentGlyphContext`: the context menu of a comment gutter glyph (#352925).
     CommentGlyphContext,
     TerminalStickyScrollContext,
+    /// `MenuId.TerminalNewDropdownContext`: the items after the profiles in the New Terminal dropdown.
+    TerminalNewDropdownContext,
     /// A `contributes.submenus` entry, `MenuId.for('api:<id>')`, by registration order.
     Api(usize),
     #[cfg(test)]
@@ -701,6 +703,11 @@ const WORKBENCH_MENUS: &[Row] = &[
     // terminalMenus.ts: the TerminalTabContext items of the commands the port has; the tab list selects one row, so the
     // Join (not tabsSingularSelection) and Unsplit items stay out with their commands.
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.splitActiveTab", "Split Terminal", "1_create", 1., None, None),
+    // terminalMenus.ts: the TerminalNewDropdownContext items of the commands the port has (no Configure Terminal
+    // Settings: `workbench.action.terminal.openSettings` is not ported).
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.terminal.selectDefaultShell", "Select Default Profile", "3_configure", 0., None, None),
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.tasks.runTask", "Run Task...", "4_tasks", 1., Some(TASK_EXECUTION_SUPPORTED), None),
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.tasks.configureTaskRunner", "Configure Tasks...", "4_tasks", 2., Some(TASK_EXECUTION_SUPPORTED), None),
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.moveToEditor", "Move Terminal into Editor Area", "1_create", 2., None, None),
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.moveIntoNewWindow", "Move Terminal into New Window", "1_create", 2., None, None),
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.renameActiveTab", "Rename...", "3_edit", 0., None, None),
