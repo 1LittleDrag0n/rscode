@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use ghostty_vt::{Column, Line, Point};
 
-use super::flow_control::FlowControl;
 #[cfg(unix)]
 use super::flow_control::HIGH_WATERMARK;
 use super::pty::PtyEvent;
@@ -48,13 +47,13 @@ fn a_shell_runs_in_a_pty_and_its_output_reaches_the_screen() {
     };
     let colors = dark_colors();
     let (mut instance, receiver) = TerminalInstance::new(1, launch, 40, 5, Config { scrolling_history: 1000, ..Config::default() });
-    let (mut receiver, flow_control) = receiver.expect("the shell spawned");
+    let mut receiver = receiver.expect("the shell spawned");
     let deadline = Instant::now() + Duration::from_secs(10);
     while instance.exit_code.is_none() && Instant::now() < deadline {
-        match receiver.try_recv() {
+        match receiver.events.try_recv() {
             Ok(PtyEvent::Data(bytes)) => {
                 _ = instance.process(&bytes, &colors);
-                flow_control.ack(bytes.len());
+                receiver.flow.ack(bytes.len());
             }
             Ok(PtyEvent::Exit(code)) => instance.exited(code),
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
@@ -67,36 +66,89 @@ fn a_shell_runs_in_a_pty_and_its_output_reaches_the_screen() {
     assert_eq!(red.fg, ghostty_vt::Color::Indexed(1));
 }
 
-/// The reader pauses above the high watermark while a never-ending producer runs, and acknowledging the received
-/// bytes lets it continue; the backlog stays below the high watermark plus one 64 KiB read.
+#[cfg(unix)]
+fn wait_for_flood(receiver: &PtyReceiver) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while receiver.flow.unacked() <= HIGH_WATERMARK {
+        assert!(Instant::now() < deadline, "the reader never filled its window");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(receiver.flow.unacked() <= HIGH_WATERMARK + 64 * 1024);
+}
+
+#[cfg(unix)]
+fn read_until_exit(receiver: &mut PtyReceiver) -> (Vec<u8>, Option<i32>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut output = Vec::new();
+    loop {
+        assert!(Instant::now() < deadline, "no exit after {} bytes", output.len());
+        match receiver.events.try_recv() {
+            Ok(PtyEvent::Data(bytes)) => {
+                assert!(receiver.flow.unacked() <= HIGH_WATERMARK + 64 * 1024);
+                output.extend_from_slice(&bytes);
+                receiver.flow.ack(bytes.len());
+            }
+            Ok(PtyEvent::Exit(code)) => return (output, code),
+            Err(_) => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unacknowledged_flood_stops_after_one_read_past_the_high_watermark() {
+    let launch = shell("dd if=/dev/zero bs=1024 count=512 2>/dev/null; printf tail; exit 17", "");
+    let (_instance, receiver) = TerminalInstance::new(1, launch, 40, 5, Config::default());
+    let mut receiver = receiver.expect("the shell spawned");
+    wait_for_flood(&receiver);
+    let mut bytes = 0;
+    while let Ok(event) = receiver.events.try_recv() {
+        let PtyEvent::Data(packet) = event else { panic!("exit before acknowledgement") };
+        bytes += packet.len();
+        assert!(bytes <= HIGH_WATERMARK + 64 * 1024, "{bytes} bytes without an acknowledgement");
+    }
+    assert!(bytes > HIGH_WATERMARK);
+    receiver.flow.ack(bytes);
+    let (output, code) = read_until_exit(&mut receiver);
+    assert_eq!(code, Some(17));
+    assert_eq!(bytes + output.len(), 512 * 1024 + 4);
+    assert!(output.ends_with(b"tail"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_never_ending_command_stays_bounded_and_interruptible() {
-    let colors = dark_colors();
-    let launch = shell("yes", "rem /? /y >nul");
-    let (mut instance, receiver) = TerminalInstance::new(1, launch, 40, 5, Config::default());
-    let (mut receiver, flow_control) = receiver.expect("the shell spawned");
-    let mut total = 0usize;
-    let mut max_backlog = 0usize;
-    // Parsing a megabyte of `yes` output through the debug-build terminal takes seconds, not milliseconds.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while total < 1024 * 1024 && Instant::now() < deadline {
-        match receiver.try_recv() {
-            Ok(PtyEvent::Data(bytes)) => {
-                max_backlog = max_backlog.max(flow_control.unacked());
-                total += bytes.len();
-                // A slow foreground loop: parsing takes time in proportion to the bytes, not per packet.
-                std::thread::sleep(Duration::from_micros((bytes.len() as u64 * 200 / 1024).max(1)));
-                _ = instance.process(&bytes, &colors);
-                flow_control.ack(bytes.len());
-            }
-            Ok(PtyEvent::Exit(code)) => panic!("yes exited with {code:?}"),
-            Err(_) => std::thread::sleep(Duration::from_micros(100)),
-        }
+    let (mut instance, receiver) = TerminalInstance::new(1, shell("exec yes", ""), 40, 5, Config::default());
+    let mut receiver = receiver.expect("the shell spawned");
+    wait_for_flood(&receiver);
+    instance.input("\x03");
+    let (output, code) = read_until_exit(&mut receiver);
+    assert!(output.len() > HIGH_WATERMARK);
+    assert_eq!(code, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn dropping_either_end_releases_a_paused_reader_and_reuse_rejects_stale_events() {
+    let launch = || shell("exec yes", "");
+    let (mut instance, receiver) = TerminalInstance::new(1, launch(), 40, 5, Config::default());
+    let receiver = receiver.unwrap();
+    wait_for_flood(&receiver);
+    let flow = receiver.flow.clone();
+    assert!(instance.owns_pty(&flow));
+    drop(receiver);
+    let next = instance.reuse(launch(), "", &dark_colors()).unwrap();
+    assert!(!instance.owns_pty(&flow));
+    assert!(instance.owns_pty(&next.flow));
+    wait_for_flood(&next);
+    drop(instance);
+    let (replacement, _) = TerminalInstance::new(1, shell("exit", ""), 40, 5, Config::default());
+    assert!(!replacement.owns_pty(&next.flow));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Arc::strong_count(&flow) != 1 || Arc::strong_count(&next.flow) != 1 {
+        assert!(Instant::now() < deadline, "the PTY threads did not release their sessions");
+        std::thread::sleep(Duration::from_millis(1));
     }
-    instance.kill();
-    assert!(total >= 1024 * 1024, "read only {total} bytes");
-    assert!(max_backlog < HIGH_WATERMARK + 64 * 1024, "backlog peaked at {max_backlog}");
 }
 
 /// childProcessMonitor.ts `hasChildProcesses`: a background job of the shell counts, a shell alone does not.
@@ -105,13 +157,13 @@ fn a_background_job_is_a_child_process_of_the_shell() {
     let has_children_once_started = |sh_script: &str, cmd_script: &str| {
         let launch = shell(sh_script, cmd_script);
         let (instance, receiver) = TerminalInstance::new(1, launch, 40, 5, Config::default());
-        let (mut receiver, flow_control) = receiver.expect("the shell spawned");
+        let mut receiver = receiver.expect("the shell spawned");
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut output = Vec::new();
         while !String::from_utf8_lossy(&output).contains("started") && Instant::now() < deadline {
-            match receiver.try_recv() {
+            match receiver.events.try_recv() {
                 Ok(PtyEvent::Data(bytes)) => {
-                    flow_control.ack(bytes.len());
+                    receiver.flow.ack(bytes.len());
                     output.extend(bytes);
                 }
                 _ => std::thread::sleep(Duration::from_millis(10)),
@@ -123,14 +175,14 @@ fn a_background_job_is_a_child_process_of_the_shell() {
     assert!(!has_children_once_started("echo started; read line", "echo started & set /p line="));
 }
 
-fn run_to_exit(instance: &mut TerminalInstance, receiver: Option<(futures::channel::mpsc::UnboundedReceiver<PtyEvent>, std::sync::Arc<FlowControl>)>, colors: &colors::TerminalColors) {
-    let (mut receiver, flow_control) = receiver.expect("the shell spawned");
+fn run_to_exit(instance: &mut TerminalInstance, receiver: Option<PtyReceiver>, colors: &colors::TerminalColors) {
+    let mut receiver = receiver.expect("the shell spawned");
     let deadline = Instant::now() + Duration::from_secs(10);
     while instance.exit_code.is_none() && Instant::now() < deadline {
-        match receiver.try_recv() {
+        match receiver.events.try_recv() {
             Ok(PtyEvent::Data(bytes)) => {
                 _ = instance.process(&bytes, colors);
-                flow_control.ack(bytes.len());
+                receiver.flow.ack(bytes.len());
             }
             Ok(PtyEvent::Exit(code)) => instance.exited(code),
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
@@ -166,13 +218,16 @@ fn windows_powershell_reports_its_commands_through_shell_integration() {
     let launch = ShellLaunchConfig { executable, args: injection.args, cwd: std::env::temp_dir(), env: env.into_iter().chain(injection.env).collect(), nonce: "nonce".into(), ..Default::default() };
     let colors = dark_colors();
     let (mut instance, receiver) = TerminalInstance::new(1, launch, 80, 24, Config::default());
-    let (mut receiver, _flow_control) = receiver.expect("PowerShell spawned");
+    let mut receiver = receiver.expect("PowerShell spawned");
     let mut events = Vec::new();
     let mut typed = false;
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline && !events.iter().any(|event| matches!(event, shell_integration::ShellEvent::CommandFinished(_))) {
-        match receiver.try_recv() {
-            Ok(PtyEvent::Data(bytes)) => events.extend(instance.process(&bytes, &colors).shell_events),
+        match receiver.events.try_recv() {
+            Ok(PtyEvent::Data(bytes)) => {
+                events.extend(instance.process(&bytes, &colors).shell_events);
+                receiver.flow.ack(bytes.len());
+            }
             Ok(PtyEvent::Exit(code)) => panic!("PowerShell exited with {code:?}"),
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
@@ -196,12 +251,15 @@ fn windows_powershell_reports_its_commands_through_shell_integration() {
 fn a_windows_terminal_names_the_program_its_shell_runs() {
     let colors = dark_colors();
     let (mut instance, receiver) = TerminalInstance::new(1, shell("", "echo started & ping -n 6 127.0.0.1 >nul"), 40, 5, Config::default());
-    let (mut receiver, _flow_control) = receiver.expect("the shell spawned");
+    let mut receiver = receiver.expect("the shell spawned");
     assert_eq!(instance.title(), "cmd");
     let deadline = Instant::now() + Duration::from_secs(10);
     while !screen_line(&instance, 0).contains("started") && Instant::now() < deadline {
-        match receiver.try_recv() {
-            Ok(PtyEvent::Data(bytes)) => _ = instance.process(&bytes, &colors),
+        match receiver.events.try_recv() {
+            Ok(PtyEvent::Data(bytes)) => {
+                _ = instance.process(&bytes, &colors);
+                receiver.flow.ack(bytes.len());
+            }
             _ => std::thread::sleep(Duration::from_millis(10)),
         }
     }
@@ -259,7 +317,7 @@ fn a_recording_keeps_each_kind_of_event() {
     instance.input("a");
     instance.send_text("ls", true);
     instance.resize(30, 4);
-    let events = instance.recording.take().unwrap().events;
+    let events = instance.recording.unwrap().events;
     assert_eq!(serde_json::Value::Array(events), json!([
         { "type": "output", "data": "out" },
         { "type": "input", "data": "a" },

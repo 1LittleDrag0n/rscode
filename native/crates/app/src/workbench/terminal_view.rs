@@ -10,11 +10,9 @@ mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use futures::channel::mpsc::UnboundedReceiver;
 use futures::channel::oneshot;
 use ghostty_vt::{Config, CursorShape, CursorStyle, Scroll, SelectionType, Side, TermMode};
 use gpui::{Bounds, ClipboardItem, Context, Div, ExternalPaths, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
@@ -35,6 +33,7 @@ use crate::menus::{MenuAction, MenuId};
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput, Severity};
 use crate::terminal::colors::TerminalColors;
 use crate::terminal::environment_collection::EnvironmentCollections;
+use crate::terminal::PtyReceiver;
 use crate::terminal::flow_control::FlowControl;
 use crate::terminal::keys::{self, KeyResult};
 use crate::terminal::mouse::{self, MouseAction};
@@ -749,8 +748,8 @@ impl Workbench {
                 }
             }
         }
-        if let Some((receiver, flow_control)) = receiver {
-            self.pump_terminal_events(id, receiver, flow_control, window, cx);
+        if let Some(receiver) = receiver {
+            self.pump_terminal_events(id, receiver, window, cx);
         }
         self.terminal_opened(id, cx);
         self.start_title_poll(cx);
@@ -772,8 +771,8 @@ impl Workbench {
         if let Some(pid) = instance.pid {
             self.host.send("ExtHostTerminalService", "$acceptTerminalProcessId", vec![json!(id), json!(pid)]);
         }
-        if let Some((receiver, flow_control)) = receiver {
-            self.pump_terminal_events(id, receiver, flow_control, window, cx);
+        if let Some(receiver) = receiver {
+            self.pump_terminal_events(id, receiver, window, cx);
         }
         self.start_extension_terminal(id, cx);
         cx.notify();
@@ -913,40 +912,37 @@ impl Workbench {
     }
 
     /// The PTY's output reaches the instance in the order it was read; the exit follows the last read.
-    fn pump_terminal_events(&mut self, id: u32, mut receiver: UnboundedReceiver<PtyEvent>, flow_control: Arc<FlowControl>, window: &mut Window, cx: &mut Context<Self>) {
+    fn pump_terminal_events(&mut self, id: u32, mut receiver: PtyReceiver, window: &mut Window, cx: &mut Context<Self>) {
         // The pty-read thread would wake this task off the test scheduler's thread, which aborts `cargo test`.
         if cfg!(test) {
-            flow_control.close();
             return;
         }
         cx.spawn_in(window, async move |workbench, cx| {
-            let mut next = receiver.next().await;
+            let mut next = receiver.events.next().await;
             while let Some(first) = next {
                 let mut pending = None;
-                let events = pty_turn::ready(first, || receiver.try_recv().ok(), &mut pending);
-                let handled = workbench.update_in(cx, |workbench, window, cx| workbench.terminal_events(id, events, &flow_control, window, cx));
+                let events = pty_turn::ready(first, || receiver.events.try_recv().ok(), &mut pending);
+                let handled = workbench.update_in(cx, |workbench, window, cx| workbench.terminal_events(id, events, &receiver.flow, window, cx));
                 if !matches!(handled, Ok(true)) {
                     break;
                 }
                 // Include output that arrived while finishing the update. Never delay a lone echo
                 // or poll an idle terminal; only a ready backlog needs a scheduler handoff.
-                next = match pending.or_else(|| receiver.try_recv().ok()) {
+                next = match pending.or_else(|| receiver.events.try_recv().ok()) {
                     Some(event) => {
                         pty_turn::yield_once().await;
                         Some(event)
                     }
-                    None => receiver.next().await,
+                    None => receiver.events.next().await,
                 };
             }
-            flow_control.close();
         })
         .detach();
     }
 
-    /// Returns false once the instance is gone or the process exited. Each packet is acknowledged as it is parsed;
-    /// once this returns false the pump closes the flow control, which wakes the reader.
+    /// Stop the pump on exit or when this id no longer belongs to the same launch.
     fn terminal_events(&mut self, id: u32, events: impl Iterator<Item = PtyEvent>, flow_control: &FlowControl, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.terminal_view.instance(id).is_none() {
+        if !self.terminal_view.instance(id).is_some_and(|instance| instance.owns_pty(flow_control)) {
             return false;
         }
         let colors = TerminalColors::new(&self.theme);

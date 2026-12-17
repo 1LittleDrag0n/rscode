@@ -26,6 +26,7 @@ use super::{PtyEvent, args_to_command_line};
 
 pub struct Pty {
     console: HPCON,
+    pub(in crate::terminal) flow: Arc<FlowControl>,
     input: File,
     process: Arc<OwnedHandle>,
     /// windowsShellHelper.ts `shellTitle`, the started file's name until the first check.
@@ -60,20 +61,17 @@ impl Pty {
         let data_events = events.clone();
         let output_at = unchecked_output.clone();
         let wait_flow = flow_control.clone();
+        let flow = flow_control.clone();
         std::thread::Builder::new().name("pty-read".into()).spawn(move || {
             let mut buffer = vec![0; 64 * 1024];
             loop {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(read) => {
-                        flow_control.record_sent(read);
-                        if data_events.unbounded_send(PtyEvent::Data(buffer[..read].to_vec())).is_err() {
+                        if !flow_control.send(&data_events, &buffer[..read]) {
                             break;
                         }
                         *output_at.lock().unwrap() = Some(Instant::now());
-                        if !flow_control.wait_if_paused() {
-                            break;
-                        }
                     }
                 }
             }
@@ -99,15 +97,11 @@ impl Pty {
             let mut code = 0;
             // SAFETY: as above.
             let exited = unsafe { WaitForSingleObject(waited.as_raw_handle(), INFINITE) == 0 && GetExitCodeProcess(waited.as_raw_handle(), &mut code) != 0 };
-            // windowsPtyAgent.ts flushes the output for FLUSH_DATA_INTERVAL (1 s) after the shell exited. While flow
-            // control has the reader paused, keep waiting so the tail is read before the exit.
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            while wait_flow.is_paused() {
-                std::thread::sleep(Duration::from_millis(200));
-            }
+            // windowsPtyAgent.ts FLUSH_DATA_INTERVAL.
+            wait_flow.drain(Duration::from_secs(1));
             let _ = events.unbounded_send(PtyEvent::Exit(exited.then_some(code as i32)));
         })?;
-        Ok(Pty { console, input, process, shell_name, cwd: cwd.to_string_lossy().into_owned(), pid: pid as i32 })
+        Ok(Pty { console, flow, input, process, shell_name, cwd: cwd.to_string_lossy().into_owned(), pid: pid as i32 })
     }
 
     pub fn write(&mut self, data: &[u8]) {
@@ -144,6 +138,7 @@ impl Pty {
 impl Drop for Pty {
     /// windowsPtyAgent.ts `kill`: the console closes, which ends the processes attached to it, then the shell ends.
     fn drop(&mut self) {
+        self.flow.close();
         // SAFETY: the process handle is open.
         unsafe { TerminateProcess(self.process.as_raw_handle(), 1) };
         let console = self.console;

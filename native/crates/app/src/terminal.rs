@@ -71,8 +71,6 @@ pub struct TerminalInstance {
     pub launch: ShellLaunchConfig,
     pub term: Term,
     pty: Option<Pty>,
-    /// Pauses the PTY reader while parsed bytes pile up; closed when this terminal's process ends or it is dropped.
-    flow_control: Option<Arc<FlowControl>>,
     pub pid: Option<i32>,
     /// When the instance was created; the resize overlay waits a second after it.
     pub started: Instant,
@@ -144,9 +142,16 @@ pub struct TerminalInstance {
     pub cursor_initialized: bool,
 }
 
-impl Drop for TerminalInstance {
+/// The pump owns the receiving end for exactly one launch. Dropping its future also
+/// cancels a paused reader, even if the terminal itself is still alive.
+pub struct PtyReceiver {
+    pub events: UnboundedReceiver<PtyEvent>,
+    pub flow: Arc<FlowControl>,
+}
+
+impl Drop for PtyReceiver {
     fn drop(&mut self) {
-        self.close_flow_control();
+        self.flow.close();
     }
 }
 
@@ -195,7 +200,7 @@ pub struct Processed {
 const ERROR_LAUNCH_THRESHOLD: Duration = Duration::from_millis(500);
 
 impl TerminalInstance {
-    pub fn new(id: u32, launch: ShellLaunchConfig, cols: u16, rows: u16, config: Config) -> (Self, Option<(UnboundedReceiver<PtyEvent>, Arc<FlowControl>)>) {
+    pub fn new(id: u32, launch: ShellLaunchConfig, cols: u16, rows: u16, config: Config) -> (Self, Option<PtyReceiver>) {
         let term = Term::new(cols, rows, config);
         // terminalInstance.ts `_updateTitleProperties`: on Windows `path.win32.parse(title).name`, without `.exe`.
         let name = if cfg!(windows) { launch.executable.file_stem() } else { launch.executable.file_name() };
@@ -206,7 +211,6 @@ impl TerminalInstance {
             launch,
             term,
             pty: None,
-            flow_control: None,
             pid: None,
             user_title: None,
             user_icon: None,
@@ -251,8 +255,8 @@ impl TerminalInstance {
     }
 
     /// The launch's process in a PTY; an extension pty has none.
-    fn spawn(&mut self, cols: u16, rows: u16, conpty_inherit_cursor: bool) -> Option<(UnboundedReceiver<PtyEvent>, Arc<FlowControl>)> {
-        self.close_flow_control();
+    fn spawn(&mut self, cols: u16, rows: u16, conpty_inherit_cursor: bool) -> Option<PtyReceiver> {
+        self.pty = None;
         if self.launch.extension_pty {
             return None;
         }
@@ -264,8 +268,7 @@ impl TerminalInstance {
                 self.pid = Some(pty.pid);
                 self.pty = Some(pty);
                 self.shell_type = shell_type(&self.process_title);
-                self.flow_control = Some(flow_control.clone());
-                Some((receiver, flow_control))
+                Some(PtyReceiver { events: receiver, flow: flow_control })
             }
             Err(error) => {
                 flow_control.close();
@@ -279,7 +282,7 @@ impl TerminalInstance {
 
     /// terminalInstance.ts `reuseTerminal`: the next process starts on a new line after `initial_text`, with input on
     /// again; the tab keeps its title and icon (`_staticTitle`, `_icon`) and shell integration its nonce.
-    pub fn reuse(&mut self, launch: ShellLaunchConfig, initial_text: &str, colors: &colors::TerminalColors) -> Option<(UnboundedReceiver<PtyEvent>, Arc<FlowControl>)> {
+    pub fn reuse(&mut self, launch: ShellLaunchConfig, initial_text: &str, colors: &colors::TerminalColors) -> Option<PtyReceiver> {
         self.process(b"\n\x1b[G", colors);
         self.process(initial_text.as_bytes(), colors);
         self.waiting_on_exit = false;
@@ -541,7 +544,6 @@ impl TerminalInstance {
 
     pub fn exited(&mut self, code: Option<i32>) {
         self.exit_code = Some(code);
-        self.close_flow_control();
         self.pty = None;
     }
 
@@ -645,14 +647,12 @@ impl TerminalInstance {
     /// `kill`: SIGHUP to the shell (node-pty `kill()`).
     pub fn kill(&mut self) {
         self.killed_by_user = true;
-        self.close_flow_control();
         self.pty = None;
     }
 
-    fn close_flow_control(&mut self) {
-        if let Some(flow_control) = self.flow_control.take() {
-            flow_control.close();
-        }
+    /// Reuse and reload can give the same numeric id to a new shell while old events are queued.
+    pub fn owns_pty(&self, flow: &FlowControl) -> bool {
+        self.pty.as_ref().is_some_and(|pty| std::ptr::eq(pty.flow.as_ref(), flow))
     }
 
     /// terminalInstance.ts `parseExitResult`: the message of a non-zero exit, worded for a failed launch when the

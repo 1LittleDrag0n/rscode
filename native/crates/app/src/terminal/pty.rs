@@ -18,7 +18,7 @@ use std::path::Path;
 #[cfg(unix)]
 use std::process::{Command, Stdio};
 #[cfg(unix)]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[cfg(unix)]
 use futures::channel::mpsc::UnboundedSender;
@@ -39,6 +39,8 @@ pub enum PtyEvent {
 #[cfg(unix)]
 pub struct Pty {
     master: File,
+    signalable: Arc<Mutex<bool>>,
+    pub(super) flow: Arc<FlowControl>,
     pub pid: i32,
 }
 
@@ -65,41 +67,59 @@ impl Pty {
                 Ok(())
             });
         }
+        let (stop, cancel) = io::pipe()?;
         let child = command.spawn()?;
         let pid = child.id() as i32;
         let master = File::from(master);
         let mut reader = master.try_clone()?;
         let data_events = events.clone();
         let wait_flow = flow_control.clone();
-        let (read_done, read_finished) = std::sync::mpsc::channel::<()>();
+        let signalable = Arc::new(Mutex::new(true));
+        let pty = Pty { master, pid, signalable: signalable.clone(), flow: flow_control.clone() };
         std::thread::Builder::new().name("pty-read".into()).spawn(move || {
-            let _read_done = read_done;
+            // An inherited slave can keep a blocking read alive even after the shell has exited.
+            let mut fds = [reader.as_raw_fd(), stop.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
             let mut buffer = vec![0; 64 * 1024];
             loop {
-                match reader.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => {
-                        flow_control.record_sent(read);
-                        if data_events.unbounded_send(PtyEvent::Data(buffer[..read].to_vec())).is_err() {
-                            break;
-                        }
-                        if !flow_control.wait_if_paused() {
-                            break;
-                        }
+                // SAFETY: both descriptors stay open in this thread and fds has two writable entries.
+                if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+                    if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                        continue;
                     }
+                    break;
+                }
+                if fds[1].revents != 0 {
+                    break;
+                }
+                match reader.read(&mut buffer) {
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Ok(0) | Err(_) => break,
+                    Ok(read) if !flow_control.send(&data_events, &buffer[..read]) => break,
+                    Ok(_) => {}
                 }
             }
             flow_control.close();
         })?;
         std::thread::Builder::new().name("pty-wait".into()).spawn(move || {
             let mut child = child;
+            // Keep the pid reserved until every in-flight kill has finished. Never hold the lock
+            // during a blocking wait, since kill may be what makes the child exit.
+            let mut info = std::mem::MaybeUninit::uninit();
+            loop {
+                // SAFETY: pid names our unreaped child and info is writable for one siginfo_t.
+                let result = unsafe { libc::waitid(libc::P_PID, pid as _, info.as_mut_ptr(), libc::WEXITED | libc::WNOWAIT) };
+                if result == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    break;
+                }
+            }
+            *signalable.lock().unwrap() = false;
             let code = child.wait().ok().and_then(|status| status.code());
-            // unixTerminal.ts emits exit once the pty socket closes, or after DESTROY_SOCKET_TIMEOUT_MS (200 ms). While
-            // flow control has the reader paused, keep waiting so the child's tail is read before the exit.
-            while read_finished.recv_timeout(std::time::Duration::from_millis(200)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) && wait_flow.is_paused() {}
+            // unixTerminal.ts DESTROY_SOCKET_TIMEOUT_MS. Closing the pipe releases an idle poll.
+            wait_flow.drain(std::time::Duration::from_millis(200));
+            drop(cancel);
             let _ = events.unbounded_send(PtyEvent::Exit(code));
         })?;
-        Ok(Pty { master, pid })
+        Ok(pty)
     }
 
     pub fn write(&mut self, data: &[u8]) {
@@ -115,8 +135,11 @@ impl Pty {
 
     /// node-pty `kill(signal)`, SIGHUP by default.
     pub fn kill(&self, signal: i32) {
-        // SAFETY: kill takes a pid and a signal number; no pointers pass.
-        unsafe { libc::kill(self.pid, signal) };
+        let signalable = self.signalable.lock().unwrap();
+        if *signalable && self.pid > 0 {
+            // SAFETY: the positive pid cannot be reaped while this guard is held.
+            unsafe { libc::kill(self.pid, signal) };
+        }
     }
 
     /// childProcessMonitor.ts `hasChildProcesses` (`ignoreProcessNames` is empty): the shell has a child process,
@@ -195,6 +218,7 @@ impl Pty {
 #[cfg(unix)]
 impl Drop for Pty {
     fn drop(&mut self) {
+        self.flow.close();
         self.kill(libc::SIGHUP);
     }
 }
