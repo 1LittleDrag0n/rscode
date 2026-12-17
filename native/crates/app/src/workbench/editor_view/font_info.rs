@@ -117,22 +117,34 @@ const MONOSPACE_FAMILIES: &[&str] = if cfg!(target_os = "linux") {
 const LINUX_MONOSPACE_FAMILIES: &[&str] = &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Droid Sans Mono"];
 
 #[cfg(target_os = "linux")]
-static LINUX_MONOSPACE: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+struct LinuxFonts {
+    monospace: Vec<&'static str>,
+    families: Vec<String>,
+}
 
-/// Probe fontconfig once off the UI thread. Until the answer arrives, or if fc-match is unavailable,
-/// use the same installed monospace candidates as before.
+#[cfg(target_os = "linux")]
+static LINUX_FONTS: std::sync::OnceLock<LinuxFonts> = std::sync::OnceLock::new();
+
+/// Enumerating GPUI's font database is independent of fc-match. Publish both results even on
+/// systems without fontconfig's CLI, so icon-only fallback families are still available.
 #[cfg(target_os = "linux")]
 pub(crate) fn warm_linux_monospace(cx: &mut gpui::App) {
+    let text_system = cx.text_system().clone();
     cx.spawn(async move |cx| {
-        let Some(family) = cx.background_executor().spawn(async { probe_fontconfig_monospace() }).await else { return };
+        let fonts = cx.background_executor().spawn(async move {
+            let alias = probe_fontconfig_monospace();
+            let monospace = alias.as_deref().map(intern).into_iter().chain(LINUX_MONOSPACE_FAMILIES.iter().copied()).collect();
+            LinuxFonts { monospace, families: text_system.all_font_names() }
+        }).await;
         cx.update(|cx| {
-            let names = std::iter::once(intern(&family)).chain(LINUX_MONOSPACE_FAMILIES.iter().copied()).collect();
-            if LINUX_MONOSPACE.set(names).is_ok() {
+            if LINUX_FONTS.set(fonts).is_ok() {
                 let mut editors = RESOLVED.lock().unwrap();
                 let mut terminals = RESOLVED_WITH_FALLBACKS.lock().unwrap();
                 if !editors.is_empty() || !terminals.is_empty() {
                     editors.clear();
                     terminals.clear();
+                    drop(terminals);
+                    drop(editors);
                     cx.refresh_windows();
                 }
             }
@@ -141,9 +153,17 @@ pub(crate) fn warm_linux_monospace(cx: &mut gpui::App) {
     .detach();
 }
 
+/// Startup can inherit the project's working directory from the CLI before trust is established.
+#[cfg(any(target_os = "linux", test))]
+fn fontconfig_candidates(path: &std::ffi::OsStr) -> impl Iterator<Item = std::path::PathBuf> + '_ {
+    std::env::split_paths(path).filter(|dir| dir.is_absolute()).map(|dir| dir.join("fc-match"))
+}
+
 #[cfg(target_os = "linux")]
 fn probe_fontconfig_monospace() -> Option<String> {
-    let output = std::process::Command::new("fc-match").args(["-f", "%{family}\n", "monospace"]).output().ok()?;
+    use std::os::unix::fs::PermissionsExt;
+    let executable = fontconfig_candidates(&std::env::var_os("PATH")?).find(|path| path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))?;
+    let output = std::process::Command::new(executable).args(["-f", "%{family}\n", "monospace"]).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -158,8 +178,8 @@ fn parse_fc_match_family(output: &str) -> Option<String> {
 
 fn monospace_families() -> &'static [&'static str] {
     #[cfg(target_os = "linux")]
-    if let Some(names) = LINUX_MONOSPACE.get() {
-        return names;
+    if let Some(fonts) = LINUX_FONTS.get() {
+        return &fonts.monospace;
     }
     MONOSPACE_FAMILIES
 }
@@ -188,12 +208,23 @@ static RESOLVED: LazyLock<Mutex<HashMap<String, &'static str>>> = LazyLock::new(
 type TerminalFamily = (&'static str, Option<FontFallbacks>);
 static RESOLVED_WITH_FALLBACKS: LazyLock<Mutex<HashMap<String, TerminalFamily>>> = LazyLock::new(Default::default);
 
-/// CosmicTextSystem::load_family looks up names exactly. Retry a miss with the spelling from its
-/// in-memory database. Only the first miss needs to enumerate the installed families.
+fn linux_font_names() -> &'static [String] {
+    #[cfg(target_os = "linux")]
+    if let Some(fonts) = LINUX_FONTS.get() {
+        return &fonts.families;
+    }
+    &[]
+}
+
+fn canonical_name<'a>(name: &str, families: &'a [String]) -> Option<&'a str> {
+    families.iter().find(|family| family.eq_ignore_ascii_case(name)).map(String::as_str)
+}
+
+/// CosmicTextSystem::load_family matches exact names. Retry a miss with the installed spelling.
 #[cfg(any(target_os = "linux", test))]
-fn linux_family(name: &str, lookup: impl Fn(&str) -> Option<String>, names: &std::sync::OnceLock<Vec<String>>, enumerate: impl FnOnce() -> Vec<String>) -> Option<String> {
+fn linux_family(name: &str, lookup: impl Fn(&str) -> Option<String>, names: &[String]) -> Option<String> {
     lookup(name).or_else(|| {
-        let canonical = names.get_or_init(enumerate).iter().find(|family| family.eq_ignore_ascii_case(name))?;
+        let canonical = canonical_name(name, names)?;
         if canonical == name { None } else { lookup(canonical) }
     })
 }
@@ -211,8 +242,7 @@ fn installed_family(window: &Window, name: &str) -> Option<String> {
     };
     #[cfg(target_os = "linux")]
     {
-        static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-        linux_family(name, lookup, &NAMES, || text_system.all_font_names())
+        linux_family(name, lookup, linux_font_names())
     }
     #[cfg(not(target_os = "linux"))]
     lookup(name)
@@ -235,19 +265,27 @@ pub(in crate::workbench) fn resolve_family_with_fallbacks(list: &str, window: &W
     if let Some(resolved) = RESOLVED_WITH_FALLBACKS.lock().unwrap().get(list) {
         return resolved.clone();
     }
-    let resolved = resolve_families(list, monospace_families(), |name| installed_family(window, name));
+    let resolved = resolve_families(list, monospace_families(), |name| installed_family(window, name), linux_font_names());
     RESOLVED_WITH_FALLBACKS.lock().unwrap().insert(list.to_owned(), resolved.clone());
     resolved
 }
 
-fn resolve_families(list: &str, monospace: &[&str], installed: impl Fn(&str) -> Option<String>) -> TerminalFamily {
-    let mut families = installed_families(list, monospace, installed);
+fn resolve_families(list: &str, monospace: &[&str], installed: impl Fn(&str) -> Option<String>, names: &[String]) -> TerminalFamily {
+    let mut families = installed_families(list, monospace, &installed);
     let primary = first_installed(&mut families);
+    // CosmicTextSystem::font_id requires the primary face to contain 'm'. Its load_family
+    // accepts icon-only fallbacks, including ones listed before the first usable text face.
+    let fallback = |name: &str| canonical_name(name, names).map(str::to_owned).or_else(|| installed(name));
     let mut fallbacks: Vec<String> = Vec::new();
-    for family in families {
+    let add = |family: String| {
         if !family.eq_ignore_ascii_case(primary) && !fallbacks.iter().any(|existing| existing.eq_ignore_ascii_case(&family)) {
             fallbacks.push(family);
         }
+    };
+    if names.is_empty() {
+        families.for_each(add);
+    } else {
+        installed_families(list, monospace, fallback).for_each(add);
     }
     (primary, (!fallbacks.is_empty()).then(|| FontFallbacks::from_fonts(fallbacks)))
 }

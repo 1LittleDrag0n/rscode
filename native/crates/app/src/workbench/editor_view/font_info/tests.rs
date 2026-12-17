@@ -27,9 +27,17 @@ fn monospace_takes_the_first_installed_family_else_menlo() {
     let liberation_only = |name: &str| (name == "Liberation Mono").then(|| name.to_owned());
     for list in ["'Droid Sans Mono', monospace", "'No Such Font'"] {
         assert_eq!(installed_families(list, LINUX_MONOSPACE_FAMILIES, liberation_only).next().as_deref(), Some("Liberation Mono"));
-        assert_eq!(resolve_families(list, LINUX_MONOSPACE_FAMILIES, liberation_only), ("Liberation Mono", None));
-        assert_eq!(resolve_families(list, LINUX_MONOSPACE_FAMILIES, |_| None), (EDITOR_FONT, None));
+        assert_eq!(resolve_families(list, LINUX_MONOSPACE_FAMILIES, liberation_only, &[]), ("Liberation Mono", None));
+        assert_eq!(resolve_families(list, LINUX_MONOSPACE_FAMILIES, |_| None, &[]), (EDITOR_FONT, None));
     }
+}
+
+#[test]
+fn fontconfig_probe_skips_relative_search_directories() {
+    use std::path::Path;
+    let bin = std::env::current_dir().unwrap().join("bin");
+    let path = std::env::join_paths([Path::new(""), Path::new("."), Path::new("tools"), &bin]).unwrap();
+    assert_eq!(fontconfig_candidates(&path).collect::<Vec<_>>(), [bin.join("fc-match")]);
 }
 
 #[test]
@@ -46,20 +54,20 @@ fn resolve_families_keeps_explicit_fallbacks_in_order_and_deduplicates() {
     let available = ["JetBrains Mono", "Symbols Nerd Font Mono", "MesloLGS NF", "DejaVu Sans Mono"];
     // CosmicTextSystem::can_be_primary requires 'm'. An icon font can still supply fallback glyphs.
     let exact = |name: &str| (name != "Symbols Nerd Font Mono" && available.contains(&name)).then(|| name.to_owned());
-    let names = std::sync::OnceLock::new();
-    let installed = |name: &str| linux_family(name, exact, &names, || available.map(str::to_owned).to_vec());
+    let names = available.map(str::to_owned);
+    let installed = |name: &str| linux_family(name, exact, &names);
     assert_eq!(installed("JetBrains Mono").as_deref(), Some("JetBrains Mono"));
-    assert!(names.get().is_none(), "an exact match needs no enumeration");
+    assert!(installed("Symbols Nerd Font Mono").is_none());
     let monospace = ["MesloLGS NF", "DejaVu Sans Mono", "Liberation Mono"];
     let list = "'jetbrains mono', 'symbols nerd font mono', missing, monospace, JetBrains Mono, Symbols Nerd Font Mono";
-    let (primary, fallbacks) = resolve_families(list, &monospace, installed);
+    let (primary, fallbacks) = resolve_families(list, &monospace, installed, &names);
     assert_eq!(primary, "JetBrains Mono");
     assert_eq!(fallbacks.unwrap().fallback_list(), ["Symbols Nerd Font Mono", "MesloLGS NF"]);
-    let (primary, fallbacks) = resolve_families("Symbols Nerd Font Mono, JetBrains Mono", &monospace, installed);
+    let (primary, fallbacks) = resolve_families("Symbols Nerd Font Mono, JetBrains Mono", &monospace, installed, &names);
     assert_eq!(primary, "JetBrains Mono");
     assert_eq!(fallbacks.unwrap().fallback_list(), ["Symbols Nerd Font Mono", "MesloLGS NF"]);
-    assert_eq!(resolve_families("'No Such Font', monospace", &monospace, installed), ("MesloLGS NF", None));
-    assert_eq!(linux_family("meslolgs nf", exact, &names, || panic!("enumerated twice")).as_deref(), Some("MesloLGS NF"));
+    assert_eq!(resolve_families("'No Such Font', monospace", &monospace, installed, &names), ("MesloLGS NF", None));
+    assert_eq!(linux_family("meslolgs nf", exact, &names).as_deref(), Some("MesloLGS NF"));
 }
 
 /// terminalConfigurationService.ts getFont appends monospace even to a list of installed names.
@@ -67,7 +75,7 @@ fn resolve_families_keeps_explicit_fallbacks_in_order_and_deduplicates() {
 fn terminal_appends_the_system_alias_after_explicit_fallbacks() {
     let available = ["JetBrains Mono", "Symbols Nerd Font Mono", "MesloLGS NF"];
     let installed = |name: &str| available.contains(&name).then(|| name.to_owned());
-    let (_, fallbacks) = resolve_families("JetBrains Mono, Symbols Nerd Font Mono", &["MesloLGS NF"], installed);
+    let (_, fallbacks) = resolve_families("JetBrains Mono, Symbols Nerd Font Mono", &["MesloLGS NF"], installed, &[]);
     assert_eq!(fallbacks.unwrap().fallback_list(), ["Symbols Nerd Font Mono", "MesloLGS NF"]);
 }
 
