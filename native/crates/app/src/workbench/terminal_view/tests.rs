@@ -655,3 +655,55 @@ fn smooth_scrolling_preserves_alternate_screen_arrows_and_mouse_reports(cx: &mut
     assert!(input.take().starts_with("\x1b[<64;"));
     assert!(workbench.read_with(cx, |workbench, _| workbench.terminal_view.smooth_scrolling.is_empty()));
 }
+
+/// scrollable.ts setScrollPositionNow cancels a pending animation even at the same row.
+#[gpui::test]
+fn pressing_the_terminal_slider_before_the_first_frame_stops_smooth_scrolling(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let (workbench, id, cx) = terminal_with_smooth_scrolling(cx);
+    let (_, slider) = scrollbar_bounds(&workbench, id, cx);
+    let press = slider.center();
+    cx.simulate_mouse_move(press, None, Modifiers::none());
+    wheel(&workbench, id, -3., cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.terminal_view.smooth_scrolling.contains_key(&id)));
+    cx.simulate_mouse_move(press, None, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let above = press - gpui::point(px(0.), px(20.));
+    cx.simulate_mouse_move(above, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(above, MouseButton::Left, Modifiers::none());
+    advance_scroll(128, cx);
+    assert_eq!(viewport_y(&workbench, id, cx), 0);
+}
+
+#[gpui::test]
+fn immediate_scroll_and_input_supersede_the_first_smooth_scrolling_frame(cx: &mut gpui::TestAppContext) {
+    let (workbench, id, cx) = terminal_with_smooth_scrolling(cx);
+    let run = |command: &str, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, Vec::new(), window, cx));
+        cx.run_until_parked();
+    };
+    wheel(&workbench, id, -3., cx);
+    run("workbench.action.terminal.scrollToTop", cx);
+    advance_scroll(128, cx);
+    assert_eq!(viewport_y(&workbench, id, cx), 0);
+    run("workbench.action.terminal.scrollToBottom", cx);
+    let bottom = viewport_y(&workbench, id, cx);
+    wheel(&workbench, id, 3., cx);
+    workbench.update(cx, |workbench, _| workbench.terminal_view.instance_mut(id).unwrap().input("x"));
+    advance_scroll(128, cx);
+    assert_eq!(viewport_y(&workbench, id, cx), bottom);
+}
+
+#[gpui::test]
+fn reusing_a_terminal_retires_its_smooth_scrolling_task(cx: &mut gpui::TestAppContext) {
+    let (workbench, id, cx) = terminal_with_smooth_scrolling(cx);
+    wheel(&workbench, id, -3., cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert!(workbench.terminal_view.smooth_scrolling.contains_key(&id));
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        workbench.reuse_terminal(id, launch, "", window, cx);
+        assert!(workbench.terminal_view.smooth_scrolling.is_empty());
+    });
+}
