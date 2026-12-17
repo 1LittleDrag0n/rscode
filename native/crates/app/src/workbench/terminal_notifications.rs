@@ -56,7 +56,7 @@ impl Workbench {
                 }
                 Effect::Write(text) => {
                     if let Some(instance) = self.terminal_view.instance_mut(id) {
-                        instance.input(&text);
+                        instance.answer_notification(&text);
                     }
                 }
             }

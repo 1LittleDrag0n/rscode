@@ -58,13 +58,15 @@ impl Pty {
         let shell_name = Arc::new(Mutex::new(process_name(&executable.to_string_lossy())));
         // The last output not followed by a shell check yet.
         let unchecked_output: Arc<Mutex<Option<Instant>>> = Arc::default();
-        let mut reader = output;
         let data_events = events.clone();
         let output_at = unchecked_output.clone();
         let wait_flow = flow_control.clone();
         // Own the process and console before the first fallible worker start. On error
         // dropping the PTY terminates the child and releases any workers already running.
         let pty = Pty { console, flow: flow_control.clone(), process: process.clone(), shell_name: shell_name.clone(), cwd: cwd.to_string_lossy().into_owned(), pid: pid as i32 };
+        // On writer startup failure drop the unread pipe before the console, even if
+        // the close worker also fails to start and ClosePseudoConsole runs inline.
+        let mut reader = output;
         let mut input = input;
         flow_control.start_writer(move |bytes| input.write_all(bytes))?;
         std::thread::Builder::new().name("pty-read".into()).spawn(move || {

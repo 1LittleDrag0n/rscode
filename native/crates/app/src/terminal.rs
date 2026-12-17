@@ -569,7 +569,7 @@ impl TerminalInstance {
             self.record(json!({ "type": "input", "data": data }));
         }
         self.last_input_event = Some(data.to_owned());
-        self.write_input(data);
+        self.write_input(data, Input::User);
     }
 
     /// `record` of Record Terminal Session: the event goes to the recording, if one runs.
@@ -580,11 +580,11 @@ impl TerminalInstance {
         }
     }
 
-    fn write_input(&mut self, data: &str) {
+    fn write_input(&mut self, data: &str, source: Input) {
         self.term.scroll_display(Scroll::Bottom);
         self.term.clear_selection();
         self.prompt_input.user_input(data);
-        self.write_to_pty(data.as_bytes().to_vec(), Input::User);
+        self.write_to_pty(data.as_bytes().to_vec(), source);
         if let Some(on_input) = &mut self.on_input {
             on_input();
         }
@@ -596,8 +596,20 @@ impl TerminalInstance {
         if should_execute && !text.ends_with('\r') {
             text.push('\r');
         }
-        self.record(json!({ "type": "sendText", "data": text }));
-        self.write_input(&text);
+        self.send_to_process(&text, Input::User);
+    }
+
+    /// terminal.notification.contribution.ts writeToProcess uses sendText(data, false).
+    /// OSC 99 responses are already single-line and must share the parser's reply budget.
+    pub fn answer_notification(&mut self, text: &str) {
+        self.send_to_process(text, Input::Reply);
+    }
+
+    fn send_to_process(&mut self, text: &str, source: Input) {
+        if self.recording.is_some() {
+            self.record(json!({ "type": "sendText", "data": text }));
+        }
+        self.write_input(text, source);
     }
 
     /// xterm.js `paste`: line breaks become carriage returns, wrapped in bracketed paste mode markers when the
