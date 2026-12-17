@@ -251,9 +251,11 @@ impl Workbench {
         self.load_raster_icons(cx);
         // Dropping the previous task prevents a late font load from restoring uninstalled icons.
         self.tree_views.icon_load = None;
-        self.tree_views.extension_icons = Default::default();
         let contributors: Vec<_> = extensions.iter().filter(|extension| extension.description["contributes"]["icons"].is_object()).cloned().collect();
-        if !contributors.is_empty() {
+        if contributors.is_empty() {
+            self.tree_views.extension_icons = Default::default();
+        } else {
+            // Keep the current icons visible until the replacement is ready.
             let load = cx.background_executor().spawn(async move { crate::product_icons::ExtensionIcons::load(&contributors) });
             self.tree_views.icon_load = Some(cx.spawn(async move |workbench, cx| {
                 let icons = load.await;

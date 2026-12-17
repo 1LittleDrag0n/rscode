@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Context as _;
 use exthost::scan::ScannedExtension;
@@ -35,6 +36,9 @@ pub fn product_icon_themes(extensions: &[ScannedExtension]) -> Vec<ProductIconTh
 }
 
 struct Glyph {
+    // Bound the cache to the two Activity Bar sizes. Theme changes drop the glyphs.
+    compact: OnceLock<Arc<[u8]>>,
+    activity: OnceLock<Arc<[u8]>>,
     outline: String,
     units_per_em: f32,
     ascender: f32,
@@ -46,10 +50,19 @@ impl Glyph {
     fn from_face(face: &ttf_parser::Face, character: char) -> Option<Self> {
         let (outline, units_per_em) = glyph_outline(face, character)?;
         let advance = face.glyph_index(character).and_then(|glyph| face.glyph_hor_advance(glyph)).map_or(units_per_em, f32::from);
-        Some(Glyph { outline, units_per_em, ascender: f32::from(face.ascender()), descender: f32::from(face.descender()), advance })
+        Some(Glyph { compact: OnceLock::new(), activity: OnceLock::new(), outline, units_per_em, ascender: f32::from(face.ascender()), descender: f32::from(face.descender()), advance })
     }
 
-    fn svg(&self, size: f32) -> String {
+    fn svg(&self, size: f32) -> Arc<[u8]> {
+        let render = || Arc::from(self.render_svg(size).into_bytes());
+        match size {
+            16. => self.compact.get_or_init(render).clone(),
+            24. => self.activity.get_or_init(render).clone(),
+            _ => render(),
+        }
+    }
+
+    fn render_svg(&self, size: f32) -> String {
         let scale = size / self.units_per_em;
         let x = (size - self.advance * scale) / 2.;
         let baseline = (size - (self.ascender - self.descender) * scale) / 2. + self.ascender * scale;
@@ -110,7 +123,7 @@ impl ProductIconTheme {
     /// The SVG of the first of `ids` the theme defines (`_resolveIconDefinition`: an icon, then its defaults) in a
     /// `size` square, as the glyph sits in a `.codicon` box of `font-size: size` and `line-height: 1`: centered on its
     /// advance, the baseline where the half-leading puts it. `None` when the theme defines none.
-    pub fn svg(&self, ids: &[&str], size: f32) -> Option<String> {
+    pub fn svg(&self, ids: &[&str], size: f32) -> Option<Arc<[u8]>> {
         let glyph = ids.iter().find_map(|id| self.glyphs.get(*id))?;
         Some(glyph.svg(size))
     }
@@ -184,9 +197,6 @@ impl ExtensionIcons {
     /// `codicons::icon_ids(name)` and follows any contributed icon alias chains, guarding against cycles.
     pub fn resolve_ids<'a>(&'a self, name: &'a str) -> Vec<&'a str> {
         let mut ids = crate::codicons::icon_ids(name);
-        if self.defaults.is_empty() {
-            return ids;
-        }
         loop {
             let current = *ids.last().expect("icon_ids starts with the id");
             let Some(next) = self.defaults.get(current).map(String::as_str) else { break };
@@ -204,7 +214,7 @@ impl ExtensionIcons {
     }
 
     /// The SVG of the first of `ids` defined by an extension's `contributes.icons` font glyph.
-    pub fn svg(&self, ids: &[&str], size: f32) -> Option<String> {
+    pub fn svg(&self, ids: &[&str], size: f32) -> Option<Arc<[u8]>> {
         let glyph = ids.iter().find_map(|id| self.glyphs.get(*id))?;
         Some(glyph.svg(size))
     }
@@ -263,8 +273,8 @@ mod tests {
         assert_eq!(product_icon_themes(&extensions).iter().map(|theme| theme.label.as_str()).collect::<Vec<_>>(), ["Fixture Icons"]);
         let theme = ProductIconTheme::load(&extensions, "fixture-icons").unwrap();
         let files = theme.svg(&["files"], 16.).unwrap();
-        assert!(files.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16""#));
-        assert!(files.contains(r#"d="M"#));
+        assert!(files.starts_with(br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16""#));
+        assert!(std::str::from_utf8(&files).unwrap().contains(r#"d="M"#));
         assert_ne!(files, theme.svg(&["search"], 16.).unwrap());
         assert!(theme.svg(&["gear"], 16.).is_none());
         let explorer = theme.svg(&crate::codicons::icon_ids("explorer-view-icon"), 16.).unwrap();
@@ -351,8 +361,8 @@ mod tests {
         let primary_ids = icons.resolve_ids("ext-primary");
         assert_eq!(primary_ids, ["ext-primary"]);
         let primary_svg = icons.svg(&primary_ids, 24.).unwrap();
-        assert!(primary_svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24""#));
-        assert!(primary_svg.contains(r#"d="M"#));
+        assert!(primary_svg.starts_with(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24""#));
+        assert!(std::str::from_utf8(&primary_svg).unwrap().contains(r#"d="M"#));
 
         let secondary_svg = icons.svg(&icons.resolve_ids("ext-secondary"), 24.).unwrap();
         assert_ne!(primary_svg, secondary_svg);

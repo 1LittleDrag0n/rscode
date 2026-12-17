@@ -694,15 +694,20 @@ fn a_contributed_container_icon_loads_its_font_and_is_removed_on_reload(cx: &mut
         "views": {"sample": [{"id": "sample.view", "name": "Sample"}]}
     });
     workbench.update(cx, |workbench, cx| {
-        workbench.set_tree_views(&[extension], cx);
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
         assert!(workbench.icon_glyph(&["sample-logo"], 24.).is_none());
     });
     cx.run_until_parked();
     workbench.update(cx, |workbench, cx| {
         let ContainerIcon::Codicon(name) = &workbench.tree_views.containers[0].icon else { panic!("expected a theme icon") };
-        assert!(workbench.icon_glyph(&[name], 16.).unwrap().contains("<path"));
+        assert!(std::str::from_utf8(&workbench.icon_glyph(&[name], 16.).unwrap()).unwrap().contains("<path"));
         let super::IconSvg::Data(Some(svg)) = workbench.container_drag_icon(name) else { panic!("missing drag image") };
-        assert_eq!(&*svg, workbench.icon_glyph(&[name], 24.).unwrap().as_bytes());
+        assert!(Arc::ptr_eq(&svg, &workbench.icon_glyph(&[name], 24.).unwrap()));
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
+        assert!(Arc::ptr_eq(&svg, &workbench.icon_glyph(&["sample-logo"], 24.).unwrap()));
+        workbench.product_icons = Some(crate::product_icons::ProductIconTheme::load(&[scan_extension(&extension.location, false).unwrap()], "fixture-icons").unwrap());
+        let super::IconSvg::Data(Some(explorer)) = workbench.compact_activity_drag_icon("workbench.view.explorer") else { panic!("missing themed Explorer drag image") };
+        assert!(Arc::ptr_eq(&explorer, &workbench.icon_glyph(&["explorer-view-icon"], 24.).unwrap()));
         workbench.set_tree_views(&[], cx);
         assert!(workbench.icon_glyph(&["sample-logo"], 24.).is_none());
     });

@@ -95,15 +95,18 @@ fn raster_icon_svg(path: &Path) -> Option<Arc<[u8]>> {
 }
 
 impl Workbench {
-    pub(super) fn icon_glyph(&self, ids: &[&str], size: f32) -> Option<String> {
+    pub(super) fn icon_glyph(&self, ids: &[&str], size: f32) -> Option<Arc<[u8]>> {
         self.product_icons.as_ref().and_then(|theme| theme.svg(ids, size)).or_else(|| self.tree_views.extension_icons.svg(ids, size))
     }
 
     pub(super) fn container_drag_icon(&self, name: &str) -> IconSvg {
         let ids = self.tree_views.extension_icons.resolve_ids(name);
         match self.icon_glyph(&ids, 24.) {
-            Some(svg) => IconSvg::Data(Some(Arc::from(svg.into_bytes()))),
-            None => IconSvg::File(self.codicon_svg(ids.last().expect("icon_ids starts with the id"))),
+            Some(svg) => IconSvg::Data(Some(svg)),
+            None => {
+                let codicon = ids.last().expect("icon_ids starts with the id");
+                IconSvg::File(crate::codicons::svg_path(&self.app_root, crate::symbol_icons::svg_name(codicon)).to_string_lossy().into_owned().into())
+            }
         }
     }
 

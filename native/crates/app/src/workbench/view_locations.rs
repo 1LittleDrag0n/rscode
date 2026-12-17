@@ -457,7 +457,7 @@ impl Workbench {
             let view = self.generated_container_view(id).expect("a container with a view");
             let active = self.side_bar_view == SideBarView::Generated(id) && self.is_part_visible(Part::SideBar);
             let icon = if active { self.active_view_icon(view.icon) } else { self.inactive_view_icon(view.icon, self.activity_item_foreground("activity", id, window, cx)) };
-            items.push((id, self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), "activity", id, view.name, super::view_containers::IconSvg::File(self.codicon_svg(view.icon)), active, cx).relative().cursor_pointer().child(self.action_hover(view.name, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, _, cx| workbench.generated_activity_item_clicked(active, id, event, cx)))));
+            items.push((id, self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), "activity", id, view.name, self.container_drag_icon(view.icon), active, cx).relative().cursor_pointer().child(self.action_hover(view.name, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, _, cx| workbench.generated_activity_item_clicked(active, id, event, cx)))));
         }
         items
     }

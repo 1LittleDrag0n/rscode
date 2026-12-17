@@ -516,7 +516,7 @@ fn an_activity_item_drags_as_its_icon(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(item + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.update(|window, cx| drop(window.draw(cx)));
     assert_eq!(cx.debug_bounds("dragged-composite-icon").map(|bounds| bounds.size), Some(gpui::size(gpui::px(36.), gpui::px(36.))));
-    let icon = workbench.read_with(cx, |workbench, _| workbench.codicon_svg("explorer-view-icon"));
+    let crate::workbench::view_containers::IconSvg::File(icon) = workbench.read_with(cx, |workbench, _| workbench.container_drag_icon("explorer-view-icon")) else { panic!("expected the default codicon") };
     assert!(Path::new(icon.as_ref()).exists(), "{icon} is the registered icon's codicon");
 }
 
