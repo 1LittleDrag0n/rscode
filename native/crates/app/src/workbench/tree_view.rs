@@ -268,7 +268,8 @@ impl Workbench {
     /// viewContainerModel.ts `visibleViewDescriptors`: the container's contributed views whose `when` holds and
     /// that are not hidden.
     pub(super) fn shown_views_of(&self, container: &str) -> Vec<&'static str> {
-        let views = self.tree_views.views.iter().filter(|view| view.container == container && view.when.as_ref().is_none_or(|when| when.evaluate(&self.context_keys)) && !self.view_hidden(container, view.id));
+        let context = self.view_when_context();
+        let views = self.tree_views.views.iter().filter(|view| view.container == container && view.when.as_ref().is_none_or(|when| when.evaluate(&context)) && !self.view_hidden(container, view.id));
         views.map(|view| view.id).collect()
     }
 
