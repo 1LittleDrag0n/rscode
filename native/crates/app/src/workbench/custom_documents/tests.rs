@@ -466,6 +466,65 @@ fn reopening_a_text_editor_with_an_inactive_extension_s_editor_replaces_it(cx: &
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// webviewWorkbenchService.ts `RevivalPool`: activation can finish before the resolver is registered.
+#[gpui::test]
+fn reopening_two_tabs_waits_for_registration_after_successful_activation(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let paths = ["a.bin", "b.bin"].map(|name| dir.join("folder").join(name));
+    std::fs::write(&paths[1], "b").unwrap();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    contribute_editor(&workbench, cx);
+    let resources = paths.each_ref().map(|path| Uri::file(&path.to_string_lossy()).to_json());
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (path, resource) in paths.iter().zip(&resources) {
+            workbench.open_file(path.clone(), true, window, cx);
+            drop(workbench.reopen_with(resource, "default", VIEW_TYPE, false, window, cx));
+        }
+    });
+    answer(custom_editor_activation(&receiver), Value::Null, cx);
+    workbench.read_with(cx, |workbench, _| {
+        let sources: Vec<_> = workbench.editors.editors.iter().map(|editor| editor.document().uri()).collect();
+        assert_eq!(sources, resources);
+    });
+    register_provider(&workbench, cx);
+    workbench.read_with(cx, |workbench, _| {
+        let replacements: Vec<_> = workbench.editors.editors.iter().map(|editor| {
+            assert!(!editor.preview);
+            let panel = workbench.webview_panels.panels.iter().find(|panel| panel.view_type == VIEW_TYPE && panel.shows(editor)).expect("replacement tab");
+            panel.custom.as_ref().unwrap().resource.clone()
+        }).collect();
+        assert_eq!(replacements, resources);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn reopening_after_host_replacement_survives_the_old_activation_cancellation(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    contribute_editor(&workbench, cx);
+    let (sender, new_receiver) = std::sync::mpsc::channel();
+    let (old, new) = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("folder/a.bin"), true, window, cx);
+        let old = workbench.reopen_with(&resource(&dir), "default", VIEW_TYPE, false, window, cx);
+        workbench.host = HostSync::new(sender);
+        let new = workbench.reopen_with(&resource(&dir), "default", VIEW_TYPE, false, window, cx);
+        (old, new)
+    });
+    drop(custom_editor_activation(&receiver));
+    cx.run_until_parked();
+    let (Outcome::Pending(mut old), Outcome::Pending(mut new)) = (old, new) else { panic!("expected deferred reopens") };
+    assert!(matches!(old.try_recv().unwrap(), Some(Err(_))));
+    assert_eq!(new.try_recv().unwrap(), None);
+    answer(custom_editor_activation(&new_receiver), Value::Null, cx);
+    register_provider(&workbench, cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.editors.len(), 1);
+        assert_eq!(workbench.editors.active_tab().unwrap().document().scheme, WEBVIEW_PANEL_SCHEME);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn reopening_after_failed_activation_keeps_the_original_editor(cx: &mut TestAppContext) {
     let dir = scratch();

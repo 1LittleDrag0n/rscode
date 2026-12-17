@@ -48,6 +48,7 @@ pub struct CustomEditors {
     providers: HashMap<String, Provider>,
     /// Opens waiting for their view type's provider, which `onCustomEditor:<viewType>` registers.
     pending: Vec<PendingOpen>,
+    next_open_id: u64,
     /// Opens answered once their editor's `$resolveCustomEditor` settles (WebviewEditor.setInput awaits `resolveWebview`),
     /// with the options `applyOptions` reveals then.
     pub(super) opening: HashMap<String, Vec<(oneshot::Sender<Result<Value, Value>>, Value)>>,
@@ -73,6 +74,7 @@ struct Provider {
 }
 
 struct PendingOpen {
+    id: u64,
     view_type: String,
     resource: Value,
     options: Value,
@@ -852,24 +854,27 @@ impl Workbench {
 
     fn queue_custom_editor(&mut self, view_type: String, resource: Value, diff: Option<(Side, Option<String>)>, options: Value, replaces: Option<(u32, u32)>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let activation = self.host.activate_by_event(&format!("onCustomEditor:{view_type}"));
-        if replaces.is_some() && !self.webview_panels.custom_editors.providers.contains_key(&view_type) {
-            let view_type = view_type.clone();
+        let custom_editors = &mut self.webview_panels.custom_editors;
+        custom_editors.next_open_id += 1;
+        let id = custom_editors.next_open_id;
+        if replaces.is_some() && !custom_editors.providers.contains_key(&view_type) {
             cx.spawn(async move |workbench, cx| {
-                let result = activation.await;
+                let error = match activation.await {
+                    // RevivalPool waits for a resolver even after the activation event has completed.
+                    Ok(Ok(_)) => return,
+                    Ok(Err(error)) => error,
+                    Err(_) => serialized_error("Custom editor activation was canceled"),
+                };
                 let _ = workbench.update(cx, |workbench, _| {
                     let pending = &mut workbench.webview_panels.custom_editors.pending;
-                    for open in pending.extract_if(.., |open| open.replaces.is_some() && open.view_type == view_type) {
-                        let error = match &result {
-                            Ok(Err(error)) => error.clone(),
-                            _ => serialized_error(&format!("No provider registered for {view_type}")),
-                        };
-                        _ = open.reply.send(Err(error));
+                    if let Some(index) = pending.iter().position(|open| open.id == id) {
+                        _ = pending.remove(index).reply.send(Err(error));
                     }
                 });
             }).detach();
         }
         let (reply, receiver) = oneshot::channel();
-        self.webview_panels.custom_editors.pending.push(PendingOpen { view_type, resource, options, reply, diff, replaces });
+        custom_editors.pending.push(PendingOpen { id, view_type, resource, options, reply, diff, replaces });
         self.open_pending_custom_editors(window, cx);
         Outcome::Pending(receiver)
     }
