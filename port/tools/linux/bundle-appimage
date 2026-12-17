@@ -30,7 +30,9 @@ for binary in [app, tls, *helpers.glob('WebKit*Process'), *helpers.glob('injecte
     if 'not found' in deps:
         sys.exit(deps)
     for name, path in re.findall(r'^\s*(\S+) => (/\S+)', deps, re.M):
-        if re.fullmatch(r'lib(c|m|dl|rt|pthread|resolv|util|mvec|anl|GL|GLX|GLdispatch|drm|vulkan|gcc_s)\.so\.\d+', name):
+        # Also leave libstdc++, libEGL, and core Wayland client/server to the host so newer Mesa/Vulkan
+        # drivers (e.g. libvulkan_intel, libEGL_mesa, libSPIRV-Tools) do not fail against older Jammy copies.
+        if re.fullmatch(r'lib(c|m|dl|rt|pthread|resolv|util|mvec|anl|GL|GLX|EGL|GLdispatch|drm|vulkan|wayland-client|wayland-server|gcc_s|stdc\+\+)\.so\.\d+', name):
             continue
         libraries[name] = Path(path)
 
