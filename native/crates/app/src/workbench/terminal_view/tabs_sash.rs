@@ -55,7 +55,7 @@ fn maximum_width(body_width: f32) -> f32 {
     if body_width == 0. { MAXIMUM_WIDTH } else { (body_width - TERMINALS_MINIMUM_WIDTH).clamp(NARROW_VIEW_WIDTH, MAXIMUM_WIDTH) }
 }
 
-/// `_updateListWidth`: the list shows icons only or is wide enough for text, never between.
+/// `_updateListWidth`: snap to icons or text when SplitView finishes the drag.
 fn snapped_width(width: f32, maximum: f32) -> f32 {
     // SplitView.getViewSize reports the clamped size before _updateListWidth snaps it for storage.
     let width = width.min(maximum);
@@ -224,7 +224,7 @@ fn track_tabs_sash(workbench: gpui::Entity<Workbench>, at_left: bool, window: &m
             }
             let delta = f32::from(event.position.x) - drag.from;
             let width = (drag.start + if at_left { delta } else { -delta }).round();
-            let width = snapped_width(width, maximum);
+            let width = width.clamp(NARROW_VIEW_WIDTH, maximum);
             if drag.width != width {
                 drag.width = width;
                 gpui::App::notify(cx, part);
@@ -241,7 +241,8 @@ fn track_tabs_sash(workbench: gpui::Entity<Workbench>, at_left: bool, window: &m
             if drag.reset_on_release {
                 workbench.reset_terminal_tabs_width(part, drag.start, window);
             } else if drag.width != drag.start {
-                workbench.store_terminal_tabs_width(part, drag.width);
+                let maximum = maximum_width(workbench.terminal_view.tabs_sash.body_width.get());
+                workbench.store_terminal_tabs_width(part, snapped_width(drag.width, maximum));
             }
             gpui::App::notify(cx, part);
         });
