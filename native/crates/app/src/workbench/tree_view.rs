@@ -820,7 +820,7 @@ impl Workbench {
             Some(icon) => Some(self.icon(icon, 16., 16., foreground)),
             None => {
                 let key = if self.theme.kind == crate::theme::ThemeKind::Light || item.dto["iconDark"].is_null() { "icon" } else { "iconDark" };
-                let path = item.dto[key]["path"].as_str()?.to_owned();
+                let path = icon_file_path(&item.dto[key])?;
                 Some(div().size(px(16.)).flex().items_center().justify_center().child(img(std::path::PathBuf::from(path)).size(px(16.))))
             }
         }
@@ -1043,4 +1043,11 @@ impl Workbench {
         self.fetch_missing_children(cx);
         cx.notify();
     }
+}
+
+/// The file an icon URI (`UriComponents`) names: a file URI's `path` is `/c:/dir/icon.svg` on Windows, not a path the
+/// file system opens, so it goes through `fsPath`, as `URI.revive(icon)` does in treeView.ts.
+fn icon_file_path(uri: &serde_json::Value) -> Option<String> {
+    let path = uri["path"].as_str()?;
+    Some(if uri["scheme"] == "file" { crate::uri::json_fs_path(uri) } else { path.to_owned() })
 }

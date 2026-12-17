@@ -491,3 +491,17 @@ fn view_registration_messages_follow_the_display_language_pack() {
     assert_eq!(validate_view_descriptors(&json!([{"id":"a","name":"A","when":true}])).unwrap_err(), "when muss eine Zeichenfolge sein");
     assert_eq!(validate_view_descriptors(&json!([{"id":"a","name":"A","visibility":"other"}])).unwrap_err(), "visibility muss einer dieser Werte sein: visible, hidden, collapsed");
 }
+
+/// treeView.ts `URI.revive(icon)`: a file icon URI is opened through its `fsPath`, other schemes keep their `path`.
+#[test]
+fn a_file_icon_uri_is_opened_through_its_fs_path() {
+    let file = json!({ "scheme": "file", "authority": "server", "path": "/share/icon.svg" });
+    assert_eq!(super::icon_file_path(&file).unwrap(), crate::uri::json_fs_path(&file));
+    assert_ne!(super::icon_file_path(&file).unwrap(), "/share/icon.svg");
+    let windows = json!({ "scheme": "file", "path": "/c:/dir/icon.svg" });
+    if cfg!(windows) {
+        assert_eq!(super::icon_file_path(&windows).unwrap(), "c:\\dir\\icon.svg");
+    }
+    assert_eq!(super::icon_file_path(&json!({ "scheme": "https", "path": "/icon.svg" })).unwrap(), "/icon.svg");
+    assert_eq!(super::icon_file_path(&json!({ "scheme": "file" })), None);
+}
