@@ -31,11 +31,11 @@ impl super::TerminalView {
 
 #[cfg(target_os = "macos")]
 impl Owner {
-    fn blur(self, workbench: &mut Workbench, window: &mut Window, cx: &mut gpui::Context<Workbench>) {
+    fn blur(self, workbench: &mut Workbench, cx: &mut gpui::Context<Workbench>) {
         let view = &mut workbench.terminal_view;
-        if view.ime_blur.as_ref().is_none_or(|(owner, _)| *owner != self)
-            || (window.is_window_active() && view.focus.is_focused(window))
-        {
+        // GPUI can retain the focus id after the focused pane leaves the rendered focus path.
+        // The subscription belongs to a specific window, terminal and session.
+        if view.ime_blur.as_ref().is_none_or(|(owner, _)| *owner != self) {
             return;
         }
         view.ime_blur = None;
@@ -180,11 +180,11 @@ impl InputHandler for TerminalIme {
             let view = &mut workbench.terminal_view;
             let owner = Owner { window: window.window_handle().window_id(), id: self.id, generation: self.generation };
             if composing && view.ime_blur.as_ref().is_none_or(|(current, _)| *current != owner) {
-                let blur = cx.on_blur(&view.focus, window, move |workbench, window, cx| owner.blur(workbench, window, cx));
+                let blur = cx.on_blur(&view.focus, window, move |workbench, _, cx| owner.blur(workbench, cx));
                 // GPUI delivers focus-path changes after drawing. Deactivation can be followed by reactivation before then.
                 let activation = cx.observe_window_activation(window, move |workbench, window, cx| {
                     if !window.is_window_active() {
-                        owner.blur(workbench, window, cx);
+                        owner.blur(workbench, cx);
                     }
                 });
                 view.ime_blur = Some((owner, [blur, activation]));
