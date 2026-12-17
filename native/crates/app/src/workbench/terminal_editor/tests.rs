@@ -1152,6 +1152,17 @@ fn revealing_a_terminal_in_the_main_window_preserves_auxiliary_input(cx: &mut Te
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.terminal_view.active_instance_id()), Some(other));
     gpui::VisualTestContext::from_window(target, cx).simulate_keystrokes("x");
     assert_eq!(&*received.borrow(), "x");
+
+    // Without preserveFocus the main window must also become the window receiving key events.
+    cx.update(|window, cx| {
+        assert_eq!(cx.active_window(), Some(target));
+        workbench.update(cx, |workbench, cx| show_extension_terminal(workbench, "ext-1", false, window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert_eq!(cx.active_window(), Some(window.window_handle()));
+        assert!(workbench.read(cx).terminal_view.focus.is_focused(window));
+    });
 }
 
 /// terminalService.ts `activeInstance`: a focused panel terminal takes precedence over a newly revealed editor.
