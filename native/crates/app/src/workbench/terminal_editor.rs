@@ -195,7 +195,7 @@ impl Workbench {
     pub(super) fn sync_terminal_editors(&mut self, cx: &mut Context<Self>) {
         match self.active_terminal_editor() {
             Some(id) => self.terminal_view.set_active(id),
-            None => self.terminal_view.active_editor = None,
+            None => self.terminal_view.clear_active_editor(),
         }
         let open: Vec<u32> = self.editors.all_tabs().filter_map(terminal_editor_id).collect();
         self.host.terminal_tabs = open.iter().map(|id| (self.terminal_editor_path(*id), self.terminal_editor_name(&self.terminal_editor_path(*id)))).collect();

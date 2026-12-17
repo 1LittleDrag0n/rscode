@@ -63,7 +63,7 @@ const SCROLL_WHEEL_SENSITIVITY: f32 = 50.;
 pub struct TerminalView {
     pub(super) focus: FocusHandle,
     #[cfg(target_os = "macos")]
-    ime_blur: Option<gpui::Subscription>,
+    ime_blur: Option<(ime::Owner, [gpui::Subscription; 2])>,
     pub(super) instances: Vec<TerminalInstance>,
     /// terminalService.ts `createDetachedTerminal`: read-only terminals without a process, in no group or list.
     pub(super) detached: Vec<TerminalInstance>,
@@ -323,6 +323,14 @@ impl TerminalView {
         #[cfg(target_os = "macos")]
         if let Some(instance) = self.active_instance_mut() {
             instance.reset_ime();
+        }
+    }
+
+    /// A text editor or the panel can take over without another paint of the outgoing terminal editor.
+    pub(super) fn clear_active_editor(&mut self) {
+        if self.active_editor.is_some() {
+            self.reset_ime();
+            self.active_editor = None;
         }
     }
 
@@ -644,10 +652,7 @@ impl Workbench {
 
     pub(super) fn show_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_panel_view(TERMINAL_VIEW_ID, cx);
-        if self.terminal_view.active_editor.is_some() {
-            self.terminal_view.reset_ime();
-            self.terminal_view.active_editor = None;
-        }
+        self.terminal_view.clear_active_editor();
         window.focus(&self.terminal_view.focus, cx);
         self.sync_terminals_to_host();
     }
@@ -1426,8 +1431,18 @@ impl Workbench {
 
     /// The focused terminal holds an input method's composition (`isKeyInComposition`).
     pub(super) fn terminal_composing(&self, window: &Window) -> bool {
-        cfg!(target_os = "macos") && self.terminal_view.focus.is_focused(window)
-            && self.terminal_view.active_instance_id().and_then(|id| self.terminal_view.instance(id)).is_some_and(|instance| instance.preedit().is_some())
+        #[cfg(target_os = "macos")]
+        {
+            let view = &self.terminal_view;
+            view.focus.is_focused(window) && view.active_instance_id().and_then(|id| view.instance(id)).is_some_and(|instance| {
+                instance.preedit.is_some() && view.ime_in_window(instance.id, instance.ime_generation, window)
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = window;
+            false
+        }
     }
 
     /// terminalInstance.ts `attachCustomKeyEventHandler` and xterm.js `_keyDown`: a chord in progress and the
@@ -1905,8 +1920,8 @@ impl Workbench {
         // xterm `isCursorInitialized`: no cursor until the terminal was focused, typed into or switched screens.
         let cursor_initialized = self.terminal_view.instance_mut(id).is_some_and(|instance| {
             instance.cursor_initialized |= focused || instance.term.mode().contains(TermMode::ALT_SCREEN);
-            // A detached pane installs no input handler and draws no composition, so a stale one must not hide its cursor.
-            if (!focused || detached) && instance.preedit().is_some() {
+            // A repaint in another window is not a blur. Only detached panes have no input handler at all.
+            if detached && instance.preedit().is_some() {
                 instance.reset_ime();
             }
             instance.cursor_initialized
@@ -1967,6 +1982,8 @@ impl Workbench {
         self.terminal_view.pane_bounds.insert(id, xterm_bounds);
         let sticky = self.terminal_sticky_scroll(id);
         let instance = self.terminal_view.instance(id).expect("resized above");
+        #[cfg(target_os = "macos")]
+        let focused = focused && self.terminal_view.ime_in_window(id, instance.ime_generation, window);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if focused && !detached {
             let handler = ime::TerminalIme::new(cx.weak_entity(), instance, xterm_bounds);
