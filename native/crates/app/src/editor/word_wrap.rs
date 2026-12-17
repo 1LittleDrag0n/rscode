@@ -723,6 +723,7 @@ impl OpenEditor {
         let line = &self.document().lines[segment.line];
         let byte = |column: usize| line.char_indices().nth(column).map_or(line.len(), |(byte, _)| byte);
         let (start, end) = (byte(segment.start), byte(segment.end));
+        let last = runs.last().copied();
         let mut cut = Vec::new();
         if segment.indent > 0 && let Some(&(_, color)) = runs.first() {
             cut.push((segment.indent, color));
@@ -732,6 +733,10 @@ impl OpenEditor {
             if run_end >= end {
                 break;
             }
+        }
+        // The tokenizer may stop before this segment of a long line: it keeps the last token's color.
+        if cut.is_empty() && let Some((_, color)) = last {
+            cut.push((end - start + segment.indent, color));
         }
         (text, cut)
     }
