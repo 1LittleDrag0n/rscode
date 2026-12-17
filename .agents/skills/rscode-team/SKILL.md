@@ -9,7 +9,7 @@ Read [AGENTS.md](../../../AGENTS.md). Lead the work in this thread as the [direc
 
 ## Select the Outcome
 
-Preserve the owner's scope, excluded actions, model choices and stopping point. Read the director's dispatch rules and follow the matching workflow once.
+Preserve the owner's scope, excluded actions, model choices and stopping point. Read the director's dispatch rules and follow the matching workflow once. If a delegated model becomes unavailable, use the director's [model fallback](../../profiles/director.md#model-fallback) rules.
 
 | Request | Action |
 |---|---|

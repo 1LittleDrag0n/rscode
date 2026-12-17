@@ -27,7 +27,24 @@ Describe the task in the current thread or invoke [`$rscode-team`](skills/rscode
 
 Use `bez agentów` to keep the steps local, `bez zapisu` for inspection only, or name just the roles you want. Delegation can consume provider quota. Each worker can see the assigned checkout. A read-only brief is an instruction, not a filesystem sandbox.
 
+## Model Fallback
+
+The [director](profiles/director.md#model-fallback) can replace an unavailable worker automatically when the runner allows it. The default order is another model in the same family, then the other family among GPT and Gemini. Use `bez fallbacku` to disable replacements or specify the order in the request, for example `$rscode-team Zrecenzuj diff przez Gemini 4 Neon, w razie limitu użyj GPT-6.3 Astra. Bez zapisu.`
+
 Profiles inherit the thread's model. To choose another for a run, name the role and model in the request. For a reusable default, set the profile's YAML `model`, `providerInstanceId` and optional `options` to values supported by your runner. Keep credentials and machine-specific settings out of Git.
+
+To set an ordered fallback list for a role, add `fallbacks` to its YAML header. Each entry describes one target. The director checks availability at dispatch. For example, a QA profile can prefer Gemini and allow a GPT replacement.
+
+```yaml
+role: test
+providerInstanceId: antigravity
+model: gemini-4-neon
+fallbacks:
+  - providerInstanceId: antigravity
+    model: gemini-4-carbon
+  - providerInstanceId: codex
+    model: gpt-6.3-astra
+```
 
 ## Check a Change
 
@@ -39,3 +56,6 @@ Run `bun test port/tools/ci/docs-check.test.ts` and `bun port/tools/ci/docs-chec
 | Request for issues with a PR filter | Resolve the mismatch before assigning changes. |
 | A and B share code, C has a PR, D is blocked by A, E is independent | Start A and E if capacity allows. Recheck B after A releases the file. Report C's PR. Keep D blocked while A is open, even with green CI. |
 | Resume after a pending file changed at the same commit | Repeat the affected checks. |
+| Gemini quota exhausted during a GPT and Gemini review | Try an eligible distinct Gemini model. Report incomplete coverage if none remains. |
+| A developer stops responding after editing files | Confirm termination and recover the partial work before assigning a replacement. |
+| Provider unavailable with `bez fallbacku` | Report the blocked role without starting a substitute. |
