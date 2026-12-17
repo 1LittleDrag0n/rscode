@@ -55,10 +55,11 @@ fn a_dropped_host_deactivates_before_it_exits() {
     let script = r#"sleep 30 & echo $! > "$DIR/child.pid"; [ "$(dd bs=1 skip=13 count=1 2>/dev/null | od -An -tu1)" -eq 3 ] || exit 1; sleep 1; echo deactivated > "$DIR/log""#;
     let (host, pid) = fake_host(script, &dir, GRACE_TIME);
     let grandchild: i32 = written(&dir, "child.pid").trim().parse().unwrap();
+    let reaped = host.lifetime.as_ref().unwrap().0.clone();
     let started = Instant::now();
     drop(host);
     let dropped_in = started.elapsed();
-    wait_for_exits();
+    reaped.wait_until(Instant::now() + EXIT_BOUND);
     let log = read(&dir, "log");
     let (host_alive, grandchild_alive) = (alive(pid), alive(grandchild));
     // SAFETY: ends the test's own sleep.
@@ -113,11 +114,67 @@ fn a_host_dropped_by_its_spawning_thread_keeps_its_grace_under_pdeathsig() {
         .unwrap();
     let (pid, dropped_in) = session.join().unwrap();
     let session_lived = started.elapsed();
-    wait_for_exits();
     let log = read(&dir, "log");
     let host_alive = alive(pid);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(dropped_in < Duration::from_millis(500), "the drop returned after {dropped_in:?}");
     assert!(session_lived < GRACE_TIME + KILL_WAIT + Duration::from_secs(1), "the session thread lived {session_lived:?}");
     assert_eq!((log.as_str(), host_alive), ("deactivated\n", false));
+}
+
+/// Run quit in its own app process so closing admission to new hosts cannot affect other tests.
+#[test]
+fn quit_reaps_hosts_paused_during_startup() {
+    const PHASE: &str = "RSCODE_TEST_PAUSED_HOST";
+    if let Ok(phase) = std::env::var(PHASE) {
+        let dir = test_dir("paused-launch");
+        let entry = dir.join("paused.cjs");
+        std::fs::write(&entry, r#"
+            const paused = () => require('fs').writeFileSync(process.env.MARKER, String(process.pid));
+            if (process.env.PHASE === 'connect') {
+                paused();
+            } else {
+                const socket = require('net').connect(process.env.VSCODE_EXTHOST_IPC_HOOK, () => {
+                    if (process.env.PHASE === 'ready') return paused();
+                    let received = Buffer.alloc(0);
+                    socket.on('data', chunk => {
+                        received = Buffer.concat([received, chunk]);
+                        while (received.length >= 13) {
+                            const end = 13 + received.readUInt32BE(9);
+                            if (received.length < end) break;
+                            if (received[0] === 1) paused(); // init data from the parent
+                            received = received.subarray(end);
+                        }
+                    });
+                    socket.write(Buffer.from([1,0,0,0,1,0,0,0,0,0,0,0,1,2]));
+                });
+            }
+            // The test removes its directory on failure as well, so even a regressed parent leaves no child.
+            setInterval(() => {
+                if (!require('fs').existsSync(__filename)) process.exit(1);
+            }, 100);
+        "#).unwrap();
+        let marker = dir.join("pid").to_str().unwrap().to_owned();
+        let start = std::thread::spawn(move || {
+            ExtensionHost::start(HostOptions { runtime: Runtime::Node, entry: &entry, extra_env: vec![("PHASE".into(), phase), ("MARKER".into(), marker)], extra_args: vec![], inbox: Inbox::default() }, &serde_json::json!({}))
+        });
+        let pid = written(&dir, "pid").trim().parse::<i32>().expect("paused host pid");
+        wait_for_exits();
+        let reaped = !alive(pid);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(reaped, "quit returned before reaping the paused host");
+        assert!(start.join().unwrap().is_err(), "quit cancels the startup");
+        assert!(HostLifetime::register().is_err(), "a late launch must not enter shutdown");
+        return;
+    }
+    let mut failures = Vec::new();
+    for phase in ["connect", "ready", "initialized"] {
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["exit_tests::quit_reaps_hosts_paused_during_startup", "--exact", "--nocapture"])
+            .env(PHASE, phase).output().unwrap();
+        if !result.status.success() {
+            failures.push(format!("{phase}: {}", String::from_utf8_lossy(&result.stderr)));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
 }

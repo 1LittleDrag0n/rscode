@@ -329,17 +329,23 @@ pub struct ExtensionHost {
     /// Taken by the drop's exit thread.
     child: Option<(Child, BackgroundJob)>,
     /// Set once the process was reaped; None for `silent`'s stand-in, which is not counted.
-    reaped: Option<Arc<Reaped>>,
+    lifetime: Option<HostLifetime>,
     writer: Arc<Mutex<WriterState>>,
     incoming: Receiver<Incoming>,
-    socket_path: PathBuf,
     terminated: AtomicBool,
     /// Zero for `silent`'s stand-in process, which never hears Terminate: killed on drop.
     grace: Duration,
 }
 
-/// The hosts started and not yet exited (or reaped), for `wait_for_exits`.
-static LIVE_HOSTS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+#[derive(Default)]
+struct Hosts {
+    shutting_down: bool,
+    live: usize,
+    /// During the handshake shutdown must be able to interrupt even a blocked write of init data.
+    starting: std::collections::HashMap<u32, HandshakeProcess>,
+}
+
+static HOSTS: std::sync::LazyLock<(Mutex<Hosts>, Condvar)> = std::sync::LazyLock::new(Default::default);
 
 /// One host's process reaped: set by its exit thread, waited for by the thread that spawned it.
 #[derive(Default)]
@@ -393,37 +399,97 @@ thread_local! {
     static SPAWNED: SpawnedHosts = const { SpawnedHosts(RefCell::new(Vec::new())) };
 }
 
-/// Counts a host in, for `wait_for_exits` and for the spawning thread's `SPAWNED`. Called on the thread that spawned it.
-fn host_started() -> Arc<Reaped> {
-    *LIVE_HOSTS.0.lock().unwrap() += 1;
-    let reaped = Arc::new(Reaped::default());
-    SPAWNED.with(|spawned| {
-        let mut spawned = spawned.0.borrow_mut();
-        spawned.retain(|reaped| !reaped.is_set());
-        spawned.push(reaped.clone());
-    });
-    reaped
+/// Counts one launch from before spawn through reaping, including every startup error.
+struct HostLifetime(Arc<Reaped>);
+
+impl HostLifetime {
+    fn register() -> anyhow::Result<Self> {
+        let mut hosts = HOSTS.0.lock().unwrap();
+        anyhow::ensure!(!hosts.shutting_down, "extension hosts are shutting down");
+        hosts.live += 1;
+        drop(hosts);
+        let reaped = Arc::new(Reaped::default());
+        SPAWNED.with(|spawned| {
+            let mut spawned = spawned.0.borrow_mut();
+            spawned.retain(|host| !host.is_set());
+            spawned.push(reaped.clone());
+        });
+        Ok(Self(reaped))
+    }
 }
 
-fn host_exited(reaped: &Reaped) {
-    reaped.set();
-    let mut live = LIVE_HOSTS.0.lock().unwrap();
-    *live = live.saturating_sub(1);
-    LIVE_HOSTS.1.notify_all();
+impl Drop for HostLifetime {
+    fn drop(&mut self) {
+        self.0.set();
+        HOSTS.0.lock().unwrap().live -= 1;
+        HOSTS.1.notify_all();
+    }
 }
 
-/// extensionHostStarter.ts `onWillShutdown`: the app quits only once every extension host exited or was killed, so the
-/// extensions' `deactivate` runs. The windows are gone by then; this blocks the caller (main, after the event loop)
-/// for at most `GRACE_TIME` plus the kill's wait.
+fn kill_and_wait(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+struct HandshakeProcess {
+    child: Child,
+    job: BackgroundJob,
+    incoming: Sender<Incoming>,
+}
+
+/// Owns the starting child until the final handshake message. Quit can signal the child while the
+/// launching thread is accepting, reading READY/INITIALIZED or writing init data.
+struct StartingHost {
+    pid: u32,
+}
+
+impl StartingHost {
+    fn spawn(command: &mut Command, inbox: &Inbox) -> anyhow::Result<Self> {
+        let (mut child, job) = BackgroundJob::spawn(command)?;
+        let pid = child.id();
+        let mut hosts = HOSTS.0.lock().unwrap();
+        if hosts.shutting_down {
+            drop(hosts);
+            kill_and_wait(&mut child);
+            anyhow::bail!("extension hosts are shutting down");
+        }
+        hosts.starting.insert(pid, HandshakeProcess { child, job, incoming: inbox.sender.clone() });
+        Ok(Self { pid })
+    }
+
+    fn finish(self) -> anyhow::Result<(Child, BackgroundJob)> {
+        let mut hosts = HOSTS.0.lock().unwrap();
+        anyhow::ensure!(!hosts.shutting_down, "extension hosts are shutting down");
+        let host = hosts.starting.remove(&self.pid).expect("registered starting child");
+        Ok((host.child, host.job))
+    }
+}
+
+impl Drop for StartingHost {
+    fn drop(&mut self) {
+        let child = HOSTS.0.lock().unwrap().starting.remove(&self.pid);
+        if let Some(mut host) = child {
+            kill_and_wait(&mut host.child);
+        }
+    }
+}
+
+/// extensionHostStarter.ts `onWillShutdown`: refuse new launches, cancel incomplete handshakes
+/// and wait for every registered process to be reaped, up to the shutdown bound.
 pub fn wait_for_exits() {
     let deadline = Instant::now() + EXIT_BOUND;
-    let mut live = LIVE_HOSTS.0.lock().unwrap();
-    while *live > 0 {
+    let mut hosts = HOSTS.0.lock().unwrap();
+    hosts.shutting_down = true;
+    for host in hosts.starting.values_mut() {
+        let _ = host.child.kill();
+        let _ = host.incoming.send(Incoming::Closed);
+    }
+    while hosts.live > 0 {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return;
         }
-        live = LIVE_HOSTS.1.wait_timeout(live, left).unwrap().0;
+        hosts = HOSTS.1.wait_timeout(hosts, left).unwrap().0;
     }
 }
 
@@ -475,6 +541,7 @@ impl ExtensionHost {
     /// Starts the host and completes the handshake with `init_data` (an `IExtensionHostInitData`).
     pub fn start(options: HostOptions, init_data: &serde_json::Value) -> anyhow::Result<Self> {
         check_bun_version(options.runtime)?;
+        let lifetime = HostLifetime::register()?;
         #[cfg(unix)]
         let socket_path = std::env::temp_dir().join(format!("vscode-gpui-exthost-{}-{}.sock", std::process::id(), unique()));
         // A killed earlier process with the same (reused) pid leaves its socket file; bind fails with EADDRINUSE.
@@ -496,28 +563,27 @@ impl ExtensionHost {
             .env("DO_NOT_TRACK", "1")
             .envs(options.extra_env);
         hide_console(&mut command);
-        let (mut child, job) = BackgroundJob::spawn(&mut command)?;
+        let result = Self::handshake(&mut command, &mut listener, options.inbox, init_data);
+        // The listener accepts exactly one connection. Remove its name even when spawn or the handshake failed.
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(socket_path);
+        let mut host = result?;
+        host.lifetime = Some(lifetime);
+        Ok(host)
+    }
 
-        let accepted = accept_with_timeout(&mut listener, Duration::from_secs(30)).and_then(|stream| Ok((stream.try_clone()?, stream)));
-        let (reader_stream, stream) = match accepted {
-            Ok(streams) => streams,
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-        };
-        // From here a failed handshake drops the host, which reaps the process and counts it out.
-        let reaped = Some(host_started());
-        let child = Some((child, job));
+    fn handshake(command: &mut Command, listener: &mut Listener, inbox: Inbox, init_data: &serde_json::Value) -> anyhow::Result<Self> {
+        let starting = StartingHost::spawn(command, &inbox)?;
+        let stream = accept_with_timeout(listener, Duration::from_secs(30))?;
+        let reader_stream = stream.try_clone()?;
         let writer = Arc::new(Mutex::new(WriterState { stream, outgoing_id: 0, incoming_id: 0 }));
-        let Inbox { sender, receiver: incoming } = options.inbox;
+        let Inbox { sender, receiver: incoming } = inbox;
         spawn_reader(reader_stream, writer.clone(), sender);
-
-        let host = ExtensionHost { child, reaped, writer, incoming, socket_path, terminated: AtomicBool::new(false), grace: GRACE_TIME };
+        let mut host = ExtensionHost { child: None, lifetime: None, writer, incoming, terminated: AtomicBool::new(false), grace: GRACE_TIME };
         host.expect_one_byte(MESSAGE_READY)?;
         host.send(serde_json::to_vec(init_data)?);
         host.expect_one_byte(MESSAGE_INITIALIZED)?;
+        host.child = Some(starting.finish()?);
         Ok(host)
     }
 
@@ -585,7 +651,7 @@ impl ExtensionHost {
         command.args(args).stdout(std::process::Stdio::null());
         hide_console(&mut command);
         let (child, job) = BackgroundJob::spawn(&mut command).unwrap();
-        (ExtensionHost { child: Some((child, job)), reaped: None, writer, incoming, socket_path: PathBuf::new(), terminated: AtomicBool::new(false), grace: Duration::ZERO }, peer)
+        (ExtensionHost { child: Some((child, job)), lifetime: None, writer, incoming, terminated: AtomicBool::new(false), grace: Duration::ZERO }, peer)
     }
 }
 
@@ -596,23 +662,18 @@ impl ExtensionHost {
         let writer = Arc::new(Mutex::new(WriterState { stream: stream.try_clone().unwrap(), outgoing_id: 0, incoming_id: 0 }));
         let Inbox { sender, receiver: incoming } = inbox;
         spawn_reader(stream, writer.clone(), sender);
-        let reaped = Some(host_started());
-        ExtensionHost { child: Some((child, BackgroundJob {})), reaped, writer, incoming, socket_path: PathBuf::new(), terminated: AtomicBool::new(false), grace }
+        let lifetime = Some(HostLifetime::register().unwrap());
+        ExtensionHost { child: Some((child, BackgroundJob {})), lifetime, writer, incoming, terminated: AtomicBool::new(false), grace }
     }
 }
 
 impl Drop for ExtensionHost {
     fn drop(&mut self) {
-        self.terminate();
-        let _ = std::fs::remove_file(&self.socket_path);
         let Some((mut child, job)) = self.child.take() else { return };
-        let reaped = self.reaped.take();
+        self.terminate();
+        let lifetime = self.lifetime.take();
         if self.grace.is_zero() {
-            let _ = child.kill();
-            let _ = child.wait();
-            if let Some(reaped) = reaped {
-                host_exited(&reaped);
-            }
+            kill_and_wait(&mut child);
             return;
         }
         // The window's thread (or the session's) goes on at once: the grace runs here, as the main process's
@@ -624,9 +685,7 @@ impl Drop for ExtensionHost {
                 // Closing the Windows job ends its descendants, so retain it through deactivation.
                 let _job = job;
                 reap(child, grace);
-                if let Some(reaped) = reaped {
-                    host_exited(&reaped);
-                }
+                drop(lifetime);
             })
             .expect("spawn exthost exit thread");
     }
@@ -681,7 +740,16 @@ fn write_frame(stream: &mut Stream, frame: &Frame) {
 
 #[cfg(windows)]
 fn accept_with_timeout(listener: &mut Listener, timeout: Duration) -> anyhow::Result<Stream> {
-    Ok(listener.accept(Some(timeout))?)
+    let deadline = Instant::now() + timeout;
+    loop {
+        anyhow::ensure!(!HOSTS.0.lock().unwrap().shutting_down, "extension hosts are shutting down");
+        let left = deadline.saturating_duration_since(Instant::now());
+        anyhow::ensure!(!left.is_zero(), "extension host did not connect within {timeout:?}");
+        match listener.accept(Some(left.min(Duration::from_millis(50)))) {
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {}
+            result => return Ok(result?),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -689,6 +757,7 @@ fn accept_with_timeout(listener: &mut Listener, timeout: Duration) -> anyhow::Re
     listener.set_nonblocking(true)?;
     let deadline = std::time::Instant::now() + timeout;
     loop {
+        anyhow::ensure!(!HOSTS.0.lock().unwrap().shutting_down, "extension hosts are shutting down");
         match listener.accept() {
             Ok((stream, _)) => {
                 stream.set_nonblocking(false)?;
