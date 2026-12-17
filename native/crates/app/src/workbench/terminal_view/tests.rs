@@ -546,7 +546,7 @@ fn localized_terminal_actions_keep_the_terminal_title(cx: &mut gpui::TestAppCont
 }
 
 /// macOS: the input method gets every key that only types text (Vietnamese Telex, OpenKey, Korean), as xterm.js's
-/// textarea does; the terminal keeps control keys, keys with Ctrl, Option or Cmd, and a finished task's any-key close.
+/// textarea does; an unbound Option dead key can start an accent when Option is not Meta.
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn macos_printable_keys_are_left_to_the_ime(cx: &mut gpui::TestAppContext) {
@@ -559,10 +559,10 @@ fn macos_printable_keys_are_left_to_the_ime(cx: &mut gpui::TestAppContext) {
         let event = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
         cx.update(|window, cx| window.dispatch_event(PlatformInput::KeyDown(event), cx).propagate)
     };
-    for (key, text, modifiers) in [("a", Some("a"), Modifiers::none()), ("a", Some("A"), Modifiers::shift()), ("space", Some(" "), Modifiers::none()), ("aacute", Some("á"), Modifiers::none())] {
+    for (key, text, modifiers) in [("a", Some("a"), Modifiers::none()), ("a", Some("A"), Modifiers::shift()), ("space", Some(" "), Modifiers::none()), ("aacute", Some("á"), Modifiers::none()), ("e", Some("´"), Modifiers::alt())] {
         assert!(key_down(cx, key, text, modifiers), "{key} goes on to the input method");
     }
-    for (key, text, modifiers) in [("c", Some("c"), Modifiers::control()), ("enter", None, Modifiers::none()), ("backspace", None, Modifiers::none()), ("up", None, Modifiers::none()), ("escape", None, Modifiers::none()), ("e", Some("´"), Modifiers::alt())] {
+    for (key, text, modifiers) in [("c", Some("c"), Modifiers::control()), ("enter", None, Modifiers::none()), ("backspace", None, Modifiers::none()), ("up", None, Modifiers::none()), ("escape", None, Modifiers::none()), ("space", Some(" "), Modifiers::alt())] {
         assert!(!key_down(cx, key, text, modifiers), "the terminal keeps {key}");
     }
     // A plain key bound to a command the shell does not skip is typed, as before, not left to the input method.
