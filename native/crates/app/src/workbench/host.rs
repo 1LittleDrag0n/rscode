@@ -81,16 +81,6 @@ impl Workbench {
 
     /// window.ts `vscode:showResolveShellEnvError`: the error of resolving the login shell's environment at startup.
     pub fn show_resolve_shell_env_error(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
-        // Shell resolution precedes nls::init. Translate only shellEnv.ts's two wrappers here, leaving the OS error intact.
-        let message = match message.strip_prefix("Unable to resolve your shell environment: ") {
-            Some(detail) => crate::nls::localize_args("vs/platform/shell/node/shellEnv#resolveShellEnvError", "Unable to resolve your shell environment: {0}", &[detail]),
-            None if message == "Unable to resolve your shell environment in a reasonable time. Please review your shell configuration and restart." => crate::nls::localize_key(
-                Some("vs/platform/shell/node/shellEnv#resolveShellEnvTimeout"),
-                "Unable to resolve your shell environment in a reasonable time. Please review your shell configuration and restart.",
-            )
-            .into_owned(),
-            None => message,
-        };
         let reply = self.prompt_notification(
             crate::notifications::Severity::Error,
             message,

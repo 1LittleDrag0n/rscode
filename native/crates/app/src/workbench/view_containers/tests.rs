@@ -733,3 +733,22 @@ fn a_raster_container_icon_is_read_off_the_main_thread_when_it_registers(cx: &mu
     });
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// viewsExtensionPoint.ts `isValidViewsContainer` messages.
+#[test]
+fn view_container_validation_messages_follow_the_display_language_pack() {
+    use serde_json::json;
+
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/api/browser/viewsExtensionPoint": {
+            "viewcontainer requirearray": "Ansichtscontainer müssen ein Array sein",
+            "requireidstring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein. Nur alphanumerische Zeichen, '_', und '-' sind zulässig.",
+            "requirestring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` sein",
+            "requirenonemptystring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein",
+        },
+    }));
+    assert_eq!(super::validate_view_containers(&json!({})).unwrap_err().1, "Ansichtscontainer müssen ein Array sein");
+    assert_eq!(super::validate_view_containers(&json!([{"title": "T", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `id` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein. Nur alphanumerische Zeichen, '_', und '-' sind zulässig.");
+    assert_eq!(super::validate_view_containers(&json!([{"id": "t", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `title` ist erforderlich und muss vom Typ `string` sein");
+    assert_eq!(super::validate_view_containers(&json!([{"id": "t", "title": " ", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `title` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein");
+}
