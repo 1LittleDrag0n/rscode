@@ -181,9 +181,15 @@ impl Workbench {
     /// the input has `ForceReveal`). That group becomes the active one and the terminal takes the focus, unless
     /// `preserve_focus` (`EditorActivation.PRESERVE`).
     pub(super) fn reveal_terminal_editor(&mut self, id: u32, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self.terminal_editor_path(id);
-        let editor_index = |tabs: &[OpenEditor]| tabs.iter().position(|editor| editor.document().is(TERMINAL_EDITOR_SCHEME, &path));
-        let Some((group, index)) = self.editors.group_ids_mru().into_iter().find_map(|group| Some((group, editor_index(self.editors.group_tabs(group).0)?))) else { return };
+        let groups = self.editors.group_ids_mru();
+        let Some((group, index)) = groups.iter().find_map(|&group| {
+            let index = self.editors.group_tabs(group).0.iter().position(|editor| terminal_editor_id(editor) == Some(id))?;
+            Some((group, index))
+        }) else { return };
+
+        // terminalService.ts `activeInstance`: a focused terminal takes precedence. Remember it before
+        // editors_changed selects the newly active tab. All terminals share one GPUI focus handle.
+        let focused = if preserve_focus && self.terminal_view.focus.is_focused(window) { self.terminal_view.active_instance_id() } else { None };
         if preserve_focus {
             self.with_group(group, |workbench| workbench.editors.activate(index));
         } else {
@@ -191,17 +197,31 @@ impl Workbench {
             self.editors.activate(index);
         }
         self.editors_changed(cx);
-        // mainThreadTerminalService.ts `$show` `setActiveInstance`, after `sync_terminal_editors` made the active editor's
-        // terminal the active one. Under `preserve_focus` a terminal that has the focus stays active: the terminals
-        // share one focus and the active one takes the keys.
-        if !preserve_focus || !self.terminal_view.focus.is_focused(window) {
-            self.terminal_view.set_active(id);
-        }
+
+        // A tab covered by this reveal can no longer receive input.
+        let visible = focused.filter(|&previous| {
+            if self.terminal_view.group_active_instance_id() == Some(previous) {
+                self.terminal_view_visible()
+            } else {
+                groups.iter().any(|&group| self.editors.group_active_tab(group).and_then(terminal_editor_id) == Some(previous))
+            }
+        });
+        self.terminal_view.set_active(visible.unwrap_or(id));
+        self.terminal_view.last_active_editor = Some(id);
         if !preserve_focus {
-            window.focus(&self.terminal_view.focus, cx);
+            if let Some(target) = self.group_window(group).filter(|target| *target != window.window_handle()) {
+                let focus = self.terminal_view.focus.clone();
+                cx.defer(move |cx| {
+                    let _ = target.update(cx, |_, window, cx| {
+                        window.activate_window();
+                        window.focus(&focus, cx);
+                    });
+                });
+            } else {
+                window.focus(&self.terminal_view.focus, cx);
+            }
         }
         self.sync_terminals_to_host();
-        cx.notify();
     }
 
     /// Closes every editor of `id`'s terminal, as `detachInstance` and the instance's disposal do.
@@ -225,6 +245,7 @@ impl Workbench {
             None => self.terminal_view.active_editor = None,
         }
         let open: Vec<u32> = self.editors.all_tabs().filter_map(terminal_editor_id).collect();
+        self.terminal_view.last_active_editor = self.terminal_view.last_active_editor.filter(|id| open.contains(id));
         self.host.terminal_tabs = open.iter().map(|id| (self.terminal_editor_path(*id), self.terminal_editor_name(&self.terminal_editor_path(*id)))).collect();
         let closed: Vec<u32> = self.terminal_view.editor_instances.iter().copied().filter(|id| !open.contains(id)).collect();
         let Some(main_window) = self.auxiliary_windows.main_window.filter(|_| !closed.is_empty()) else { return };
