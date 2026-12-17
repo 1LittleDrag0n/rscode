@@ -659,17 +659,36 @@ fn smooth_scrolling_preserves_alternate_screen_arrows_and_mouse_reports(cx: &mut
 #[gpui::test]
 fn a_trackpad_delta_is_added_to_the_pending_wheel_destination(cx: &mut gpui::TestAppContext) {
     let (workbench, id, cx) = terminal_with_smooth_scrolling(cx);
-    wheel(&workbench, id, -4., cx);
-    let (position, target, delta) = workbench.read_with(cx, |workbench, _| {
+    let (position, cell) = workbench.read_with(cx, |workbench, _| {
         let view = &workbench.terminal_view;
-        let cell = view.metrics.as_ref().unwrap().cell_height;
-        (view.pane_bounds[&id].center(), view.smooth_scrolling[&id].animation.to.0 as usize, -5. * cell * 40. / super::SCROLL_WHEEL_SENSITIVITY)
+        (view.pane_bounds[&id].center(), view.metrics.as_ref().unwrap().cell_height)
     });
+    // Start exactly 10 rows of motion. At a 20 px cell this is Lines(-4) followed by Pixels(-47).
+    wheel(&workbench, id, -10. * cell / super::SCROLL_WHEEL_SENSITIVITY, cx);
+    let delta = -2.9375 * cell * 40. / super::SCROLL_WHEEL_SENSITIVITY;
     cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(delta))), ..Default::default() });
     cx.run_until_parked();
-    assert_eq!(viewport_y(&workbench, id, cx), target + 5);
+    assert_eq!(viewport_y(&workbench, id, cx), 13);
     advance_scroll(128, cx);
-    assert_eq!(viewport_y(&workbench, id, cx), target + 5);
+    assert_eq!(viewport_y(&workbench, id, cx), 13);
+}
+
+#[gpui::test]
+fn an_outward_trackpad_delta_keeps_the_pending_wheel_animation_at_the_boundary(cx: &mut gpui::TestAppContext) {
+    let (workbench, id, cx) = terminal_with_smooth_scrolling(cx);
+    wheel(&workbench, id, -1000., cx);
+    let (position, bottom) = workbench.read_with(cx, |workbench, _| {
+        let view = &workbench.terminal_view;
+        (view.pane_bounds[&id].center(), view.instance(id).unwrap().term.history_size())
+    });
+    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-81.))), ..Default::default() });
+    cx.run_until_parked();
+    assert_eq!(viewport_y(&workbench, id, cx), 0);
+    advance_scroll(40, cx);
+    let middle = viewport_y(&workbench, id, cx);
+    assert!(0 < middle && middle < bottom);
+    advance_scroll(88, cx);
+    assert_eq!(viewport_y(&workbench, id, cx), bottom);
 }
 
 #[gpui::test]
