@@ -1334,6 +1334,7 @@ fn the_new_terminal_chevron_opens_the_profiles_dropdown(cx: &mut TestAppContext)
     let dir = std::env::temp_dir().join(format!("code-gpui-new-dropdown-{}", std::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
     let shell = if cfg!(windows) { format!("{}\\System32\\cmd.exe", std::env::var("windir").unwrap()) } else { "/bin/cat".to_owned() };
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.auxiliary_windows.main_window = Some(window.window_handle());
@@ -1344,7 +1345,7 @@ fn the_new_terminal_chevron_opens_the_profiles_dropdown(cx: &mut TestAppContext)
     });
     let initial_id = workbench.read_with(cx, |workbench, _| workbench.terminal_view.active_instance_id().unwrap());
     cx.run_until_parked();
-    let chevron = cx.debug_bounds("terminal-new-profile").expect("the panel shows its profile chevron");
+    let chevron = workbench.read_with(cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("terminal", "new-profile", cx));
     cx.simulate_mouse_down(chevron.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
     let actions = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("mouse down opens the dropdown").levels[0].actions.clone());
     cx.simulate_mouse_up(chevron.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
