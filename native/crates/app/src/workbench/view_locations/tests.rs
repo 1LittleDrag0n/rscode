@@ -77,7 +77,8 @@ fn move_view_lists_only_the_visible_views(cx: &mut TestAppContext) {
     let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
     // layoutActions.ts lists `visibleViewDescriptors`: Open Editors is hidden by default.
     let listed = workbench.read_with(cx, |workbench, _| {
-        workbench.views_in(EXPLORER_CONTAINER).into_iter().filter(|view| workbench.movable_view_shown(view)).map(|view| view.id).collect::<Vec<_>>()
+        let when_context = workbench.view_when_context();
+        workbench.views_in(EXPLORER_CONTAINER).into_iter().filter(|view| workbench.movable_view_shown(view, &when_context)).map(|view| view.id).collect::<Vec<_>>()
     });
     assert!(!listed.contains(&OPEN_EDITORS_VIEW), "{listed:?}");
     assert!(listed.contains(&OUTLINE_VIEW), "{listed:?}");
@@ -268,7 +269,7 @@ fn outline_moved_into_problems_lies_beside_it_in_the_bottom_panel(cx: &mut TestA
 fn a_moved_view_is_hidden_by_the_state_of_the_container_it_is_in(cx: &mut TestAppContext) {
     let profile = Arc::new(Mutex::new(Storage::in_memory()));
     let (workbench, cx) = open(profile.clone(), cx);
-    let shown = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.movable_view_shown(&workbench.movable_view(OUTLINE_VIEW).unwrap()));
+    let shown = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.movable_view_shown(&workbench.movable_view(OUTLINE_VIEW).unwrap(), &workbench.view_when_context()));
     workbench.update(cx, |workbench, cx| {
         workbench.toggle_view_visibility("explorer", OUTLINE_VIEW, cx);
         workbench.move_view_to_container(OUTLINE_VIEW, SCM_CONTAINER, cx);
@@ -519,7 +520,7 @@ fn an_activity_item_drags_as_its_icon(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(item + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.update(|window, cx| drop(window.draw(cx)));
     assert_eq!(cx.debug_bounds("dragged-composite-icon").map(|bounds| bounds.size), Some(gpui::size(gpui::px(36.), gpui::px(36.))));
-    let icon = workbench.read_with(cx, |workbench, _| workbench.codicon_svg("explorer-view-icon"));
+    let crate::workbench::view_containers::IconSvg::File(icon) = workbench.read_with(cx, |workbench, _| workbench.container_drag_icon("explorer-view-icon")) else { panic!("expected the default codicon") };
     assert!(Path::new(icon.as_ref()).exists(), "{icon} is the registered icon's codicon");
 }
 

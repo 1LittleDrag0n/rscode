@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { copyHoisted, rebuildNativeModule } from './app-files.ts';
+import { copyHoisted, rebuildNativeModule, writeDistEntry } from './app-files.ts';
 
 // A pnpm store: each package in .pnpm/<name>@<version>/node_modules/<name>, its dependencies linked beside it.
 function pnpmPackage(store: string, name: string, version: string, dependencies: Record<string, string>) {
@@ -88,4 +88,18 @@ test('rebuildNativeModule reports a prebuilt addon without binding.gyp instead o
 test('rebuildNativeModule identifies an addon outside the copied pnpm entries', async () => {
 	const file = join('app', 'extensions', 'example', 'addon.node');
 	await expect(rebuildNativeModule(file, 'app', new Map(), [])).rejects.toThrow('addon.node: not in a copied pnpm entry');
+});
+
+test('writeDistEntry gives typescript-language-features the dist/extension.js vue.volar resolves, loading out (rscode#422)', () => {
+	const extension = mkdtempSync(join(tmpdir(), 'dist-entry-'));
+	try {
+		mkdirSync(join(extension, 'out'));
+		writeFileSync(join(extension, 'out/extension.js'), 'exports.from = "out";');
+		writeDistEntry(extension);
+		// vue.volar 3.4.1 extensions/vscode/src/extension.ts `patchTypeScriptExtension` resolves this path.
+		const entry = require.resolve('./dist/extension.js', { paths: [extension] });
+		expect(require(entry).from).toBe('out');
+	} finally {
+		rmSync(extension, { recursive: true, force: true });
+	}
 });
