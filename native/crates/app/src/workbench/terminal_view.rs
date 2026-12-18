@@ -1678,7 +1678,7 @@ impl Workbench {
             })
             // dropdown.css `.monaco-dropdown-with-primary`: New Terminal and its 12px profile chevron side by side. The width is
             // fixed (22 + 16 - 3): taffy sizes a row with a negative-margin child to 0.
-            .child(div().w(px(35.)).flex_none().flex().items_center().child(self.action_bar_item(TERMINAL_VIEW_ID, "new", self.search_action("add", "workbench.action.terminal.new", true, cx).debug_selector(|| "terminal-new".into()), cx)).child(self.action_bar_item(TERMINAL_VIEW_ID, "new-profile", self.terminal_profile_chevron(foreground, Vec::new(), cx).debug_selector(|| "terminal-new-profile".into()), cx)))
+            .child(div().w(px(35.)).flex_none().flex().items_center().child(self.action_bar_item(TERMINAL_VIEW_ID, "new", self.search_action("add", "workbench.action.terminal.new", true, cx).debug_selector(|| "terminal-new".into()), cx)).child(self.action_bar_item(TERMINAL_VIEW_ID, "new-profile", self.terminal_profile_chevron(foreground, false, cx).debug_selector(|| "terminal-new-profile".into()), cx)))
             .when(show_inline_actions, |actions| {
                 // terminalView.ts `panelOnlySplitAction`: only the view title forces Split into the panel.
                 let hover = self.color("toolbar.hoverBackground");
@@ -1762,9 +1762,9 @@ impl Workbench {
     }
 
     /// terminalView.ts's `DropdownWithPrimaryActionViewItem` dropdown: the chevron opens `getTerminalActionBarArgs`'s menu.
-    pub(super) fn terminal_profile_chevron(&self, foreground: gpui::Rgba, args: Vec<Value>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn terminal_profile_chevron(&self, foreground: gpui::Rgba, in_editor: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let hover = self.color("toolbar.hoverBackground");
-        let editor = super::terminal_editor::profile_location_is_editor(&args);
+        let bounds = self.terminal_view.profile_chevron_bounds[usize::from(in_editor)].clone();
         // dropdown.css: the 16x22 chevron overlaps the primary action by 3px (`margin-left: -3px`).
         self.icon("chevron-down", 16., 12., foreground)
             .h(px(22.))
@@ -1774,22 +1774,29 @@ impl Workbench {
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|action| action.bg(hover))
-            .child(super::output_view::bounds_tracker(self.terminal_view.profile_chevron_bounds[editor as usize].clone()))
-            .on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
+            .child(super::output_view::bounds_tracker(bounds))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                workbench.show_terminal_new_dropdown(editor, window, cx);
+                workbench.show_terminal_new_dropdown(in_editor, window, cx);
+            }))
+            // Enter and Space on the focused item: gpui's keyboard click.
+            .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if event.is_keyboard() {
+                    workbench.show_terminal_new_dropdown(in_editor, window, cx);
+                }
             }))
     }
 
     /// terminalMenus.ts `getTerminalActionBarArgs`: New Terminal, New Terminal Window and Split Terminal, a create item
     /// per profile, their split items in a submenu, then `MenuId.TerminalNewDropdownContext`. In a terminal editor the
     /// profiles open in the active group and split to the side group.
-    fn show_terminal_new_dropdown(&mut self, editor: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_terminal_new_dropdown(&mut self, editor: bool, window: &mut Window, cx: &mut Context<Self>) {
         let command = |id: &str, key: &str, english: &str| MenuAction::Command { id: format!("workbench.action.terminal.{id}"), title: crate::nls::localize_key(Some(key), english).into_owned(), enabled: true, checked: false, alt: None };
         let mut actions = vec![
-            command("new", "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.new", "New Terminal"),
-            command("newInNewWindow", "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.newInNewWindow", "New Terminal Window"),
-            command("split", "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.split", "Split Terminal"),
+            command("new", "vs/workbench/contrib/terminal/common/terminalStrings#terminal.new", "New Terminal"),
+            command("newInNewWindow", "vs/workbench/contrib/terminal/common/terminalStrings#newInNewWindow", "New Terminal Window"),
+            command("split", "vs/workbench/contrib/terminal/common/terminalStrings#splitTerminal", "Split Terminal"),
             MenuAction::Separator,
         ];
         let mut picks: Vec<ProfilePick> = self.terminal_profiles().into_iter().filter(|profile| !profile.auto_detected).map(ProfilePick::Shell).collect();
@@ -1809,7 +1816,13 @@ impl Workbench {
             false => std::rc::Rc::new(|workbench, window, cx| workbench.create_terminal(None, true, window, cx)),
         };
         runs.insert("workbench.action.terminal.split".into(), split);
+        let mut keybindings = HashMap::new();
         for (index, pick) in picks.into_iter().enumerate() {
+            // Upstream gives named shell actions the public command ids; contributed actions have their own ids.
+            if matches!(pick, ProfilePick::Shell(_)) {
+                keybindings.insert(format!("{PROFILE_CREATE_ITEM}{index}"), "workbench.action.terminal.newWithProfile".into());
+                keybindings.insert(format!("{PROFILE_SPLIT_ITEM}{index}"), "workbench.action.terminal.split".into());
+            }
             let (create, split): (super::context_menu::ItemRun, super::context_menu::ItemRun) = match (pick, editor) {
                 (ProfilePick::Shell(profile), true) => {
                     let side = profile.clone();
@@ -1828,7 +1841,7 @@ impl Workbench {
                 // `TerminalLocation.Editor` and `SIDE_GROUP` from an editor, `TerminalLocation.Panel` and `splitActiveTerminal` from the panel.
                 (ProfilePick::Contributed(profile), editor) => {
                     let (location, split_location) = match editor {
-                        true => (json!(2), json!({ "viewColumn": -2 })),
+                        true => (json!({ "viewColumn": -1 }), json!({ "viewColumn": -2 })),
                         false => (json!(1), json!({ "splitActiveTerminal": true })),
                     };
                     let split_profile = profile.clone();
@@ -1842,7 +1855,7 @@ impl Workbench {
             runs.insert(format!("{PROFILE_SPLIT_ITEM}{index}"), split);
         }
         let anchor = self.terminal_view.profile_chevron_bounds[editor as usize].get();
-        self.show_dropdown_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+        self.show_context_menu_with_keybindings(actions, &keybindings, &context, anchor, Vec::new(), window, cx);
         if let Some(menu) = self.context_menu.as_mut() {
             menu.item_runs = runs;
         }
