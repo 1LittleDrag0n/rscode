@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
-use futures::channel::mpsc::UnboundedReceiver;
 use futures::channel::oneshot;
 use ghostty_vt::{Config, CursorShape, CursorStyle, Scroll, SelectionType, Side, TermMode};
 use gpui::{Bounds, ClipboardItem, Context, Div, ExternalPaths, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
@@ -34,6 +33,8 @@ use crate::menus::{MenuAction, MenuId};
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput, Severity};
 use crate::terminal::colors::TerminalColors;
 use crate::terminal::environment_collection::EnvironmentCollections;
+use crate::terminal::PtyReceiver;
+use crate::terminal::flow_control::FlowControl;
 use crate::terminal::keys::{self, KeyResult};
 use crate::terminal::mouse::{self, MouseAction};
 use crate::terminal::profiles::{self, Profile};
@@ -772,6 +773,7 @@ impl Workbench {
 
     /// terminalInstance.ts `reuseTerminal` of a task terminal: `launch` runs in it, after `initial_text`.
     pub(super) fn reuse_terminal(&mut self, id: u32, mut launch: ShellLaunchConfig, initial_text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_terminal_notifications(id, window, cx);
         self.prepare_terminal_launch(&mut launch);
         let colors = TerminalColors::new(&self.theme);
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
@@ -925,37 +927,37 @@ impl Workbench {
     }
 
     /// The PTY's output reaches the instance in the order it was read; the exit follows the last read.
-    fn pump_terminal_events(&mut self, id: u32, mut receiver: UnboundedReceiver<PtyEvent>, window: &mut Window, cx: &mut Context<Self>) {
+    fn pump_terminal_events(&mut self, id: u32, mut receiver: PtyReceiver, window: &mut Window, cx: &mut Context<Self>) {
         // The pty-read thread would wake this task off the test scheduler's thread, which aborts `cargo test`.
         if cfg!(test) {
             return;
         }
         cx.spawn_in(window, async move |workbench, cx| {
-            let mut next = receiver.next().await;
+            let mut next = receiver.events.next().await;
             while let Some(first) = next {
                 let mut pending = None;
-                let events = pty_turn::ready(first, || receiver.try_recv().ok(), &mut pending);
-                let handled = workbench.update_in(cx, |workbench, window, cx| workbench.terminal_events(id, events, window, cx));
+                let events = pty_turn::ready(first, || receiver.events.try_recv().ok(), &mut pending);
+                let handled = workbench.update_in(cx, |workbench, window, cx| workbench.terminal_events(id, events, &receiver.flow, window, cx));
                 if !matches!(handled, Ok(true)) {
                     break;
                 }
                 // Include output that arrived while finishing the update. Never delay a lone echo
                 // or poll an idle terminal; only a ready backlog needs a scheduler handoff.
-                next = match pending.or_else(|| receiver.try_recv().ok()) {
+                next = match pending.or_else(|| receiver.events.try_recv().ok()) {
                     Some(event) => {
                         pty_turn::yield_once().await;
                         Some(event)
                     }
-                    None => receiver.next().await,
+                    None => receiver.events.next().await,
                 };
             }
         })
         .detach();
     }
 
-    /// Returns false once the instance is gone.
-    fn terminal_events(&mut self, id: u32, events: impl Iterator<Item = PtyEvent>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.terminal_view.instance(id).is_none() {
+    /// Stop the pump on exit or when this id no longer belongs to the same launch.
+    fn terminal_events(&mut self, id: u32, events: impl Iterator<Item = PtyEvent>, flow_control: &FlowControl, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.terminal_view.instance(id).is_some_and(|instance| instance.owns_pty(flow_control)) {
             return false;
         }
         let colors = TerminalColors::new(&self.theme);
@@ -965,6 +967,7 @@ impl Workbench {
             match event {
                 PtyEvent::Data(bytes) => {
                     let (changed, redraw) = self.apply_terminal_data(id, &bytes, &colors, &auto_replies, window, cx);
+                    flow_control.ack(bytes.len());
                     redraw_all |= redraw;
                     if changed {
                         self.sync_terminal_suggest(id, window, cx);
@@ -1078,6 +1081,7 @@ impl Workbench {
     /// terminalGroup.ts `_onInstanceDisposed`: the next pane of the group becomes active; an empty group goes, and
     /// with it the view when it was the last one and `terminal.integrated.hideOnLastClosed` is on.
     pub(super) fn dispose_terminal(&mut self, id: u32, exit_reason: u8, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_terminal_notifications(id, window, cx);
         let view = &mut self.terminal_view;
         let had_focus = view.focus.is_focused(window);
         let Some(index) = view.instances.iter().position(|instance| instance.id == id) else { return };
