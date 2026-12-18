@@ -1037,6 +1037,54 @@ fn localized_terminal_actions_keep_the_terminal_title(cx: &mut gpui::TestAppCont
     });
 }
 
+fn shell_profile(name: &str) -> super::ProfilePick {
+    super::ProfilePick::Shell(crate::terminal::profiles::Profile {
+        name: name.into(),
+        path: name.into(),
+        args: Vec::new(),
+        env: Default::default(),
+        icon: None,
+        color: None,
+        override_name: false,
+        auto_detected: false,
+        is_from_path: false,
+    })
+}
+
+fn contributed_profile(extension_id: &str, title: &str) -> super::ProfilePick {
+    super::ProfilePick::Contributed(super::ContributedProfile { extension_id: extension_id.into(), id: title.into(), title: title.into(), icon: None, color: None })
+}
+
+fn dropdown_items(actions: &[crate::menus::MenuAction]) -> Vec<String> {
+    actions
+        .iter()
+        .map(|action| match action {
+            crate::menus::MenuAction::Command { id, title, .. } => format!("{id} {title}"),
+            crate::menus::MenuAction::Separator => "-".into(),
+            crate::menus::MenuAction::Submenu { title, .. } => title.clone(),
+        })
+        .collect()
+}
+
+/// terminalMenus.ts `getTerminalActionBarArgs`: a create item and a split item per profile, the default one marked.
+#[test]
+fn the_new_terminal_dropdown_lists_each_profile_to_create_and_split() {
+    let picks = [shell_profile("bash"), shell_profile("zsh\t"), contributed_profile("ms-python.python", "Python")];
+    let (create, split) = super::profile_dropdown_actions(&picks, "bash");
+    assert_eq!(dropdown_items(&create), ["workbench.action.terminal.newWithProfile/0 bash (Default)", "workbench.action.terminal.newWithProfile/1 zsh", "workbench.action.terminal.newWithProfile/2 Python"]);
+    assert_eq!(dropdown_items(&split), ["workbench.action.terminal.split/0 bash (Default)", "workbench.action.terminal.split/1 zsh", "workbench.action.terminal.split/2 Python"]);
+}
+
+/// `splitProfiles` and `splitContributedProfiles`: the AI profiles come first, a separator after them only in the
+/// create items.
+#[test]
+fn the_new_terminal_dropdown_puts_ai_profiles_first() {
+    let picks = [shell_profile("bash"), shell_profile("Copilot CLI"), contributed_profile("anthropic.claude-code", "Agent"), contributed_profile("ms-python.python", "Python")];
+    let (create, split) = super::profile_dropdown_actions(&picks, "");
+    assert_eq!(dropdown_items(&create), ["workbench.action.terminal.newWithProfile/1 Copilot CLI", "workbench.action.terminal.newWithProfile/2 Agent", "-", "workbench.action.terminal.newWithProfile/0 bash", "workbench.action.terminal.newWithProfile/3 Python"]);
+    assert_eq!(dropdown_items(&split), ["workbench.action.terminal.split/1 Copilot CLI", "workbench.action.terminal.split/2 Agent", "workbench.action.terminal.split/0 bash", "workbench.action.terminal.split/3 Python"]);
+}
+
 /// DEC mode 2026 synchronized output holds the previous viewport across partial chunks, skips redundant
 /// terminal repaints while held, paints immediately when `?2026l` arrives (or when back-to-back frames
 /// complete in one chunk), and falls back to releasing the hold after 1 second if `?2026l` never arrives.
