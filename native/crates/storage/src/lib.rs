@@ -59,7 +59,8 @@ impl Storage {
             Err(error) => {
                 eprintln!("[storage {}] open(): {error}", path.display());
                 storage.in_memory_fallback = true;
-                storage.opened_busy = error.downcast_ref::<rusqlite::Error>().is_some_and(is_busy_error);
+                storage.opened_busy = error.downcast_ref::<rusqlite::Error>().is_some_and(is_busy_error)
+                    || error.downcast_ref::<std::io::Error>().is_some_and(|err| err.kind() == std::io::ErrorKind::WouldBlock);
             }
         }
         storage
@@ -262,7 +263,7 @@ fn lock_file(path: &Path) -> std::io::Result<fs::File> {
 
 fn shared_lease(path: &Path) -> std::io::Result<fs::File> {
     let lease = lock_file(&path.with_added_extension("lock"))?;
-    lease.lock_shared()?;
+    lease.try_lock_shared().map_err(std::io::Error::from)?;
     Ok(lease)
 }
 
@@ -290,7 +291,7 @@ fn connect(path: &Path, timeout: Duration) -> Result<OpenDatabase, Box<dyn Error
         Err(fs::TryLockError::WouldBlock) => (),
         Err(fs::TryLockError::Error(error)) => return Err(error.into()),
     }
-    lease.lock_shared()?;
+    lease.try_lock_shared().map_err(std::io::Error::from)?;
     let (connection, items) = do_connect(path, timeout)?;
     Ok((connection, items, lease))
 }
@@ -384,7 +385,11 @@ fn text(value: ValueRef) -> String {
 fn backup(connection: &Connection, path: &Path) -> Result<(), Box<dyn Error>> {
     // Serialize snapshot creation and publication so an older snapshot cannot publish last.
     let publisher = lock_file(&path.with_added_extension("backup.lock"))?;
-    publisher.lock()?;
+    match publisher.try_lock() {
+        Ok(()) => (),
+        Err(fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
     let temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
     connection.backup(rusqlite::MAIN_DB, temporary.path(), rusqlite::backup::NO_PROGRESS)?;
     // A snapshot of a WAL database can inherit WAL mode. Make the published file readable without sidecars.
@@ -697,6 +702,56 @@ mod tests {
         expected_live.insert("fallback".into(), "in-memory".into());
         assert_eq!(read_file_items(&path), expected_live);
         assert_eq!(read_file_items(&backup_path(&path)), expected_live);
+    }
+
+    #[test]
+    fn recovery_lock_allows_busy_open_and_replays_queued_write() {
+        let dir = test_dir("contended-recovery-lock");
+        let path = dir.join("state.vscdb");
+        let lease = lock_file(&path.with_added_extension("lock")).unwrap();
+        lease.lock().unwrap();
+        let (opened, ready) = std::sync::mpsc::channel();
+        let (release, closing) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let path = &path;
+            scope.spawn(move || {
+                let mut storage = Storage::open(path);
+                storage.set("pending", "value".into());
+                opened.send(()).unwrap();
+                closing.recv().unwrap();
+                drop(storage);
+            });
+            let result = ready.recv_timeout(Duration::from_secs(2));
+            drop(lease);
+            release.send(()).unwrap();
+            result.unwrap();
+        });
+        assert_eq!(read_item(&path, "pending").as_deref(), Some("value"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn backup_lock_allows_close_and_preserves_last_snapshot() {
+        let dir = test_dir("contended-backup-lock");
+        let path = dir.join("state.vscdb");
+        Storage::open(&path).set("value", "previous".into());
+        let mut storage = Storage::open(&path);
+        storage.set("value", "current".into());
+        let publisher = lock_file(&path.with_added_extension("backup.lock")).unwrap();
+        publisher.lock().unwrap();
+        let (closed, finished) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                drop(storage);
+                closed.send(()).unwrap();
+            });
+            let result = finished.recv_timeout(Duration::from_secs(2));
+            drop(publisher);
+            result.unwrap();
+        });
+        assert_eq!(read_item(&path, "value").as_deref(), Some("current"));
+        assert_eq!(read_item(&backup_path(&path), "value").as_deref(), Some("previous"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
