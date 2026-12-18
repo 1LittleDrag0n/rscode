@@ -291,6 +291,35 @@ fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAp
         cx.simulate_mouse_up(to, MouseButton::Left, plain);
         assert_eq!(reports.each_ref().map(|count| count.replace(0)), [3, 0, 0], "the first new real gesture after {hide} reaches the PTY");
     }
+
+    run("workbench.action.files.newUntitledFile", cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+    cx.simulate_mouse_down(from, MouseButton::Left, shift);
+    cx.simulate_mouse_move(to, MouseButton::Left, shift);
+    run("workbench.action.terminal.moveToEditor", cx);
+    let (from, to) = workbench.read_with(cx, |w, _| {
+        let id = ids[0];
+        let width = w.terminal_view.pane_metrics(id).unwrap().cell_width;
+        let from = super::grid::grid_origin(w.terminal_view.pane_bounds[&id], w.terminal_view.instance(id).unwrap()) + point(px(width / 4.), px(1.));
+        (from, from + point(px(width * 2.), px(0.)))
+    });
+    cx.simulate_mouse_up(to, MouseButton::Left, shift);
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("unchanged"), "moving the instance does not move the gesture");
+
+    cx.simulate_mouse_down(from, MouseButton::Left, shift);
+    cx.simulate_mouse_move(to, MouseButton::Left, shift);
+    run("workbench.action.previousEditorInGroup", cx);
+    assert_eq!(workbench.read_with(cx, |w, _| w.active_terminal_editor()), None);
+    cx.simulate_mouse_up(outside, MouseButton::Left, shift);
+    run("workbench.action.nextEditorInGroup", cx);
+    cx.simulate_mouse_down(outside, MouseButton::Left, plain);
+    cx.simulate_mouse_up(outside, MouseButton::Left, plain);
+    assert_eq!(workbench.read_with(cx, |w, _| w.active_terminal_editor()), Some(ids[0]), "the editor terminal was visible on the new click");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("unchanged"), "the unrelated click cannot copy an old gesture");
+    cx.simulate_mouse_down(from, MouseButton::Left, plain);
+    cx.simulate_mouse_move(to, MouseButton::Left, plain);
+    cx.simulate_mouse_up(to, MouseButton::Left, plain);
+    assert_eq!(reports.each_ref().map(|count| count.get()), [3, 0, 0]);
 }
 
 /// Presses at `from`, drags to the middle of the editor area above the panel and releases there. gpui starts a drag

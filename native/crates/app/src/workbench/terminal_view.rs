@@ -390,6 +390,10 @@ impl TerminalView {
 
     /// `terminalGroupService.removeInstance`: the pane leaves its group, and an emptied group goes.
     pub(super) fn remove_from_groups(&mut self, id: u32) {
+        // Moving the terminal to the editor keeps the id, but not the pane that owns the gesture.
+        if self.selecting == SelectionDrag::Active(id) {
+            self.selecting = SelectionDrag::Canceled;
+        }
         let previous = self.active_instance_id();
         for group in &mut self.groups {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
@@ -669,6 +673,13 @@ impl Workbench {
     /// `isViewVisible(TERMINAL_VIEW_ID)`: the panel shows the Terminal view.
     pub(crate) fn terminal_view_visible(&self) -> bool {
         self.panel_view_visible(TERMINAL_VIEW_ID)
+    }
+
+    /// A new left press ends the old gesture even if its release never reached a terminal pane.
+    pub(super) fn cancel_terminal_selection_on_press(&mut self, button: MouseButton) {
+        if button == MouseButton::Left && matches!(self.terminal_view.selecting, SelectionDrag::Active(_)) {
+            self.terminal_view.selecting = SelectionDrag::Canceled;
+        }
     }
 
     /// The panel and its current group determine visibility, not keyboard focus or window activation.
