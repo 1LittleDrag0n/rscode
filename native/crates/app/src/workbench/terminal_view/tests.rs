@@ -212,8 +212,8 @@ fn osc99_pending_notifications_do_not_follow_a_reused_terminal(cx: &mut gpui::Te
 fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAppContext) {
     use gpui::{Modifiers, MouseButton, point};
     let (workbench, cx) = workbench_with_terminals(0, cx);
-    let reports: [_; 2] = std::array::from_fn(|_| std::rc::Rc::new(std::cell::Cell::new(0)));
-    let ids: [_; 2] = workbench.update_in(cx, |w, window, cx| {
+    let reports: [_; 3] = std::array::from_fn(|_| std::rc::Rc::new(std::cell::Cell::new(0)));
+    let ids: [_; 3] = workbench.update_in(cx, |w, window, cx| {
         {
             let mut settings = w.settings.lock().unwrap();
             settings.configuration.local_user.set_value("terminal.integrated.copyOnSelection", true.into());
@@ -221,18 +221,19 @@ fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAp
         }
         let mut split_from = None;
         let ids = std::array::from_fn(|pane| {
-            let id = w.add_terminal(crate::terminal::ShellLaunchConfig { extension_pty: true, ..Default::default() }, split_from, window, cx);
+            let id = w.add_terminal(crate::terminal::ShellLaunchConfig { extension_pty: true, ..Default::default() }, split_from.filter(|_| pane == 1), window, cx);
             split_from = Some(id);
             let reports = reports[pane].clone();
             w.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |_| reports.set(reports.get() + 1)));
             w.terminal_data(id, b"abcdef\r\n123456\x1b[?1002h\x1b[?1006h", window, cx);
             id
         });
+        w.terminal_view.set_active(ids[0]);
         w.show_terminal_tab(window, cx);
         ids
     });
     cx.run_until_parked();
-    let grids = workbench.read_with(cx, |w, _| ids.map(|id| (super::grid::grid_origin(w.terminal_view.pane_bounds[&id], w.terminal_view.instance(id).unwrap()), w.terminal_view.pane_metrics(id).unwrap())));
+    let grids = workbench.read_with(cx, |w, _| [ids[0], ids[1]].map(|id| (super::grid::grid_origin(w.terminal_view.pane_bounds[&id], w.terminal_view.instance(id).unwrap()), w.terminal_view.pane_metrics(id).unwrap())));
     let cell = |pane: usize, col: f32, row: f32| {
         let (origin, metrics) = &grids[pane];
         *origin + point(px((col + 0.25) * metrics.cell_width), px(row * metrics.cell_height + 1.))
@@ -240,12 +241,12 @@ fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAp
     let plain = Modifiers::none();
     let shift = Modifiers::shift();
     for (pane, modifiers, col, row, release_in_other_pane, text, counts) in [
-        (0, plain, 0., 0., false, None, [3, 0]),
-        (0, shift, 0., 0., true, Some("ab"), [0, 0]),
-        (0, plain, 0., 0., false, None, [3, 0]),
-        (0, shift, 2., 0., false, Some("cd"), [0, 0]),
-        (0, Modifiers { alt: true, ..shift }, 1., 1., false, Some("bc\n23"), [0, 0]),
-        (1, plain, 0., 0., false, None, [0, 3]),
+        (0, plain, 0., 0., false, None, [3, 0, 0]),
+        (0, shift, 0., 0., true, Some("ab"), [0; 3]),
+        (0, plain, 0., 0., false, None, [3, 0, 0]),
+        (0, shift, 2., 0., false, Some("cd"), [0; 3]),
+        (0, Modifiers { alt: true, ..shift }, 1., 1., false, Some("bc\n23"), [0; 3]),
+        (1, plain, 0., 0., false, None, [0, 3, 0]),
     ] {
         let end = cell(pane, col + 2., row);
         cx.simulate_mouse_down(cell(pane, col, 0.), MouseButton::Left, modifiers);
@@ -261,6 +262,20 @@ fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAp
             assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), text);
         }
     }
+
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+    cx.simulate_mouse_down(cell(0, 0., 0.), MouseButton::Left, shift);
+    cx.simulate_mouse_move(cell(0, 2., 0.), MouseButton::Left, shift);
+    workbench.update_in(cx, |w, window, cx| w.execute_command("workbench.action.terminal.focusNext", Vec::new(), window, cx));
+    cx.run_until_parked();
+    let next = workbench.read_with(cx, |w, _| w.terminal_view.pane_bounds[&ids[2]].center());
+    cx.simulate_mouse_move(next, MouseButton::Left, shift);
+    cx.simulate_mouse_up(next, MouseButton::Left, shift);
+    workbench.update_in(cx, |w, window, cx| w.execute_command("workbench.action.terminal.focusPrevious", Vec::new(), window, cx));
+    cx.run_until_parked();
+    cx.simulate_mouse_up(point(px(512.), px(48.)), MouseButton::Left, plain);
+    assert_eq!(reports.each_ref().map(|count| count.get()), [0; 3], "the newly visible terminal did not receive an orphaned drag or release");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("unchanged"), "the hidden selection cannot copy on a later release");
 }
 
 /// Presses at `from`, drags to the middle of the editor area above the panel and releases there. gpui starts a drag

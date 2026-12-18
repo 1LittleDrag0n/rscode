@@ -72,6 +72,14 @@ struct TerminalSmoothScroll {
     _frames: gpui::Task<()>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectionDrag {
+    Idle,
+    Active(u32),
+    /// The owner went away; the rest of the local gesture must not reach a PTY.
+    Canceled,
+}
+
 pub struct TerminalView {
     pub(super) focus: FocusHandle,
     #[cfg(target_os = "macos")]
@@ -102,8 +110,8 @@ pub struct TerminalView {
     /// The tab row under the pointer, whose inline actions show: gpui `group_hover` toggling their display panics.
     tab_hovered: Option<u32>,
     tabs_sash: tabs_sash::TabsSash,
-    /// The instance a left button drag selects in.
-    selecting: Option<u32>,
+    /// The local left-button gesture, including an owner that disappeared while dragging.
+    selecting: SelectionDrag,
     /// The wheel's fraction of a line not scrolled yet.
     scroll_remainder: f32,
     /// The running `terminal.integrated.smoothScrolling` animations, one per instance.
@@ -252,7 +260,7 @@ impl TerminalView {
             scrollbar_drag: None,
             tab_hovered: None,
             tabs_sash: Default::default(),
-            selecting: None,
+            selecting: SelectionDrag::Idle,
             scroll_remainder: 0.,
             smooth_scrolling: HashMap::new(),
             title_polling: false,
@@ -375,13 +383,32 @@ impl TerminalView {
         for (group_index, group) in self.groups.iter_mut().enumerate() {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
                 group.active = index;
-                self.active_group = group_index;
+                self.set_active_group(group_index);
+                break;
             }
+        }
+    }
+
+    fn set_active_group(&mut self, group: usize) {
+        if self.active_group != group {
+            self.cancel_panel_selection();
+            self.active_group = group;
+        }
+    }
+
+    fn cancel_panel_selection(&mut self) {
+        if let SelectionDrag::Active(id) = self.selecting
+            && self.groups.get(self.active_group).is_some_and(|group| group.instances.contains(&id))
+        {
+            self.selecting = SelectionDrag::Canceled;
         }
     }
 
     /// `terminalGroupService.removeInstance`: the pane leaves its group, and an emptied group goes.
     pub(super) fn remove_from_groups(&mut self, id: u32) {
+        if self.selecting == SelectionDrag::Active(id) {
+            self.selecting = SelectionDrag::Canceled;
+        }
         let previous = self.active_instance_id();
         for group in &mut self.groups {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
@@ -411,7 +438,7 @@ impl TerminalView {
             self.reset_ime();
         }
         self.groups.push(Group { instances: vec![id], active: 0 });
-        self.active_group = self.groups.len() - 1;
+        self.set_active_group(self.groups.len() - 1);
     }
 
     /// terminalTabbedView.ts `_shouldShowTabs`.
@@ -628,7 +655,7 @@ impl Workbench {
                 let view = &mut workbench.terminal_view;
                 if view.groups.len() > 1 {
                     view.reset_ime();
-                    view.active_group = (view.active_group as isize + step).rem_euclid(view.groups.len() as isize) as usize;
+                    view.set_active_group((view.active_group as isize + step).rem_euclid(view.groups.len() as isize) as usize);
                 }
                 workbench.open_terminal_view(window, cx);
                 Outcome::done()
@@ -703,6 +730,7 @@ impl Workbench {
 
     /// `viewsService.closeView(TERMINAL_VIEW_ID)`: the terminals keep running.
     pub(super) fn close_terminal_view(&mut self, cx: &mut Context<Self>) {
+        self.terminal_view.cancel_panel_selection();
         if self.terminal_view.active_editor.is_none() {
             self.terminal_view.reset_ime();
         }
@@ -829,7 +857,7 @@ impl Workbench {
                     let parent = group.instances.iter().position(|&instance| Some(instance) == split_from).expect("the group holds the parent");
                     group.instances.insert(parent + 1, id);
                     group.active = parent + 1;
-                    view.active_group = index;
+                    view.set_active_group(index);
                 }
                 None => view.add_group(id),
             }
@@ -1975,7 +2003,7 @@ impl Workbench {
             .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, window, cx| workbench.terminal_mouse_move(id, event, window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.terminal_mouse_up(id, event, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _: &MouseUpEvent, window, cx| {
-                if workbench.terminal_view.selecting == Some(id) {
+                if workbench.terminal_view.selecting == SelectionDrag::Active(id) {
                     // Keep ownership through bubbling so a different pane does not send an unpaired mouse-up.
                     cx.defer_in(window, move |workbench, _, cx| workbench.finish_terminal_selection(id, cx));
                 }
@@ -2199,7 +2227,7 @@ impl Workbench {
         window.focus(&self.terminal_view.focus, cx);
         cx.stop_propagation();
         if event.button == MouseButton::Left {
-            self.terminal_view.selecting = None;
+            self.terminal_view.selecting = SelectionDrag::Idle;
         }
         // xterm.js SelectionService.shouldForceSelection: Shift outside macOS, the configured Option gesture on macOS.
         let force_selection = if cfg!(target_os = "macos") {
@@ -2259,15 +2287,15 @@ impl Workbench {
             instance.start_selection(kind, row, column, side);
         }
         if event.button == MouseButton::Left {
-            self.terminal_view.selecting = Some(id);
+            self.terminal_view.selecting = SelectionDrag::Active(id);
         }
         self.sync_terminals_to_host();
         cx.notify();
     }
 
     fn terminal_mouse_move(&mut self, id: u32, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let selection_owner = self.terminal_view.selecting.filter(|_| event.pressed_button == Some(MouseButton::Left));
-        if selection_owner.is_some_and(|owner| owner != id) {
+        let selecting = if event.pressed_button == Some(MouseButton::Left) { self.terminal_view.selecting } else { SelectionDrag::Idle };
+        if selecting != SelectionDrag::Idle && selecting != SelectionDrag::Active(id) {
             return;
         }
         let (Some(bounds), Some(metrics)) = (self.terminal_view.pane_bounds.get(&id).copied(), self.terminal_view.pane_metrics(id)) else { return };
@@ -2283,7 +2311,7 @@ impl Workbench {
             self.terminal_link_hover(id, row, column, event.modifiers, window, cx);
         }
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
-        if selection_owner.is_some() {
+        if selecting == SelectionDrag::Active(id) {
             instance.extend_selection(row, column, side);
             return cx.notify();
         }
@@ -2302,10 +2330,10 @@ impl Workbench {
     }
 
     fn finish_terminal_selection(&mut self, id: u32, cx: &mut Context<Self>) {
-        if self.terminal_view.selecting != Some(id) {
+        if self.terminal_view.selecting != SelectionDrag::Active(id) {
             return;
         }
-        self.terminal_view.selecting = None;
+        self.terminal_view.selecting = SelectionDrag::Idle;
         if self.setting("terminal.integrated.copyOnSelection") == true
             && let Some(text) = self.terminal_view.instance(id).and_then(TerminalInstance::selection_text)
         {
@@ -2315,8 +2343,13 @@ impl Workbench {
     }
 
     fn terminal_mouse_up(&mut self, id: u32, event: &MouseUpEvent, cx: &mut Context<Self>) {
-        if self.terminal_view.selecting.is_some() {
-            return self.finish_terminal_selection(id, cx);
+        match self.terminal_view.selecting {
+            SelectionDrag::Idle => {}
+            SelectionDrag::Active(_) => return self.finish_terminal_selection(id, cx),
+            SelectionDrag::Canceled => {
+                self.terminal_view.selecting = SelectionDrag::Idle;
+                return;
+            }
         }
         let (Some(bounds), Some(metrics)) = (self.terminal_view.pane_bounds.get(&id).copied(), self.terminal_view.pane_metrics(id)) else { return };
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
