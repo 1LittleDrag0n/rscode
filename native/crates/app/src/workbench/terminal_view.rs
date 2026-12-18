@@ -522,7 +522,8 @@ impl Workbench {
         });
         // terminalActions.ts `ConfigureTerminalSettings`: the settings editor filtered to the terminal's settings.
         self.commands.register("workbench.action.terminal.openSettings", |workbench, _, window, cx| {
-            workbench.execute_command("workbench.action.openSettings", vec![json!("@feature:terminal")], window, cx)
+            workbench.open_settings_editor(Some("@feature:terminal".into()), None, window, cx);
+            Outcome::done()
         });
         self.commands.register("workbench.action.terminal.selectDefaultShell", |workbench, _, window, cx| {
             workbench.show_terminal_profiles(true, false, window, cx);
