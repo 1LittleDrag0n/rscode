@@ -189,13 +189,7 @@ impl Workbench {
 
         // terminalService.ts `activeInstance`: a focused terminal takes precedence. Remember it before
         // editors_changed selects the newly active tab. All terminals share one GPUI focus handle.
-        // The extension host handles requests in the main window even while an auxiliary editor has focus.
-        let focused = self.terminal_view.active_instance_id().filter(|_| {
-            preserve_focus && match self.group_window(self.editors.id) {
-                Some(active) if active != window.window_handle() => active.update(cx, |_, active, _| self.terminal_view.focus.is_focused(active)).unwrap_or(false),
-                _ => self.terminal_view.focus.is_focused(window),
-            }
-        });
+        let focused = self.terminal_view.active_instance_id().filter(|_| preserve_focus && self.terminal_has_focus(window, cx));
         if preserve_focus {
             self.with_group(group, |workbench| workbench.editors.activate(index));
         } else {
@@ -251,7 +245,7 @@ impl Workbench {
     pub(super) fn sync_terminal_editors(&mut self, terminal: Option<u32>, cx: &mut Context<Self>) {
         match terminal.or_else(|| self.active_terminal_editor()) {
             Some(id) => self.terminal_view.set_active(id),
-            None => self.terminal_view.active_editor = None,
+            None => self.terminal_view.clear_active_editor(),
         }
         let open: Vec<u32> = self.editors.all_tabs().filter_map(terminal_editor_id).collect();
         self.terminal_view.last_active_editor = self.terminal_view.last_active_editor.filter(|id| open.contains(id));

@@ -142,6 +142,12 @@ pub struct TerminalInstance {
     pub statuses: Vec<TerminalStatus>,
     /// xterm `isCursorInitialized`: set by a focus, a key or a screen switch; the cursor draws only after it.
     pub cursor_initialized: bool,
+    /// xterm.js `CompositionHelper`: the text an input method is composing, shown at the cursor and not yet sent.
+    #[cfg(target_os = "macos")]
+    pub preedit: Option<String>,
+    /// A handler from an earlier visit must not commit into this pane after a switch back.
+    #[cfg(target_os = "macos")]
+    pub ime_generation: u64,
 }
 
 /// The pump owns the receiving end for exactly one launch. Dropping its future also
@@ -252,6 +258,10 @@ impl TerminalInstance {
             navigation_highlight: None,
             statuses: Vec::new(),
             cursor_initialized: false,
+            #[cfg(target_os = "macos")]
+            preedit: None,
+            #[cfg(target_os = "macos")]
+            ime_generation: 0,
         };
         let receiver = instance.spawn(cols, rows, false);
         (instance, receiver)
@@ -283,11 +293,27 @@ impl TerminalInstance {
         }
     }
 
+    pub fn preedit(&self) -> Option<&str> {
+        #[cfg(target_os = "macos")]
+        return self.preedit.as_deref();
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    pub fn reset_ime(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.preedit = None;
+            self.ime_generation = self.ime_generation.wrapping_add(1);
+        }
+    }
+
     /// terminalInstance.ts `reuseTerminal`: the next process starts on a new line after `initial_text`, with input on
     /// again; the tab keeps its title and icon (`_staticTitle`, `_icon`) and shell integration its nonce.
     pub fn reuse(&mut self, launch: ShellLaunchConfig, initial_text: &str, colors: &colors::TerminalColors) -> Option<PtyReceiver> {
         self.process(b"\n\x1b[G", colors);
         self.process(initial_text.as_bytes(), colors);
+        self.reset_ime();
         self.osc99_sequences.clear();
         self.osc99 = Default::default();
         self.waiting_on_exit = false;
@@ -552,6 +578,7 @@ impl TerminalInstance {
     }
 
     pub fn exited(&mut self, code: Option<i32>) {
+        self.reset_ime();
         self.exit_code = Some(code);
         self.pty = None;
     }

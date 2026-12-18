@@ -2,7 +2,7 @@
 //! side by side when split, with the tabs list at their right once there are two terminals.
 
 pub(super) mod grid;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod ime;
 mod pty_turn;
 mod tabs_sash;
@@ -74,6 +74,8 @@ struct TerminalSmoothScroll {
 
 pub struct TerminalView {
     pub(super) focus: FocusHandle,
+    #[cfg(target_os = "macos")]
+    ime_blur: Option<(ime::Owner, [gpui::Subscription; 2])>,
     pub(super) instances: Vec<TerminalInstance>,
     /// terminalService.ts `createDetachedTerminal`: read-only terminals without a process, in no group or list.
     pub(super) detached: Vec<TerminalInstance>,
@@ -232,6 +234,8 @@ impl TerminalView {
         }
         TerminalView {
             focus: cx.focus_handle().tab_stop(true),
+            #[cfg(target_os = "macos")]
+            ime_blur: None,
             instances: Vec::new(),
             detached: Vec::new(),
             groups: Vec::new(),
@@ -339,10 +343,35 @@ impl TerminalView {
         }
     }
 
+    // Panel tabs and splits share a focus handle. A hidden pane may not paint again until it is active.
+    fn reset_ime(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(instance) = self.active_instance_mut() {
+            instance.reset_ime();
+        }
+    }
+
+    /// A text editor or the panel can take over without another paint of the outgoing terminal editor.
+    pub(super) fn clear_active_editor(&mut self) {
+        if self.active_editor.is_some() {
+            self.reset_ime();
+            self.active_editor = None;
+        }
+    }
+
     /// `setActiveInstance`: the group holding `id` and its pane become active.
     pub(super) fn set_active(&mut self, id: u32) {
+        if self.active_instance_id() != Some(id) {
+            self.reset_ime();
+        }
         self.active_editor = self.editor_instances.contains(&id).then_some(id);
         self.last_active_editor = self.active_editor;
+        self.select_panel_instance(id);
+    }
+
+    /// terminalGroupService.setActiveInstance changes the selected panel pane independently
+    /// of a terminal editor that still owns keyboard input.
+    pub(super) fn select_panel_instance(&mut self, id: u32) {
         for (group_index, group) in self.groups.iter_mut().enumerate() {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
                 group.active = index;
@@ -353,6 +382,7 @@ impl TerminalView {
 
     /// `terminalGroupService.removeInstance`: the pane leaves its group, and an emptied group goes.
     pub(super) fn remove_from_groups(&mut self, id: u32) {
+        let previous = self.active_instance_id();
         for group in &mut self.groups {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
                 group.instances.remove(index);
@@ -365,6 +395,9 @@ impl TerminalView {
                 self.active_group -= 1;
             }
         }
+        if previous != self.active_instance_id() && let Some(instance) = previous.and_then(|id| self.instance_mut(id)) {
+            instance.reset_ime();
+        }
     }
 
     /// `terminalGroupService.createGroup(instance)`: the instance becomes the active group of its own.
@@ -373,6 +406,9 @@ impl TerminalView {
         // A focused editor still receives keys through active_editor.
         if self.groups.is_empty() {
             self.last_active_editor = None;
+        }
+        if self.active_editor.is_none() {
+            self.reset_ime();
         }
         self.groups.push(Group { instances: vec![id], active: 0 });
         self.active_group = self.groups.len() - 1;
@@ -590,7 +626,8 @@ impl Workbench {
         for (command, step) in [("workbench.action.terminal.focusNext", 1), ("workbench.action.terminal.focusPrevious", -1)] {
             self.commands.register(command, move |workbench, _, window, cx| {
                 let view = &mut workbench.terminal_view;
-                if !view.groups.is_empty() {
+                if view.groups.len() > 1 {
+                    view.reset_ime();
                     view.active_group = (view.active_group as isize + step).rem_euclid(view.groups.len() as isize) as usize;
                 }
                 workbench.open_terminal_view(window, cx);
@@ -599,7 +636,10 @@ impl Workbench {
         }
         for (command, step) in [("workbench.action.terminal.focusNextPane", 1), ("workbench.action.terminal.focusPreviousPane", -1)] {
             self.commands.register(command, move |workbench, _, window, cx| {
-                if let Some(group) = workbench.terminal_view.groups.get_mut(workbench.terminal_view.active_group) {
+                let view = &mut workbench.terminal_view;
+                if view.groups.get(view.active_group).is_some_and(|group| group.instances.len() > 1) {
+                    view.reset_ime();
+                    let group = &mut view.groups[view.active_group];
                     group.active = (group.active as isize + step).rem_euclid(group.instances.len() as isize) as usize;
                 }
                 workbench.open_terminal_view(window, cx);
@@ -655,7 +695,7 @@ impl Workbench {
 
     pub(super) fn show_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_panel_view(TERMINAL_VIEW_ID, cx);
-        self.terminal_view.active_editor = None;
+        self.terminal_view.clear_active_editor();
         self.terminal_view.last_active_editor = None;
         window.focus(&self.terminal_view.focus, cx);
         self.sync_terminals_to_host();
@@ -663,6 +703,9 @@ impl Workbench {
 
     /// `viewsService.closeView(TERMINAL_VIEW_ID)`: the terminals keep running.
     pub(super) fn close_terminal_view(&mut self, cx: &mut Context<Self>) {
+        if self.terminal_view.active_editor.is_none() {
+            self.terminal_view.reset_ime();
+        }
         self.close_panel_view(TERMINAL_VIEW_ID, cx);
     }
 
@@ -779,6 +822,9 @@ impl Workbench {
             let group = split_from.and_then(|parent| view.groups.iter().position(|group| group.instances.contains(&parent)));
             match group {
                 Some(index) => {
+                    if view.active_editor.is_none() {
+                        view.reset_ime();
+                    }
                     let group = &mut view.groups[index];
                     let parent = group.instances.iter().position(|&instance| Some(instance) == split_from).expect("the group holds the parent");
                     group.instances.insert(parent + 1, id);
@@ -1432,6 +1478,22 @@ impl Workbench {
         }
     }
 
+    /// The focused terminal holds an input method's composition (`isKeyInComposition`).
+    pub(super) fn terminal_composing(&self, window: &Window) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let view = &self.terminal_view;
+            view.focus.is_focused(window) && view.active_instance_id().and_then(|id| view.instance(id)).is_some_and(|instance| {
+                instance.preedit.is_some() && view.ime_in_window(instance.id, instance.ime_generation, window)
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = window;
+            false
+        }
+    }
+
     /// terminalInstance.ts `attachCustomKeyEventHandler` and xterm.js `_keyDown`: a chord in progress and the
     /// commands to skip the shell go to the workbench, every other key the terminal turns into input. Returns
     /// whether the terminal took the key.
@@ -1453,6 +1515,13 @@ impl Workbench {
         }
         let mac_option_is_meta = self.setting("terminal.integrated.macOptionIsMeta") == true;
         let Some(instance) = self.terminal_view.active_instance_mut() else { return false };
+        // xterm.js types text from its textarea's input event, after the input method: on macOS an unbound key that
+        // only types text goes on to it and comes back through `ime::TerminalIme`. A bound one is typed here, as
+        // xterm's `_keyDown` cancels the event of a key the workbench leaves to the shell.
+        #[cfg(target_os = "macos")]
+        if !instance.waiting_on_exit && matches!(resolution, Resolution::NoMatchingKb) && ime::leaves_to_ime(keystroke, mac_option_is_meta) {
+            return false;
+        }
         let application_cursor = instance.term.mode().contains(TermMode::APP_CURSOR);
         let shown = instance.id;
         match keys::evaluate(keystroke, application_cursor, mac_option_is_meta) {
@@ -1918,9 +1987,14 @@ impl Workbench {
         let cursor_inactive_style = self.setting("terminal.integrated.cursorStyleInactive");
         let find_matches = if self.terminal_view.active_instance_id() == Some(id) { self.terminal_view.find.matches.clone() } else { Vec::new() };
         let focused = self.terminal_view.focus.is_focused(window) && self.terminal_view.active_instance_id() == Some(id);
+        let detached = self.terminal_view.detached.iter().any(|instance| instance.id == id);
         // xterm `isCursorInitialized`: no cursor until the terminal was focused, typed into or switched screens.
         let cursor_initialized = self.terminal_view.instance_mut(id).is_some_and(|instance| {
             instance.cursor_initialized |= focused || instance.term.mode().contains(TermMode::ALT_SCREEN);
+            // A repaint in another window is not a blur. Only detached panes have no input handler at all.
+            if detached && instance.preedit().is_some() {
+                instance.reset_ime();
+            }
             instance.cursor_initialized
         });
         if focused {
@@ -1981,13 +2055,18 @@ impl Workbench {
         self.terminal_view.pane_bounds.insert(id, xterm_bounds);
         let sticky = self.terminal_sticky_scroll(id);
         let instance = self.terminal_view.instance(id).expect("resized above");
-        #[cfg(target_os = "linux")]
+        #[cfg(target_os = "macos")]
+        let focused = focused && self.terminal_view.ime_in_window(id, instance.ime_generation, window);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if focused && !detached {
             let handler = ime::TerminalIme::new(cx.weak_entity(), instance, xterm_bounds);
             window.handle_input(&self.terminal_view.focus, handler, cx);
         }
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             grid::paint(xterm_bounds, instance, &look, window);
+            if focused && !detached && let Some(text) = instance.preedit() {
+                grid::paint_composition(xterm_bounds, instance, text, &look, window);
+            }
             if let Some(sticky) = &sticky {
                 grid::paint_sticky_scroll(xterm_bounds, instance, sticky, &sticky_look, &look, window);
             }

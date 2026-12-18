@@ -535,12 +535,15 @@ fn the_next_command_waits_for_the_paste_prompt(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_answered_paste_focuses_its_own_terminal(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = paste_workbench(cx, "paste-target", "");
+    // A printable key goes through the painted panel's input handler on macOS.
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
     let (to_target, to_other) = (std::rc::Rc::default(), std::rc::Rc::<std::cell::RefCell<String>>::default());
     let (target, other) = workbench.update_in(cx, |workbench, window, cx| {
         let target = extension_terminal(workbench, crate::workbench::terminal_view::TerminalLocation::Panel { split_from: None }, std::rc::Rc::clone(&to_target), window, cx);
         let other = extension_terminal(workbench, crate::workbench::terminal_view::TerminalLocation::Panel { split_from: None }, to_other.clone(), window, cx);
         workbench.terminal_view.set_active(target);
-        workbench.sync_terminals_to_host();
+        workbench.show_terminal_tab(window, cx);
         (target, other)
     });
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\nb".into()));
@@ -1025,6 +1028,9 @@ fn extension_host_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    // AppKit's input handler only accepts typing in an active, painted window.
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
     workbench.update_in(cx, |workbench, window, _| workbench.auxiliary_windows.main_window = Some(window.window_handle()));
     (workbench, cx)
 }
@@ -1182,6 +1188,7 @@ fn showing_an_editor_terminal_preserves_input_to_the_focused_panel(cx: &mut Test
         assert_eq!(workbench.active_terminal_editor(), Some(first));
         assert_eq!(workbench.terminal_view.group_instances(), vec![vec![panel]]);
     });
+    cx.run_until_parked();
     cx.simulate_keystrokes("x");
     assert_eq!(&*received.borrow(), "x");
 }
@@ -1198,6 +1205,7 @@ fn showing_an_editor_terminal_preserves_input_only_to_a_visible_editor(cx: &mut 
         show_extension_terminal(workbench, "ext-1", true, window, cx);
         assert_eq!(workbench.active_terminal_editor(), Some(side));
     });
+    cx.run_until_parked();
     cx.simulate_keystrokes("x");
     assert_eq!(&*received.borrow(), "x");
     let shown = std::rc::Rc::<std::cell::RefCell<String>>::default();
@@ -1210,6 +1218,7 @@ fn showing_an_editor_terminal_preserves_input_only_to_a_visible_editor(cx: &mut 
         show_extension_terminal(workbench, "ext-2", true, window, cx);
         assert_eq!(workbench.active_terminal_editor(), Some(second));
     });
+    cx.run_until_parked();
     cx.simulate_keystrokes("y");
     assert_eq!(&*shown.borrow(), "y");
 }

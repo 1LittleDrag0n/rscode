@@ -296,7 +296,7 @@ impl Workbench {
             self.log_keybinding(&format!("| Converted keydown event - modifiers: [{}], code: {code}, keyCode: {} ('{}')", modifiers.join(","), chord.key, crate::keybindings::key_codes::KEY_CODES[chord.key].0));
         }
         // isKeyInComposition: the IME owns the keys while it composes.
-        if self.marked_text.is_some() || self.input_composing() {
+        if self.marked_text.is_some() || self.input_composing() || self.terminal_composing(window) {
             self.cancel_keybinding_repeat();
             self.log_keybinding("+ Ignoring keybinding dispatch because an IME composition is in progress.");
             return;

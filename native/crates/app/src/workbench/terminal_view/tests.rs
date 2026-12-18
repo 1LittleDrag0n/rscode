@@ -24,6 +24,15 @@ fn terminal_grid_skips_only_blanks_without_overlays_or_styling() {
 }
 
 #[test]
+fn terminal_composition_view_shows_the_end_of_a_composition_wider_than_the_grid() {
+    use super::grid::composition_extent;
+
+    assert_eq!(composition_extent(px(14.), px(70.)), (px(14.), px(0.)), "as wide as its text");
+    assert_eq!(composition_extent(px(70.), px(70.)), (px(70.), px(0.)));
+    assert_eq!(composition_extent(px(100.), px(70.)), (px(70.), px(30.)), "maxWidth, the start pushed out");
+}
+
+#[test]
 fn terminal_grid_tracks_original_match_indices_across_wrapped_rows() {
     use super::grid::match_at;
     use ghostty_vt::{Column, Line, Point};
@@ -893,6 +902,49 @@ fn localized_terminal_actions_keep_the_terminal_title(cx: &mut gpui::TestAppCont
         assert_eq!(input.prompt.as_deref(), Some("Podaj nazwę terminala"));
         assert_eq!(input.input_box.value, title);
     });
+}
+
+/// macOS: the input method gets every key that only types text (Vietnamese Telex, OpenKey, Korean), as xterm.js's
+/// textarea does; an unbound Option dead key can start an accent when Option is not Meta.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn macos_printable_keys_are_left_to_the_ime(cx: &mut gpui::TestAppContext) {
+    use gpui::{KeyDownEvent, Keystroke, Modifiers, PlatformInput};
+
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    cx.update(|window, _| window.activate_window());
+    let key_down = |cx: &mut gpui::VisualTestContext, key: &str, text: Option<&str>, modifiers: Modifiers| {
+        let keystroke = Keystroke { key: key.into(), key_char: text.map(Into::into), modifiers };
+        let event = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+        cx.update(|window, cx| window.dispatch_event(PlatformInput::KeyDown(event), cx).propagate)
+    };
+    for (key, text, modifiers) in [("a", Some("a"), Modifiers::none()), ("a", Some("A"), Modifiers::shift()), ("space", Some(" "), Modifiers::none()), ("aacute", Some("á"), Modifiers::none()), ("e", Some("´"), Modifiers::alt())] {
+        assert!(key_down(cx, key, text, modifiers), "{key} goes on to the input method");
+    }
+    for (key, text, modifiers) in [("c", Some("c"), Modifiers::control()), ("enter", None, Modifiers::none()), ("backspace", None, Modifiers::none()), ("up", None, Modifiers::none()), ("escape", None, Modifiers::none()), ("space", Some(" "), Modifiers::alt())] {
+        assert!(!key_down(cx, key, text, modifiers), "the terminal keeps {key}");
+    }
+    let option_e = Keystroke { key: "e".into(), key_char: Some("´".into()), modifiers: Modifiers::alt() };
+    assert!(!super::ime::leaves_to_ime(&option_e, true));
+    assert_eq!(crate::terminal::keys::evaluate(&option_e, false, true), crate::terminal::keys::KeyResult::Send("\x1be".into()));
+    // A plain key bound to a command the shell does not skip is typed, as before, not left to the input method.
+    let received = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let sink = received.clone();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let bound = crate::keybindings::Item::new(crate::keybindings::parse_keybinding("shift+a"), "x", None, None, false);
+        workbench.set_user_keybindings(vec![bound]);
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        let id = workbench.add_terminal(launch, None, window, cx);
+        workbench.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |text| sink.borrow_mut().push_str(text)));
+        workbench.show_terminal_tab(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!key_down(cx, "a", Some("A"), Modifiers::shift()));
+    assert_eq!(*received.borrow(), "A", "the terminal types a bound plain key");
+    cx.simulate_keystrokes("x");
+    assert_eq!(*received.borrow(), "Ax", "an unbound plain key reaches the input handler once");
+    workbench.update(cx, |workbench, _| workbench.terminal_view.active_instance_mut().unwrap().waiting_on_exit = true);
+    assert!(!key_down(cx, "a", Some("a"), Modifiers::none()), "any key closes a task terminal that waits on exit");
 }
 
 /// Each test has its own in-memory user settings layer.
