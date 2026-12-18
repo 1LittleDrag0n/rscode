@@ -76,7 +76,7 @@ struct TerminalSmoothScroll {
 enum SelectionDrag {
     Idle,
     Active(u32),
-    /// The owner went away; the rest of the local gesture must not reach a PTY.
+    /// The owner went away; ignore the rest of the gesture until a new left press.
     Canceled,
 }
 
@@ -383,32 +383,13 @@ impl TerminalView {
         for (group_index, group) in self.groups.iter_mut().enumerate() {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
                 group.active = index;
-                self.set_active_group(group_index);
-                break;
+                self.active_group = group_index;
             }
-        }
-    }
-
-    fn set_active_group(&mut self, group: usize) {
-        if self.active_group != group {
-            self.cancel_panel_selection();
-            self.active_group = group;
-        }
-    }
-
-    fn cancel_panel_selection(&mut self) {
-        if let SelectionDrag::Active(id) = self.selecting
-            && self.groups.get(self.active_group).is_some_and(|group| group.instances.contains(&id))
-        {
-            self.selecting = SelectionDrag::Canceled;
         }
     }
 
     /// `terminalGroupService.removeInstance`: the pane leaves its group, and an emptied group goes.
     pub(super) fn remove_from_groups(&mut self, id: u32) {
-        if self.selecting == SelectionDrag::Active(id) {
-            self.selecting = SelectionDrag::Canceled;
-        }
         let previous = self.active_instance_id();
         for group in &mut self.groups {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
@@ -438,7 +419,7 @@ impl TerminalView {
             self.reset_ime();
         }
         self.groups.push(Group { instances: vec![id], active: 0 });
-        self.set_active_group(self.groups.len() - 1);
+        self.active_group = self.groups.len() - 1;
     }
 
     /// terminalTabbedView.ts `_shouldShowTabs`.
@@ -655,7 +636,7 @@ impl Workbench {
                 let view = &mut workbench.terminal_view;
                 if view.groups.len() > 1 {
                     view.reset_ime();
-                    view.set_active_group((view.active_group as isize + step).rem_euclid(view.groups.len() as isize) as usize);
+                    view.active_group = (view.active_group as isize + step).rem_euclid(view.groups.len() as isize) as usize;
                 }
                 workbench.open_terminal_view(window, cx);
                 Outcome::done()
@@ -688,6 +669,18 @@ impl Workbench {
     /// `isViewVisible(TERMINAL_VIEW_ID)`: the panel shows the Terminal view.
     pub(crate) fn terminal_view_visible(&self) -> bool {
         self.panel_view_visible(TERMINAL_VIEW_ID)
+    }
+
+    /// The panel and its current group determine visibility, not keyboard focus or window activation.
+    pub(super) fn cancel_hidden_panel_selection(&mut self) {
+        let view = &self.terminal_view;
+        let SelectionDrag::Active(id) = view.selecting else { return };
+        if view.editor_instances.contains(&id) || view.detached.iter().any(|instance| instance.id == id) {
+            return;
+        }
+        if !view.groups.get(view.active_group).is_some_and(|group| group.instances.contains(&id)) || !self.terminal_view_visible() {
+            self.terminal_view.selecting = SelectionDrag::Canceled;
+        }
     }
 
     /// terminal.contribution.ts registers the Terminal view container in the panel.
@@ -730,7 +723,6 @@ impl Workbench {
 
     /// `viewsService.closeView(TERMINAL_VIEW_ID)`: the terminals keep running.
     pub(super) fn close_terminal_view(&mut self, cx: &mut Context<Self>) {
-        self.terminal_view.cancel_panel_selection();
         if self.terminal_view.active_editor.is_none() {
             self.terminal_view.reset_ime();
         }
@@ -857,7 +849,7 @@ impl Workbench {
                     let parent = group.instances.iter().position(|&instance| Some(instance) == split_from).expect("the group holds the parent");
                     group.instances.insert(parent + 1, id);
                     group.active = parent + 1;
-                    view.set_active_group(index);
+                    view.active_group = index;
                 }
                 None => view.add_group(id),
             }
@@ -2330,6 +2322,8 @@ impl Workbench {
     }
 
     fn finish_terminal_selection(&mut self, id: u32, cx: &mut Context<Self>) {
+        // A release can reach the old frame after the panel model has hidden it.
+        self.cancel_hidden_panel_selection();
         if self.terminal_view.selecting != SelectionDrag::Active(id) {
             return;
         }
@@ -2343,13 +2337,8 @@ impl Workbench {
     }
 
     fn terminal_mouse_up(&mut self, id: u32, event: &MouseUpEvent, cx: &mut Context<Self>) {
-        match self.terminal_view.selecting {
-            SelectionDrag::Idle => {}
-            SelectionDrag::Active(_) => return self.finish_terminal_selection(id, cx),
-            SelectionDrag::Canceled => {
-                self.terminal_view.selecting = SelectionDrag::Idle;
-                return;
-            }
+        if self.terminal_view.selecting != SelectionDrag::Idle {
+            return self.finish_terminal_selection(id, cx);
         }
         let (Some(bounds), Some(metrics)) = (self.terminal_view.pane_bounds.get(&id).copied(), self.terminal_view.pane_metrics(id)) else { return };
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };

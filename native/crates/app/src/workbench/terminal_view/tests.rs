@@ -263,19 +263,34 @@ fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAp
         }
     }
 
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
-    cx.simulate_mouse_down(cell(0, 0., 0.), MouseButton::Left, shift);
-    cx.simulate_mouse_move(cell(0, 2., 0.), MouseButton::Left, shift);
-    workbench.update_in(cx, |w, window, cx| w.execute_command("workbench.action.terminal.focusNext", Vec::new(), window, cx));
-    cx.run_until_parked();
-    let next = workbench.read_with(cx, |w, _| w.terminal_view.pane_bounds[&ids[2]].center());
-    cx.simulate_mouse_move(next, MouseButton::Left, shift);
-    cx.simulate_mouse_up(next, MouseButton::Left, shift);
-    workbench.update_in(cx, |w, window, cx| w.execute_command("workbench.action.terminal.focusPrevious", Vec::new(), window, cx));
-    cx.run_until_parked();
-    cx.simulate_mouse_up(point(px(512.), px(48.)), MouseButton::Left, plain);
-    assert_eq!(reports.each_ref().map(|count| count.get()), [0; 3], "the newly visible terminal did not receive an orphaned drag or release");
-    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("unchanged"), "the hidden selection cannot copy on a later release");
+    let run = |command, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |w, window, cx| w.execute_command(command, Vec::new(), window, cx));
+        cx.run_until_parked();
+    };
+    let outside = point(px(512.), px(48.));
+    let (from, to) = (cell(0, 0., 0.), cell(0, 2., 0.));
+    for (hide, reopen) in [
+        ("workbench.action.terminal.focusNext", "workbench.action.terminal.focusPrevious"),
+        ("workbench.action.togglePanel", "workbench.action.terminal.focus"),
+        ("workbench.action.output.toggleOutput", "workbench.action.terminal.focus"),
+    ] {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+        cx.simulate_mouse_down(from, MouseButton::Left, shift);
+        cx.simulate_mouse_move(to, MouseButton::Left, shift);
+        run(hide, cx);
+        assert!(workbench.read_with(cx, |w, _| !w.terminal_view_visible() || w.terminal_view.group_active_instance_id() == Some(ids[2])), "{hide} hid the selection owner");
+        let release = if hide.ends_with("focusNext") { workbench.read_with(cx, |w, _| w.terminal_view.pane_bounds[&ids[2]].center()) } else { outside };
+        cx.simulate_mouse_move(release, MouseButton::Left, shift);
+        cx.simulate_mouse_up(release, MouseButton::Left, shift);
+        run(reopen, cx);
+        cx.simulate_mouse_up(outside, MouseButton::Left, plain);
+        assert_eq!(reports.each_ref().map(|count| count.get()), [0; 3], "no orphans after {hide}");
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("unchanged"), "no delayed copy after {hide}");
+        cx.simulate_mouse_down(from, MouseButton::Left, plain);
+        cx.simulate_mouse_move(to, MouseButton::Left, plain);
+        cx.simulate_mouse_up(to, MouseButton::Left, plain);
+        assert_eq!(reports.each_ref().map(|count| count.replace(0)), [3, 0, 0], "the first new real gesture after {hide} reaches the PTY");
+    }
 }
 
 /// Presses at `from`, drags to the middle of the editor area above the panel and releases there. gpui starts a drag
