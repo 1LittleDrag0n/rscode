@@ -5,6 +5,7 @@ pub(super) mod grid;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod ime;
 mod pty_turn;
+mod tabs_sash;
 #[cfg(test)]
 mod tests;
 
@@ -13,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
-use futures::channel::mpsc::UnboundedReceiver;
 use futures::channel::oneshot;
 use ghostty_vt::{Config, CursorShape, CursorStyle, Scroll, SelectionType, Side, TermMode};
 use gpui::{Bounds, ClipboardItem, Context, Div, ExternalPaths, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
@@ -28,12 +28,15 @@ use super::explorer_actions::DraggedItems;
 use super::panel::PanelView;
 use super::task_service::WaitOnExit;
 use crate::commands::Outcome;
+use crate::editor::smooth_scroll::SmoothScroll;
 use crate::keybindings::Resolution;
 use crate::main_thread_quick_open::Owner;
 use crate::menus::{MenuAction, MenuId};
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput, Severity};
 use crate::terminal::colors::TerminalColors;
 use crate::terminal::environment_collection::EnvironmentCollections;
+use crate::terminal::PtyReceiver;
+use crate::terminal::flow_control::FlowControl;
 use crate::terminal::keys::{self, KeyResult};
 use crate::terminal::mouse::{self, MouseAction};
 use crate::terminal::profiles::{self, Profile};
@@ -53,12 +56,21 @@ pub const TERMINAL_VIEW_ID: &str = "terminal";
 const TITLE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// xterm.js CursorBlinkStateManager `BLINK_INTERVAL`.
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(600);
-/// terminalTabsList.ts `TerminalTabsListSizes`.
+/// terminalTabsList.ts `TerminalTabsListSizes.TabHeight`.
 const TAB_HEIGHT: f32 = 22.;
-const TABS_DEFAULT_WIDTH: f32 = 120.;
-const TABS_ACTIONBAR_MINIMUM_WIDTH: f32 = 105.;
 /// monaco's `ScrollableElement` wheel sensitivity: px per wheel unit.
 const SCROLL_WHEEL_SENSITIVITY: f32 = 50.;
+
+/// Same 120 Hz timer as the editor in smooth_scrolling.rs.
+const TERMINAL_SMOOTH_FRAME: Duration = Duration::from_millis(8);
+
+struct TerminalSmoothScroll {
+    animation: SmoothScroll,
+    revision: u64,
+    /// Another viewport row means a drag, typing or output took over.
+    applied: i64,
+    _frames: gpui::Task<()>,
+}
 
 pub struct TerminalView {
     pub(super) focus: FocusHandle,
@@ -76,6 +88,9 @@ pub struct TerminalView {
     pub(super) revives: Vec<super::terminal_editor::TerminalRevive>,
     /// `terminalService.activeInstance` when it is an editor's terminal, else the active group's pane is.
     pub(super) active_editor: Option<u32>,
+    /// terminalService.ts `_activeInstance` for Focus Terminal when no terminal has focus. A text editor
+    /// clears the input target above but leaves this editor available to reveal.
+    pub(super) last_active_editor: Option<u32>,
     next_id: u32,
     pub(super) metrics: Option<CellMetrics>,
     /// Where each instance's pane painted, for its mouse events.
@@ -86,10 +101,13 @@ pub struct TerminalView {
     pub(super) scrollbar_drag: Option<super::terminal_scrollbar::TerminalSliderDrag>,
     /// The tab row under the pointer, whose inline actions show: gpui `group_hover` toggling their display panics.
     tab_hovered: Option<u32>,
+    tabs_sash: tabs_sash::TabsSash,
     /// The instance a left button drag selects in.
     selecting: Option<u32>,
     /// The wheel's fraction of a line not scrolled yet.
     scroll_remainder: f32,
+    /// The running `terminal.integrated.smoothScrolling` animations, one per instance.
+    smooth_scrolling: HashMap<u32, TerminalSmoothScroll>,
     title_polling: bool,
     /// The focused cursor blinks (`cursorBlinking` or a program's DECSCUSR) and is in its hidden phase.
     cursor_blinking: bool,
@@ -206,6 +224,10 @@ pub enum TerminalInput {
 }
 
 impl TerminalView {
+    pub(super) fn cancel_smooth_scroll(&mut self, id: u32) {
+        self.smooth_scrolling.remove(&id);
+    }
+
     pub fn new(cx: &mut gpui::App) -> Self {
         if cfg!(windows) {
             profiles::prefetch_wsl_distros();
@@ -221,6 +243,7 @@ impl TerminalView {
             editor_instances: Vec::new(),
             revives: Vec::new(),
             active_editor: None,
+            last_active_editor: None,
             next_id: 1,
             metrics: None,
             pane_bounds: HashMap::new(),
@@ -228,8 +251,10 @@ impl TerminalView {
             scrollbar_edge_hovered: None,
             scrollbar_drag: None,
             tab_hovered: None,
+            tabs_sash: Default::default(),
             selecting: None,
             scroll_remainder: 0.,
+            smooth_scrolling: HashMap::new(),
             title_polling: false,
             cursor_blinking: false,
             cursor_blink_off: false,
@@ -340,6 +365,7 @@ impl TerminalView {
             self.reset_ime();
         }
         self.active_editor = self.editor_instances.contains(&id).then_some(id);
+        self.last_active_editor = self.active_editor;
         self.select_panel_instance(id);
     }
 
@@ -376,6 +402,11 @@ impl TerminalView {
 
     /// `terminalGroupService.createGroup(instance)`: the instance becomes the active group of its own.
     pub(super) fn add_group(&mut self, id: u32) {
+        // The first panel instance becomes the last active terminal even without show().
+        // A focused editor still receives keys through active_editor.
+        if self.groups.is_empty() {
+            self.last_active_editor = None;
+        }
         if self.active_editor.is_none() {
             self.reset_ime();
         }
@@ -388,7 +419,7 @@ impl TerminalView {
         enabled
             && match hide_condition {
                 "never" => true,
-                "singleTerminal" => self.groups.iter().map(|group| group.instances.len()).sum::<usize>() > 1,
+                "singleTerminal" => self.groups.len() > 1 || self.groups.first().is_some_and(|group| group.instances.len() > 1),
                 "singleGroup" => self.groups.len() > 1,
                 _ => false,
             }
@@ -405,15 +436,26 @@ impl Workbench {
             }
             Outcome::done()
         });
+        // terminalActions.ts `focusActiveTerminal`: the active instance of the editor area is focused in its editor.
         self.commands.register("workbench.action.terminal.focus", |workbench, _, window, cx| {
-            workbench.open_terminal_view(window, cx);
+            let view = &workbench.terminal_view;
+            let editor = if view.focus.is_focused(window) { view.active_editor } else { view.last_active_editor };
+            match editor {
+                Some(id) => workbench.reveal_terminal_editor(id, false, window, cx),
+                None => workbench.open_terminal_view(window, cx),
+            }
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.new", |workbench, _, window, cx| {
             workbench.create_new_terminal(window, cx);
             Outcome::done()
         });
-        self.commands.register("workbench.action.terminal.split", |workbench, _, window, cx| {
+        self.commands.register("workbench.action.terminal.split", |workbench, args, window, cx| {
+            // terminalService.ts `getInstanceHost`: TerminalLocation.Panel uses the group service.
+            if args.first().is_some_and(|options| options["location"] == 1) {
+                let Some(parent) = workbench.terminal_view.group_active_instance_id() else { return Outcome::done() };
+                workbench.terminal_view.set_active(parent);
+            }
             workbench.create_terminal(None, true, window, cx);
             Outcome::done()
         });
@@ -437,8 +479,9 @@ impl Workbench {
             workbench.show_terminal_profiles(true, false, window, cx);
             Outcome::done()
         });
+        // terminalActions.ts `Kill` uses groupService.activeInstance, even with a terminal editor active.
         self.commands.register("workbench.action.terminal.kill", |workbench, _, window, cx| {
-            if let Some(id) = workbench.terminal_view.active_instance_id() {
+            if let Some(id) = workbench.terminal_view.group_active_instance_id() {
                 workbench.kill_terminal(id, window, cx);
             }
             Outcome::done()
@@ -626,7 +669,7 @@ impl Workbench {
             id: TERMINAL_VIEW_ID,
             view_id: "terminal",
             title: "Terminal",
-            open: |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.focus", Vec::new(), window, cx)),
+            open: Workbench::open_terminal_view,
             render: |workbench, window, cx| {
                 // terminalView.ts `_initializeTerminal`: the view made visible without terminals creates one.
                 if workbench.terminal_view.groups.is_empty() {
@@ -635,7 +678,7 @@ impl Workbench {
                 workbench.terminal_view.drawn_in = Some(window.current_view());
                 workbench.terminal_body(window, cx).into_any_element()
             },
-            actions: |workbench, _, cx| workbench.terminal_title_actions(cx).into_any_element(),
+            actions: |workbench, window, cx| workbench.terminal_title_actions(window, cx).into_any_element(),
             visible: |_| true,
             badge: |_| None,
         });
@@ -653,6 +696,7 @@ impl Workbench {
     pub(super) fn show_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_panel_view(TERMINAL_VIEW_ID, cx);
         self.terminal_view.clear_active_editor();
+        self.terminal_view.last_active_editor = None;
         window.focus(&self.terminal_view.focus, cx);
         self.sync_terminals_to_host();
     }
@@ -801,6 +845,8 @@ impl Workbench {
 
     /// terminalInstance.ts `reuseTerminal` of a task terminal: `launch` runs in it, after `initial_text`.
     pub(super) fn reuse_terminal(&mut self, id: u32, mut launch: ShellLaunchConfig, initial_text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_view.cancel_smooth_scroll(id);
+        self.clear_terminal_notifications(id, window, cx);
         self.prepare_terminal_launch(&mut launch);
         let colors = TerminalColors::new(&self.theme);
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
@@ -954,37 +1000,37 @@ impl Workbench {
     }
 
     /// The PTY's output reaches the instance in the order it was read; the exit follows the last read.
-    fn pump_terminal_events(&mut self, id: u32, mut receiver: UnboundedReceiver<PtyEvent>, window: &mut Window, cx: &mut Context<Self>) {
+    fn pump_terminal_events(&mut self, id: u32, mut receiver: PtyReceiver, window: &mut Window, cx: &mut Context<Self>) {
         // The pty-read thread would wake this task off the test scheduler's thread, which aborts `cargo test`.
         if cfg!(test) {
             return;
         }
         cx.spawn_in(window, async move |workbench, cx| {
-            let mut next = receiver.next().await;
+            let mut next = receiver.events.next().await;
             while let Some(first) = next {
                 let mut pending = None;
-                let events = pty_turn::ready(first, || receiver.try_recv().ok(), &mut pending);
-                let handled = workbench.update_in(cx, |workbench, window, cx| workbench.terminal_events(id, events, window, cx));
+                let events = pty_turn::ready(first, || receiver.events.try_recv().ok(), &mut pending);
+                let handled = workbench.update_in(cx, |workbench, window, cx| workbench.terminal_events(id, events, &receiver.flow, window, cx));
                 if !matches!(handled, Ok(true)) {
                     break;
                 }
                 // Include output that arrived while finishing the update. Never delay a lone echo
                 // or poll an idle terminal; only a ready backlog needs a scheduler handoff.
-                next = match pending.or_else(|| receiver.try_recv().ok()) {
+                next = match pending.or_else(|| receiver.events.try_recv().ok()) {
                     Some(event) => {
                         pty_turn::yield_once().await;
                         Some(event)
                     }
-                    None => receiver.next().await,
+                    None => receiver.events.next().await,
                 };
             }
         })
         .detach();
     }
 
-    /// Returns false once the instance is gone.
-    fn terminal_events(&mut self, id: u32, events: impl Iterator<Item = PtyEvent>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.terminal_view.instance(id).is_none() {
+    /// Stop the pump on exit or when this id no longer belongs to the same launch.
+    fn terminal_events(&mut self, id: u32, events: impl Iterator<Item = PtyEvent>, flow_control: &FlowControl, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.terminal_view.instance(id).is_some_and(|instance| instance.owns_pty(flow_control)) {
             return false;
         }
         let colors = TerminalColors::new(&self.theme);
@@ -994,6 +1040,7 @@ impl Workbench {
             match event {
                 PtyEvent::Data(bytes) => {
                     let (changed, redraw) = self.apply_terminal_data(id, &bytes, &colors, &auto_replies, window, cx);
+                    flow_control.ack(bytes.len());
                     redraw_all |= redraw;
                     if changed {
                         self.sync_terminal_suggest(id, window, cx);
@@ -1107,9 +1154,11 @@ impl Workbench {
     /// terminalGroup.ts `_onInstanceDisposed`: the next pane of the group becomes active; an empty group goes, and
     /// with it the view when it was the last one and `terminal.integrated.hideOnLastClosed` is on.
     pub(super) fn dispose_terminal(&mut self, id: u32, exit_reason: u8, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_terminal_notifications(id, window, cx);
         let view = &mut self.terminal_view;
         let had_focus = view.focus.is_focused(window);
         let Some(index) = view.instances.iter().position(|instance| instance.id == id) else { return };
+        view.cancel_smooth_scroll(id);
         let instance = view.instances.remove(index);
         view.pane_bounds.remove(&id);
         let in_editor = view.editor_instances.contains(&id);
@@ -1514,15 +1563,19 @@ impl Workbench {
     }
 
     /// The view's title actions in the panel title (terminalMenus.ts `MenuId.ViewTitle`): the active terminal while
-    /// the tabs list is hidden, New with the profile dropdown, Split and Kill while the tabs list is hidden.
-    pub(super) fn terminal_title_actions(&self, cx: &mut Context<Self>) -> Div {
+    /// the tabs list is hidden or narrow, New with the profile dropdown, Split and Kill while it is hidden or narrow.
+    pub(super) fn terminal_title_actions(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         // terminalMenus.ts: the active terminal entry and the inline Split and Kill actions follow
-        // `tabs.showActiveTerminal` and `tabs.showActions` (`shouldShowViewInlineActions`) over the group count.
+        // `tabs.showActiveTerminal` and `tabs.showActions` (`shouldShowViewInlineActions`) over the group count and
+        // the tabs list's width.
         let tabs_enabled = self.setting("terminal.integrated.tabs.enabled") == true;
         let single_group = self.terminal_view.groups.len() == 1;
+        // `isTerminalTabsNarrow`.
+        let tabs_narrow = !single_group && self.terminal_tabs_shown() && self.terminal_tabs_width(window.current_view()).shown <= tabs_sash::MIDPOINT_VIEW_WIDTH;
         let shown_for = |key: &str| match self.setting(key).as_str() {
             Some("always") => true,
-            Some("singleTerminal" | "singleTerminalOrNarrow" | "singleGroup") => single_group,
+            Some("singleTerminal" | "singleGroup") => single_group,
+            Some("singleTerminalOrNarrow") => single_group || tabs_narrow,
             _ => false,
         };
         let show_active_terminal = tabs_enabled && shown_for("terminal.integrated.tabs.showActiveTerminal");
@@ -1569,7 +1622,7 @@ impl Workbench {
                         // terminalView.ts: the single tab's DRAG_START puts the active instance in the transfer.
                         .when_some(active, |tab, instance| self.terminal_drag(tab, instance.id, cx))
                         .on_click(cx.listener(|workbench, _, window, cx| {
-                            workbench.execute_command("workbench.action.terminal.focus", Vec::new(), window, cx);
+                            workbench.execute_command("terminal.focus", Vec::new(), window, cx);
                         })),
                     cx,
                 ))
@@ -1578,8 +1631,20 @@ impl Workbench {
             // fixed (22 + 16 - 3): taffy sizes a row with a negative-margin child to 0.
             .child(div().w(px(35.)).flex_none().flex().items_center().child(self.action_bar_item(TERMINAL_VIEW_ID, "new", self.search_action("add", "workbench.action.terminal.new", true, cx).debug_selector(|| "terminal-new".into()), cx)).child(self.action_bar_item(TERMINAL_VIEW_ID, "new-profile", self.terminal_profile_chevron(foreground, Vec::new(), cx).debug_selector(|| "terminal-new-profile".into()), cx)))
             .when(show_inline_actions, |actions| {
-                let split = self.turned_action("split-horizontal", self.panel_title_icon_turns(), "workbench.action.terminal.split", true, cx).debug_selector(|| "terminal-split".into());
-                actions.child(self.action_bar_item(TERMINAL_VIEW_ID, "split", split, cx)).child(self.action_bar_item(TERMINAL_VIEW_ID, "kill", self.search_action("trash", "workbench.action.terminal.kill", true, cx), cx))
+                // terminalView.ts `panelOnlySplitAction`: only the view title forces Split into the panel.
+                let hover = self.color("toolbar.hoverBackground");
+                let split = self.turned_icon("split-horizontal", 22., 16., foreground, self.panel_title_icon_turns())
+                    .id("workbench.action.terminal.split")
+                    .debug_selector(|| "terminal-split".into())
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|action| action.bg(hover))
+                    .on_click(cx.listener(|workbench, _, window, cx| {
+                        cx.stop_propagation();
+                        workbench.execute_command("workbench.action.terminal.split", vec![json!({ "location": 1 })], window, cx);
+                    }));
+                let kill = self.search_action("trash", "workbench.action.terminal.kill", true, cx).debug_selector(|| "terminal-kill".into());
+                actions.child(self.action_bar_item(TERMINAL_VIEW_ID, "split", split, cx)).child(self.action_bar_item(TERMINAL_VIEW_ID, "kill", kill, cx))
             })
             .child(self.action_bar_item(TERMINAL_VIEW_ID, "more", self.terminal_more_actions(foreground, cx).debug_selector(|| "terminal-more".into()), cx))
     }
@@ -1834,16 +1899,22 @@ impl Workbench {
             panes = panes.children(self.terminal_find_widget(window, cx)).children(self.terminal_suggest_widget(window, cx));
         }
         let tabs_left = self.setting("terminal.integrated.tabs.location") == "left";
+        let tabs = self.terminal_tabs_shown().then(|| self.terminal_tabs_width(window.current_view()));
         div()
             .id("terminal-view")
             .track_focus(&view.focus)
+            .relative()
             .flex_1()
             .min_h_0()
             .flex()
             .bg(background)
             .when(tabs_left, |body| body.flex_row_reverse())
             .child(panes)
-            .when(self.terminal_tabs_shown(), |body| body.child(self.terminal_tabs_list(tabs_left, window.current_view(), cx)))
+            .when_some(tabs, |body, width| {
+                let part = window.current_view();
+                let shown = width.shown;
+                body.child(self.terminal_body_tracker(width, tabs_left, cx)).child(self.terminal_tabs_list(tabs_left, shown, part, cx)).child(self.terminal_tabs_sash(tabs_left, shown, part, cx))
+            })
     }
 
     pub(super) fn terminal_pane(&self, id: u32, border_left: bool, border: gpui::Rgba, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1932,6 +2003,7 @@ impl Workbench {
         }
         let link_underline = self.terminal_link_underline(id).map(<[_]>::to_vec).unwrap_or_default();
         let overview_ruler = self.terminal_overview_ruler(id);
+        let detached = self.terminal_view.detached.iter().any(|instance| instance.id == id);
         let look = Look {
             colors: &colors,
             metrics: &metrics,
@@ -1941,6 +2013,7 @@ impl Workbench {
             cursor_inactive_style: cursor_inactive_style.as_str().unwrap_or("outline"),
             cursor_width: self.setting("terminal.integrated.cursorWidth").as_f64().unwrap_or(1.) as f32,
             minimum_contrast_ratio: self.setting("terminal.integrated.minimumContrastRatio").as_f64().unwrap_or(4.5),
+            custom_glyphs: !detached && self.setting("terminal.integrated.customGlyphs") != false && self.setting("terminal.integrated.gpuAcceleration") != "off",
             draw_bold_text_in_bright_colors: self.setting("terminal.integrated.drawBoldTextInBrightColors") == true,
             scrollbar_width,
             hovered: self.terminal_view.hovered == Some(id),
@@ -2028,12 +2101,11 @@ impl Workbench {
 
     /// `TerminalConfigurationService.getFont`: `terminal.integrated.fontFamily`, else the editor's font.
     fn terminal_metrics(&mut self, window: &Window) -> CellMetrics {
-        // `getFont` appends `monospace`: `resolve_family` ends every list in `MONOSPACE_FAMILIES`.
         let family = match self.setting("terminal.integrated.fontFamily") {
             Value::String(family) if !family.is_empty() => family,
             _ => self.global_editor_option(&super::editor_options::FONT_FAMILY),
         };
-        let family = super::editor_view::font_info::resolve_family(&family, window);
+        let (family, fallbacks) = super::editor_view::font_info::resolve_family_with_fallbacks(&family, window);
         let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(12.) as f32;
         let line_height = self.setting("terminal.integrated.lineHeight").as_f64().unwrap_or(1.) as f32;
         let letter_spacing = self.setting("terminal.integrated.letterSpacing").as_f64().unwrap_or(0.) as f32;
@@ -2047,9 +2119,9 @@ impl Workbench {
         let (normal, bold) = (weight("terminal.integrated.fontWeight", FontWeight::NORMAL), weight("terminal.integrated.fontWeightBold", FontWeight::BOLD));
         let family = SharedString::new_static(family);
         let current = self.terminal_view.metrics.as_ref();
-        let stale = current.is_none_or(|metrics| metrics.family != family || metrics.font_size != font_size || metrics.line_height != line_height || metrics.letter_spacing != letter_spacing || metrics.normal_weight != normal || metrics.bold_weight != bold || metrics.scale != window.scale_factor());
+        let stale = current.is_none_or(|metrics| metrics.family != family || metrics.fallbacks != fallbacks || metrics.font_size != font_size || metrics.line_height != line_height || metrics.letter_spacing != letter_spacing || metrics.normal_weight != normal || metrics.bold_weight != bold || metrics.scale != window.scale_factor());
         if stale {
-            self.terminal_view.metrics = Some(CellMetrics::measure(window, family, font_size, line_height, letter_spacing, normal, bold));
+            self.terminal_view.metrics = Some(CellMetrics::measure(window, family, fallbacks, font_size, line_height, letter_spacing, normal, bold));
         }
         self.terminal_view.metrics.clone().expect("measured above")
     }
@@ -2241,8 +2313,11 @@ impl Workbench {
         let Some(metrics) = self.terminal_view.metrics.clone() else { return };
         if let Some(instance) = self.terminal_view.instance_mut(id).filter(|instance| instance.fixed_cols.is_some()) {
             // `scrollYToX: false`: only a horizontal delta scrolls the fixed width xterm; painting clamps it.
-            instance.scroll_x -= f32::from(event.delta.pixel_delta(px(metrics.cell_height)).x);
-            cx.notify();
+            let dx = f32::from(event.delta.pixel_delta(px(metrics.cell_height)).x);
+            if dx != 0. {
+                instance.scroll_x -= dx;
+                cx.notify();
+            }
         }
         let units = match event.delta {
             ScrollDelta::Pixels(delta) => f32::from(delta.y) / 40.,
@@ -2250,9 +2325,33 @@ impl Workbench {
         };
         let key = if event.modifiers.alt { "terminal.integrated.fastScrollSensitivity" } else { "terminal.integrated.mouseWheelScrollSensitivity" };
         let sensitivity = self.setting(key).as_f64().unwrap_or(1.) as f32;
-        let lines = self.terminal_view.scroll_remainder + units * SCROLL_WHEEL_SENSITIVITY * sensitivity / metrics.cell_height;
-        let whole = lines.trunc();
+        let pixels = units * SCROLL_WHEEL_SENSITIVITY * sensitivity;
+        let remainder = self.terminal_view.scroll_remainder;
+        let lines = remainder + pixels / metrics.cell_height;
+        let mut whole = lines.trunc();
         self.terminal_view.scroll_remainder = lines - whole;
+        let smooth = matches!(event.delta, ScrollDelta::Lines(_)) && self.setting("terminal.integrated.smoothScrolling") == true;
+        if !smooth && pixels != 0. {
+            // ScrollableElement reads the future position even for an immediate scroll. Compare
+            // the clamped pixel destination before interrupting an animation at the boundary.
+            if let Some(running) = self.terminal_view.smooth_scrolling.get(&id)
+                && let Some(instance) = self.terminal_view.instance(id)
+                && instance.scroll_revision == running.revision
+                && !instance.term.mode().intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN)
+                && instance.term.history_size() as i64 - instance.term.display_offset() as i64 == running.applied
+            {
+                let base = running.animation.to.0;
+                let delta = pixels.signum() * pixels.abs().ceil() / metrics.cell_height;
+                let target = (base - remainder - delta).clamp(0., instance.term.history_size() as f32);
+                // Viewport.ts rounds only after computing the destination.
+                self.terminal_view.scroll_remainder = target.round() - target;
+                if target == base {
+                    return;
+                }
+                whole = running.applied as f32 - target.round();
+            }
+            self.terminal_view.cancel_smooth_scroll(id);
+        }
         if whole == 0. {
             return;
         }
@@ -2270,21 +2369,81 @@ impl Workbench {
         } else if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
             let prefix = if mode.contains(TermMode::APP_CURSOR) { "\x1bO" } else { "\x1b[" };
             instance.input(&format!("{prefix}{}", if up { 'A' } else { 'B' }).repeat(count));
+        } else if smooth {
+            let history = instance.term.history_size() as i64;
+            let current = history - instance.term.display_offset() as i64;
+            let viewport_rows = instance.term.screen_lines() as f32;
+            // scrollable.ts `setScrollPositionSmooth` and `combine`: accumulate from the pending destination,
+            // then start from the displayed row with a fresh clock. Positive wheel deltas scroll up.
+            let revision = instance.scroll_revision;
+            let running = self.terminal_view.smooth_scrolling.get(&id).filter(|running| running.applied == current && running.revision == revision);
+            let base = running.map_or(current, |running| running.animation.to.0 as i64);
+            let target = (base - whole as i64).clamp(0, history);
+            if target == current {
+                self.terminal_view.cancel_smooth_scroll(id);
+                return;
+            }
+            if target == base {
+                return;
+            }
+            let animation = SmoothScroll::start((current as f32, 0.), (target as f32, 0.), (viewport_rows, 0.), cx.background_executor().now());
+            let frames = cx.spawn(async move |workbench, cx| {
+                loop {
+                    cx.background_executor().timer(TERMINAL_SMOOTH_FRAME).await;
+                    let Ok(true) = workbench.update(cx, |workbench, cx| workbench.terminal_smooth_scroll_frame(id, cx)) else { break };
+                }
+            });
+            self.terminal_view.smooth_scrolling.insert(id, TerminalSmoothScroll { animation, revision, applied: current, _frames: frames });
+            return;
         } else {
-            instance.scroll(Scroll::Delta(if up { count as i32 } else { -(count as i32) }));
+            instance.scroll(Scroll::Delta(whole as i32));
+        }
+        if smooth {
+            self.terminal_view.cancel_smooth_scroll(id);
         }
         cx.notify();
     }
 
+    /// Viewport.ts `_handleScroll` requests a scroll only when the rounded row changes.
+    fn terminal_smooth_scroll_frame(&mut self, id: u32, cx: &mut Context<Self>) -> bool {
+        let Some(&TerminalSmoothScroll { animation, revision, applied, .. }) = self.terminal_view.smooth_scrolling.get(&id) else { return false };
+        // setSmoothScrollDuration changes future scrolls. A running operation keeps its duration.
+        let (row, _, done) = animation.tick(cx.background_executor().now());
+        let row = row.round() as i64;
+        if row != applied {
+            let Some(instance) = self.terminal_view.instance_mut(id) else {
+                self.terminal_view.cancel_smooth_scroll(id);
+                return false;
+            };
+            let history = instance.term.history_size() as i64;
+            let next = row.clamp(0, history);
+            if instance.scroll_revision != revision || history - instance.term.display_offset() as i64 != applied || next == applied {
+                self.terminal_view.cancel_smooth_scroll(id);
+                return false;
+            }
+            // A frame continues the same animation, unlike an immediate scroll command.
+            instance.term.scroll_display(Scroll::Delta((applied - next) as i32));
+            self.notify_terminal_parts(id, cx);
+            if !done && let Some(running) = self.terminal_view.smooth_scrolling.get_mut(&id) {
+                running.applied = next;
+            }
+        }
+        if done {
+            self.terminal_view.cancel_smooth_scroll(id);
+        }
+        !done
+    }
+
     /// terminalTabsList.ts: one 22px row per terminal, `┌ ├ └` before the panes of a split group, the inline
-    /// Split and Kill actions on hover once the list is wide enough.
-    fn terminal_tabs_list(&self, at_left: bool, part: gpui::EntityId, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Split and Kill actions on hover once the list is wide enough, only the icons while it is narrow.
+    fn terminal_tabs_list(&self, at_left: bool, width: f32, part: gpui::EntityId, cx: &mut Context<Self>) -> impl IntoElement {
         let view = &self.terminal_view;
         let foreground = self.foreground_or("foreground");
         let active_id = view.group_active_instance_id();
         // terminal.css `.tabs-list-container`: `padding-top: var(--vscode-spacing-size40)`.
-        let mut list = div().id("terminal-tabs").debug_selector(|| "terminal-tabs".into()).w(px(TABS_DEFAULT_WIDTH)).h_full().pt(px(4.)).flex_none().flex().flex_col().overflow_y_scroll().border_color(self.color("panel.border"));
+        let mut list = div().id("terminal-tabs").debug_selector(|| "terminal-tabs".into()).w(px(width)).h_full().pt(px(4.)).flex_none().flex().flex_col().overflow_y_scroll().border_color(self.color("panel.border"));
         list = if at_left { list.border_r_1() } else { list.border_l_1() };
+        let has_text = tabs_sash::has_text(width);
         for group in &view.groups {
             for (index, &id) in group.instances.iter().enumerate() {
                 let Some(instance) = view.instance(id) else { continue };
@@ -2295,7 +2454,6 @@ impl Workbench {
                     _ => "├",
                 };
                 let active = Some(id) == active_id;
-                let description = self.terminal_description(instance);
                 let row = div()
                     .id(("terminal-tab", id as usize))
                     .relative()
@@ -2306,8 +2464,6 @@ impl Workbench {
                     .items_center()
                     .mx(px(self.pane_row_inset()))
                     .rounded(px(4.))
-                    // modernUI tabs.css: a .terminal-tabs-entry with text is padded 8px, not terminal.css's 10px.
-                    .px(px(8.))
                     .text_size(px(13.))
                     .cursor_pointer()
                     .text_color(foreground)
@@ -2317,16 +2473,29 @@ impl Workbench {
                     .when(active, |row| row.child(div().absolute().inset_0().rounded(px(4.)).border_l_1().border_color(self.color("terminal.tab.activeBorder"))))
                     // terminalTabsList.ts labels the tab `${prefix}$(icon) title`, one line of text: spaces, not a gap, around the icon.
                     .when(!prefix.is_empty(), |row| row.child(div().debug_selector(|| "terminal-tab-prefix".into()).flex_none().whitespace_nowrap().child(format!("{prefix} "))))
-                    .child(self.terminal_instance_icon(instance, foreground).debug_selector(|| "terminal-tab-icon".into()))
-                    .child(
-                        // iconlabel.css `.label-description`: margin-left .5em, opacity .7, font-size .9em.
-                        div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().child(div().debug_selector(move || format!("terminal-tab-title-{id}")).min_w_0().overflow_hidden().text_ellipsis().child(format!(" {}", instance.title()))).when(!description.is_empty(), |label| {
-                            label.child(super::icon_label::label_description().flex_none().opacity(0.7).child(description))
-                        }),
-                    )
-                    // terminalTabsList.ts `getDecoration`: the primary status's icon at the row's end, in its severity's color.
-                    .children(instance.primary_status().and_then(|status| status.icon.map(|icon| div().ml(px(5.)).child(self.terminal_status_icon(id, icon, self.terminal_status_color(status.severity).unwrap_or(foreground))))))
-                    .when(TABS_DEFAULT_WIDTH >= TABS_ACTIONBAR_MINIMUM_WIDTH, |row| {
+                    .map(|row| {
+                        let status = instance.primary_status().and_then(|status| Some((status.icon?, self.terminal_status_color(status.severity).unwrap_or(foreground))));
+                        if !has_text {
+                            // terminalTabsList.ts `renderElement`: without text the status icon takes the icon's place, centered (terminal.css).
+                            return row.justify_center().child(div().debug_selector(|| "terminal-tab-icon".into()).child(match status {
+                                Some((icon, color)) => self.terminal_status_icon(id, icon, self.terminal_icon_color(instance, color)),
+                                None => self.terminal_instance_icon(instance, foreground).into_any_element(),
+                            }));
+                        }
+                        let description = self.terminal_description(instance);
+                        // modernUI tabs.css: a .terminal-tabs-entry with text is padded 8px, not terminal.css's 10px.
+                        row.px(px(8.))
+                            .child(self.terminal_instance_icon(instance, foreground).debug_selector(|| "terminal-tab-icon".into()))
+                            .child(
+                                // iconlabel.css `.label-description`: margin-left .5em, opacity .7, font-size .9em.
+                                div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().child(div().debug_selector(move || format!("terminal-tab-title-{id}")).min_w_0().overflow_hidden().text_ellipsis().child(format!(" {}", instance.title()))).when(!description.is_empty(), |label| {
+                                    label.child(super::icon_label::label_description().flex_none().opacity(0.7).child(description))
+                                }),
+                            )
+                            // terminalTabsList.ts `getDecoration`: the primary status's icon at the row's end, in its severity's color.
+                            .children(status.map(|(icon, color)| div().ml(px(5.)).child(self.terminal_status_icon(id, icon, color))))
+                    })
+                    .when(tabs_sash::has_action_bar(width), |row| {
                         row.child(
                             // terminal.css: `.tabs-list .actions { display: none }`, `display: block` on the hovered row.
                             div()

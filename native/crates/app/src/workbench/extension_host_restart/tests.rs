@@ -279,6 +279,30 @@ fn the_third_crash_within_five_minutes_asks_before_a_restart(cx: &mut TestAppCon
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Disposing the old host manager on restart removes its exit listener. If its exit is already queued, the
+/// replacement still has the full crash allowance of nativeExtensionService.ts `_onExtensionHostCrashed`.
+#[gpui::test]
+fn an_intentional_restart_preserves_the_replacement_hosts_crash_allowance(cx: &mut TestAppContext) {
+    let (workbench, cx, host_opened, dir) = silent_host_window(cx, "restart-before-crashes");
+    let (_, old_peer) = restart_silent_host(&workbench, cx, &host_opened);
+    let stopped = workbench.read_with(cx, |workbench, _| workbench.extension_host_starts);
+    let (_, mut current_peer) = restart_silent_host(&workbench, cx, &host_opened);
+    drop(old_peer);
+    workbench.update_in(cx, |workbench, window, cx| workbench.extension_host_exited(stopped, window, cx));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), stopped + 1);
+
+    for crash in 1..=2 {
+        drop(current_peer);
+        current_peer = next_silent_host(cx, &host_opened).unwrap_or_else(|| panic!("crash {crash} must restart automatically"));
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), stopped + 1 + crash);
+    }
+    drop(current_peer);
+    crash_prompt(&workbench, cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), stopped + 3);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// abstractExtensionService.ts `ExtensionHostCrashTracker`: crashes older than 5 minutes do not count.
 #[test]
 fn only_three_crashes_within_five_minutes_stop_the_automatic_restart() {

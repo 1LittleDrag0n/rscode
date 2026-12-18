@@ -238,13 +238,19 @@ impl Workbench {
         }
     }
 
-    /// `$show`: the terminal becomes active (a hidden one joins the view as its own group) and the view shows it.
+    /// `$show`: the terminal becomes active. One of the editor area shows in its editor (`revealActiveEditor`);
+    /// another shows in the view, which a hidden one joins as its own group.
     fn show_extension_terminal(&mut self, id: u32, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_view.editor_instances.contains(&id) {
+            self.reveal_terminal_editor(id, preserve_focus, window, cx);
+            return;
+        }
         self.terminal_view.show_background(id);
         // The panel and editor share a focus handle. Restoring that handle after set_active
         // would discard the editor's preedit and route subsequent keys to the panel.
         if preserve_focus && self.terminal_view.active_editor.is_some() && self.terminal_has_focus(window, cx) {
             self.terminal_view.select_panel_instance(id);
+            self.terminal_view.last_active_editor = None;
             self.open_panel_view(TERMINAL_VIEW_ID, cx);
             self.sync_terminals_to_host();
             cx.notify();

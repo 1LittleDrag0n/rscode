@@ -678,6 +678,37 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[gpui::test]
+    fn revealing_an_editor_preserves_composition_only_while_the_panel_keeps_focus(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::terminal_editor::EditorTarget;
+        use crate::workbench::terminal_view::TerminalLocation;
+
+        let (workbench, cx, _, received) = macos_terminal(cx);
+        let (id, mut ime) = workbench.update_in(cx, |workbench, window, cx| {
+            let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+            let id = workbench.add_terminal_at(launch, TerminalLocation::Editor, window, cx);
+            workbench.open_terminal_editor(id, EditorTarget::Active, window, cx);
+            workbench.open_untitled(None, window, cx);
+            workbench.show_terminal_tab(window, cx);
+            let panel = workbench.terminal_view.active_instance_id().unwrap();
+            assert_ne!(panel, id);
+            (id, TerminalIme::new(cx.weak_entity(), workbench.terminal_view.instance(panel).unwrap(), Bounds::default()))
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            ime.replace_and_mark_text_in_range(None, "한", None, window, cx);
+            workbench.update(cx, |workbench, cx| workbench.reveal_terminal_editor(id, true, window, cx));
+            assert_eq!(ime.marked_text_range(window, cx), Some(0..1));
+            ime.replace_text_in_range(None, "한", window, cx);
+            ime.replace_and_mark_text_in_range(None, "글", None, window, cx);
+            workbench.update(cx, |workbench, cx| workbench.reveal_terminal_editor(id, false, window, cx));
+            assert_eq!(ime.marked_text_range(window, cx), None);
+            ime.replace_text_in_range(None, "글", window, cx);
+        });
+        assert_eq!(*received.borrow(), ["한"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
     fn switching_terminals_discards_marked_text_before_repaint(cx: &mut gpui::TestAppContext) {
         let (workbench, cx, mut ime, received) = macos_terminal(cx);
         let id = ime.id;
