@@ -214,6 +214,7 @@ fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAp
     let (workbench, cx) = workbench_with_terminals(0, cx);
     let reports: [_; 3] = std::array::from_fn(|_| std::rc::Rc::new(std::cell::Cell::new(0)));
     let ids: [_; 3] = workbench.update_in(cx, |w, window, cx| {
+        w.output.register_channel(crate::output::OutputChannel::new("fixture".into(), "Fixture".into(), Default::default(), false));
         {
             let mut settings = w.settings.lock().unwrap();
             settings.configuration.local_user.set_value("terminal.integrated.copyOnSelection", true.into());
@@ -278,10 +279,16 @@ fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAp
         cx.simulate_mouse_down(from, MouseButton::Left, shift);
         cx.simulate_mouse_move(to, MouseButton::Left, shift);
         run(hide, cx);
-        assert!(workbench.read_with(cx, |w, _| !w.terminal_view_visible() || w.terminal_view.group_active_instance_id() == Some(ids[2])), "{hide} hid the selection owner");
-        let release = if hide.ends_with("focusNext") { workbench.read_with(cx, |w, _| w.terminal_view.pane_bounds[&ids[2]].center()) } else { outside };
+        let release = workbench.read_with(cx, |w, _| {
+            let switch = hide.ends_with("focusNext");
+            assert_eq!((w.terminal_view_visible(), w.output_view_visible()), (switch, hide.ends_with("toggleOutput")), "visible views after {hide}");
+            if !switch { return outside; }
+            assert_eq!(w.terminal_view.group_active_instance_id(), Some(ids[2]));
+            w.terminal_view.pane_bounds[&ids[2]].center()
+        });
         cx.simulate_mouse_move(release, MouseButton::Left, shift);
         cx.simulate_mouse_up(release, MouseButton::Left, shift);
+        assert!(workbench.read_with(cx, |w, _| w.terminal_view.selecting == super::SelectionDrag::Canceled), "{hide} ends the hidden owner's gesture");
         run(reopen, cx);
         cx.simulate_mouse_up(outside, MouseButton::Left, plain);
         assert_eq!(reports.each_ref().map(|count| count.get()), [0; 3], "no orphans after {hide}");
