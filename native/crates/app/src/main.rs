@@ -247,6 +247,8 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let launches = launch::listen(&socket);
+    #[cfg(unix)]
+    let listening = launches.is_some();
     let screenshot = flag_value("--screenshot").map(PathBuf::from);
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
     // Typed before the capture, as port/tools/reference/ref-screenshot types KEYS into the reference.
@@ -329,7 +331,10 @@ fn main() -> anyhow::Result<()> {
         perf::mark("code/mainAppReady");
         workbench::accessibility::watch_assistive_apps(cx);
         #[cfg(target_os = "linux")]
-        webview::pump_gtk(cx);
+        {
+            webview::pump_gtk(cx);
+            workbench::warm_linux_monospace(cx);
+        }
         // app.ts `macOpenFiles`: AppKit sends the launch's documents before `applicationDidFinishLaunching:`; they take the
         // startup window's place and open from the task, as effects deferred from this callback never run.
         let launch_urls: Vec<Vec<String>> = std::iter::from_fn(|| urls.try_recv().ok()).collect();
@@ -378,6 +383,14 @@ fn main() -> anyhow::Result<()> {
             cx.activate(true);
         }
     });
+    // extensionHostStarter.ts `onWillShutdown`: the windows are closed; the extension hosts get their grace time to run
+    // `deactivate` and exit before the process does. A launch meanwhile starts an instance of its own (main.ts unlinks
+    // the instance lockfile on shutdown too).
+    #[cfg(unix)]
+    if listening {
+        let _ = std::fs::remove_file(&socket);
+    }
+    exthost::wait_for_exits();
     Ok(())
 }
 
