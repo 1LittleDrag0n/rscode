@@ -28,6 +28,7 @@ use super::explorer_actions::DraggedItems;
 use super::panel::PanelView;
 use super::task_service::WaitOnExit;
 use crate::commands::Outcome;
+use crate::editor::smooth_scroll::SmoothScroll;
 use crate::keybindings::Resolution;
 use crate::main_thread_quick_open::Owner;
 use crate::menus::{MenuAction, MenuId};
@@ -59,6 +60,17 @@ const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(600);
 const TAB_HEIGHT: f32 = 22.;
 /// monaco's `ScrollableElement` wheel sensitivity: px per wheel unit.
 const SCROLL_WHEEL_SENSITIVITY: f32 = 50.;
+
+/// Same 120 Hz timer as the editor in smooth_scrolling.rs.
+const TERMINAL_SMOOTH_FRAME: Duration = Duration::from_millis(8);
+
+struct TerminalSmoothScroll {
+    animation: SmoothScroll,
+    revision: u64,
+    /// Another viewport row means a drag, typing or output took over.
+    applied: i64,
+    _frames: gpui::Task<()>,
+}
 
 pub struct TerminalView {
     pub(super) focus: FocusHandle,
@@ -92,6 +104,8 @@ pub struct TerminalView {
     selecting: Option<u32>,
     /// The wheel's fraction of a line not scrolled yet.
     scroll_remainder: f32,
+    /// The running `terminal.integrated.smoothScrolling` animations, one per instance.
+    smooth_scrolling: HashMap<u32, TerminalSmoothScroll>,
     title_polling: bool,
     /// The focused cursor blinks (`cursorBlinking` or a program's DECSCUSR) and is in its hidden phase.
     cursor_blinking: bool,
@@ -208,6 +222,10 @@ pub enum TerminalInput {
 }
 
 impl TerminalView {
+    pub(super) fn cancel_smooth_scroll(&mut self, id: u32) {
+        self.smooth_scrolling.remove(&id);
+    }
+
     pub fn new(cx: &mut gpui::App) -> Self {
         if cfg!(windows) {
             profiles::prefetch_wsl_distros();
@@ -232,6 +250,7 @@ impl TerminalView {
             tabs_sash: Default::default(),
             selecting: None,
             scroll_remainder: 0.,
+            smooth_scrolling: HashMap::new(),
             title_polling: false,
             cursor_blinking: false,
             cursor_blink_off: false,
@@ -780,6 +799,7 @@ impl Workbench {
 
     /// terminalInstance.ts `reuseTerminal` of a task terminal: `launch` runs in it, after `initial_text`.
     pub(super) fn reuse_terminal(&mut self, id: u32, mut launch: ShellLaunchConfig, initial_text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_view.cancel_smooth_scroll(id);
         self.clear_terminal_notifications(id, window, cx);
         self.prepare_terminal_launch(&mut launch);
         let colors = TerminalColors::new(&self.theme);
@@ -1092,6 +1112,7 @@ impl Workbench {
         let view = &mut self.terminal_view;
         let had_focus = view.focus.is_focused(window);
         let Some(index) = view.instances.iter().position(|instance| instance.id == id) else { return };
+        view.cancel_smooth_scroll(id);
         let instance = view.instances.remove(index);
         view.pane_bounds.remove(&id);
         let in_editor = view.editor_instances.contains(&id);
@@ -2213,8 +2234,11 @@ impl Workbench {
         let Some(metrics) = self.terminal_view.metrics.clone() else { return };
         if let Some(instance) = self.terminal_view.instance_mut(id).filter(|instance| instance.fixed_cols.is_some()) {
             // `scrollYToX: false`: only a horizontal delta scrolls the fixed width xterm; painting clamps it.
-            instance.scroll_x -= f32::from(event.delta.pixel_delta(px(metrics.cell_height)).x);
-            cx.notify();
+            let dx = f32::from(event.delta.pixel_delta(px(metrics.cell_height)).x);
+            if dx != 0. {
+                instance.scroll_x -= dx;
+                cx.notify();
+            }
         }
         let units = match event.delta {
             ScrollDelta::Pixels(delta) => f32::from(delta.y) / 40.,
@@ -2222,9 +2246,33 @@ impl Workbench {
         };
         let key = if event.modifiers.alt { "terminal.integrated.fastScrollSensitivity" } else { "terminal.integrated.mouseWheelScrollSensitivity" };
         let sensitivity = self.setting(key).as_f64().unwrap_or(1.) as f32;
-        let lines = self.terminal_view.scroll_remainder + units * SCROLL_WHEEL_SENSITIVITY * sensitivity / metrics.cell_height;
-        let whole = lines.trunc();
+        let pixels = units * SCROLL_WHEEL_SENSITIVITY * sensitivity;
+        let remainder = self.terminal_view.scroll_remainder;
+        let lines = remainder + pixels / metrics.cell_height;
+        let mut whole = lines.trunc();
         self.terminal_view.scroll_remainder = lines - whole;
+        let smooth = matches!(event.delta, ScrollDelta::Lines(_)) && self.setting("terminal.integrated.smoothScrolling") == true;
+        if !smooth && pixels != 0. {
+            // ScrollableElement reads the future position even for an immediate scroll. Compare
+            // the clamped pixel destination before interrupting an animation at the boundary.
+            if let Some(running) = self.terminal_view.smooth_scrolling.get(&id)
+                && let Some(instance) = self.terminal_view.instance(id)
+                && instance.scroll_revision == running.revision
+                && !instance.term.mode().intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN)
+                && instance.term.history_size() as i64 - instance.term.display_offset() as i64 == running.applied
+            {
+                let base = running.animation.to.0;
+                let delta = pixels.signum() * pixels.abs().ceil() / metrics.cell_height;
+                let target = (base - remainder - delta).clamp(0., instance.term.history_size() as f32);
+                // Viewport.ts rounds only after computing the destination.
+                self.terminal_view.scroll_remainder = target.round() - target;
+                if target == base {
+                    return;
+                }
+                whole = running.applied as f32 - target.round();
+            }
+            self.terminal_view.cancel_smooth_scroll(id);
+        }
         if whole == 0. {
             return;
         }
@@ -2242,10 +2290,69 @@ impl Workbench {
         } else if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
             let prefix = if mode.contains(TermMode::APP_CURSOR) { "\x1bO" } else { "\x1b[" };
             instance.input(&format!("{prefix}{}", if up { 'A' } else { 'B' }).repeat(count));
+        } else if smooth {
+            let history = instance.term.history_size() as i64;
+            let current = history - instance.term.display_offset() as i64;
+            let viewport_rows = instance.term.screen_lines() as f32;
+            // scrollable.ts `setScrollPositionSmooth` and `combine`: accumulate from the pending destination,
+            // then start from the displayed row with a fresh clock. Positive wheel deltas scroll up.
+            let revision = instance.scroll_revision;
+            let running = self.terminal_view.smooth_scrolling.get(&id).filter(|running| running.applied == current && running.revision == revision);
+            let base = running.map_or(current, |running| running.animation.to.0 as i64);
+            let target = (base - whole as i64).clamp(0, history);
+            if target == current {
+                self.terminal_view.cancel_smooth_scroll(id);
+                return;
+            }
+            if target == base {
+                return;
+            }
+            let animation = SmoothScroll::start((current as f32, 0.), (target as f32, 0.), (viewport_rows, 0.), cx.background_executor().now());
+            let frames = cx.spawn(async move |workbench, cx| {
+                loop {
+                    cx.background_executor().timer(TERMINAL_SMOOTH_FRAME).await;
+                    let Ok(true) = workbench.update(cx, |workbench, cx| workbench.terminal_smooth_scroll_frame(id, cx)) else { break };
+                }
+            });
+            self.terminal_view.smooth_scrolling.insert(id, TerminalSmoothScroll { animation, revision, applied: current, _frames: frames });
+            return;
         } else {
-            instance.scroll(Scroll::Delta(if up { count as i32 } else { -(count as i32) }));
+            instance.scroll(Scroll::Delta(whole as i32));
+        }
+        if smooth {
+            self.terminal_view.cancel_smooth_scroll(id);
         }
         cx.notify();
+    }
+
+    /// Viewport.ts `_handleScroll` requests a scroll only when the rounded row changes.
+    fn terminal_smooth_scroll_frame(&mut self, id: u32, cx: &mut Context<Self>) -> bool {
+        let Some(&TerminalSmoothScroll { animation, revision, applied, .. }) = self.terminal_view.smooth_scrolling.get(&id) else { return false };
+        // setSmoothScrollDuration changes future scrolls. A running operation keeps its duration.
+        let (row, _, done) = animation.tick(cx.background_executor().now());
+        let row = row.round() as i64;
+        if row != applied {
+            let Some(instance) = self.terminal_view.instance_mut(id) else {
+                self.terminal_view.cancel_smooth_scroll(id);
+                return false;
+            };
+            let history = instance.term.history_size() as i64;
+            let next = row.clamp(0, history);
+            if instance.scroll_revision != revision || history - instance.term.display_offset() as i64 != applied || next == applied {
+                self.terminal_view.cancel_smooth_scroll(id);
+                return false;
+            }
+            // A frame continues the same animation, unlike an immediate scroll command.
+            instance.term.scroll_display(Scroll::Delta((applied - next) as i32));
+            self.notify_terminal_parts(id, cx);
+            if !done && let Some(running) = self.terminal_view.smooth_scrolling.get_mut(&id) {
+                running.applied = next;
+            }
+        }
+        if done {
+            self.terminal_view.cancel_smooth_scroll(id);
+        }
+        !done
     }
 
     /// terminalTabsList.ts: one 22px row per terminal, `┌ ├ └` before the panes of a split group, the inline

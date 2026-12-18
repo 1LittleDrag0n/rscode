@@ -97,6 +97,8 @@ pub struct TerminalInstance {
     pub fixed_cols: Option<u16>,
     /// The horizontal scroll of a fixed width terminal, in pixels.
     pub scroll_x: f32,
+    /// An immediate scroll takes over from an animated wheel even at the same viewport row.
+    pub scroll_revision: u64,
     /// Text the process asked to put on the clipboard (OSC 52).
     pub clipboard_requests: Vec<String>,
     /// OSC 99 notification sequences, the data after `99;`, for the workbench's handler.
@@ -224,6 +226,7 @@ impl TerminalInstance {
             grid_top: 0.,
             fixed_cols: None,
             scroll_x: 0.,
+            scroll_revision: 0,
             clipboard_requests: Vec::new(),
             osc99_sequences: Vec::new(),
             osc99: osc99::Osc99::default(),
@@ -588,7 +591,7 @@ impl TerminalInstance {
     }
 
     fn follow_input(&mut self, data: &str) {
-        self.term.scroll_display(Scroll::Bottom);
+        self.scroll(Scroll::Bottom);
         self.term.clear_selection();
         self.prompt_input.user_input(data);
         if let Some(on_input) = &mut self.on_input {
@@ -715,7 +718,7 @@ impl TerminalInstance {
     /// xterm.js `clear`: the cursor's line becomes the buffer's first and the scrollback goes.
     pub fn clear(&mut self) {
         let cursor = self.term.cursor().point;
-        self.term.scroll_display(Scroll::Bottom);
+        self.scroll(Scroll::Bottom);
         // SU (no scrollback in a full scroll region), ED 3 and CUP, as xterm.js `clear` moves the lines.
         let lines = cursor.line.0;
         let sequences = format!("{}\x1b[3J\x1b[1;{}H", if lines > 0 { format!("\x1b[{lines}S") } else { String::new() }, cursor.column.0 + 1);
@@ -729,6 +732,7 @@ impl TerminalInstance {
     }
 
     pub fn scroll(&mut self, scroll: Scroll) {
+        self.scroll_revision = self.scroll_revision.wrapping_add(1);
         self.term.scroll_display(scroll);
     }
 
