@@ -84,7 +84,7 @@ type Stat = (SystemTime, u64);
 
 #[derive(Default)]
 pub(super) struct TextFiles {
-    stats: HashMap<(String, PathBuf), Stat>,
+    pub(super) stats: HashMap<(String, PathBuf), Stat>,
     pending_files: Vec<Weak<PathBuf>>,
     closing_drafts: Vec<Weak<CloseOrigin>>,
     /// textFileEditorModel.ts `preferredLanguageId`: models whose language was picked, which `files.associations`
