@@ -1716,11 +1716,15 @@ impl EditorGroup {
         }
     }
 
+    /// Every code editor of every group: `code_editors` and the other groups' tabs. `active` can return any of
+    /// them, so one left out keeps a cursor past the end of a line another editor of its model shortened.
     fn synced_editors_mut(&mut self) -> impl Iterator<Item = &mut OpenEditor> {
         let others = self.other_groups.iter_mut().flat_map(|group| &mut group.editors);
         let diff_editors = self.diffs.values_mut().flat_map(|diff| [diff.original_editor.as_mut(), diff.modified_editor.as_mut()]).flatten();
         let file_editors = self.multi_diffs.values_mut().flat_map(MultiDiffInput::editors_mut);
-        self.editors.iter_mut().chain(others).chain(diff_editors).chain(file_editors)
+        let input_editors = self.merges.values_mut().flat_map(|merge| &mut merge.input_editors).flatten();
+        let peek_editors = self.peek_editors.iter_mut().map(|peek| &mut peek.editor);
+        self.editors.iter_mut().chain(&mut self.models).chain(others).chain(diff_editors).chain(file_editors).chain(input_editors).chain(peek_editors)
     }
 
     /// Shows the model at `index` of `models` in a new editor.
@@ -1860,8 +1864,11 @@ impl EditorGroup {
         }
     }
 
+    /// editorGroupModel.ts `setEditorActive`: an editor the group does not have changes nothing. A click or key can
+    /// name a tab of an earlier frame that is gone by now (rscode#867).
     pub fn activate(&mut self, index: usize) {
-        let id = self.editors[index].model_id;
+        let Some(editor) = self.editors.get(index) else { return };
+        let id = editor.model_id;
         let shown = self.recent.first().copied();
         self.recent.retain(|recent| *recent != id);
         self.recent.insert(0, id);
@@ -2042,6 +2049,21 @@ mod tests {
         let words: Vec<_> = (0..=6).map(|column| document.word_at(&languages, 0, column)).collect();
         assert_eq!(words, [Some(0..3), Some(0..3), Some(0..3), Some(3..5), Some(3..5), Some(5..9), Some(5..9)]);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn activating_an_editor_the_group_does_not_have_changes_nothing() {
+        // editorGroupModel.ts `setEditorActive` returns when `findEditor` finds no editor (rscode#867).
+        let mut group = EditorGroup::default();
+        group.activate(0);
+        assert_eq!(group.active_index(), None);
+
+        let mut document = TextDocument::untitled(Path::new("/w/a.txt"), "a", None, &Languages::new(&[]), &crate::default_settings().lock().unwrap());
+        document.scheme = "file".into();
+        group.open(document, false);
+        let recent = group.recent.clone();
+        group.activate(1);
+        assert_eq!((group.active_index(), &group.recent), (Some(0), &recent));
     }
 
     #[test]

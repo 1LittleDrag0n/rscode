@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { render } from './release-notes.ts';
 
 const template = readFileSync(new URL('../../../.github/RELEASE_TEMPLATE.md', import.meta.url), 'utf8');
-const draft = template.replace(/\{\{(?!channel|version|upstream|release|assets|compare|chart)[^{}]+\}\}/g, 'example')
+const draft = template.replace(/\{\{(?!channel|version|upstream|previous|release|assets|compare|chart)[^{}]+\}\}/g, 'example')
 	.replaceAll('| | | |', '| 1 | 2 | 4 |').replace('| | | - |', '| 1 | 2 | - |');
 const tag = 'v1.151.0.1';
 const previous = 'v1.150.0.1';
@@ -18,6 +18,16 @@ test('the chart and full table use the same medians, with an independent scale f
 	expect(svg).toContain('width="43.00"');
 	expect(svg).toContain('>1 MiB</text>');
 	expect(svg).not.toContain('NaN');
+});
+
+test('downloads and checksums stay outside the chart and the changelog uses the published baseline', () => {
+	const { notes, svg } = render(draft, 'v1.151.0.3', 'v1.151.0.1');
+	expect(notes).toContain('## Full changelog since 1.151.0.1');
+	expect(notes).toContain('/compare/v1.151.0.1...v1.151.0.3');
+	expect(notes).toContain('/download/v1.151.0.3/RSCode-1.151.0.3-win32-x64.zip');
+	expect(notes).toContain('<summary>SHA-256 checksums</summary>');
+	expect(svg).not.toContain('SHA-256');
+	expect(svg).toContain('First window (s)');
 });
 
 test('Insiders links target the pre-release, never latest', () => {

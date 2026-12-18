@@ -2,7 +2,12 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const template = readFileSync(join(import.meta.dir, '../../../.github/RELEASE_TEMPLATE.md'), 'utf8');
-const metrics = template.split('\n').filter(line => line.startsWith('| ')).slice(1).map(line => line.split('|')[1].trim());
+const metrics = benchmarkRows(template).slice(2).map(row => row[0]);
+
+function benchmarkRows(notes: string) {
+	const table = notes.split('## Benchmark\n')[1]?.split('</details>')[0] ?? '';
+	return table.split('\n').filter(line => line.startsWith('|')).map(line => line.split('|').slice(1, -1).map(cell => cell.trim()));
+}
 
 const repo = 'https://github.com/rokartur/rscode';
 const tagPattern = /^v(\d+\.\d+\.\d+)\.\d+(-insider)?$/;
@@ -14,8 +19,7 @@ const panels = [
 ] as const;
 
 function chart(notes: string, version: string) {
-	const table = notes.split('## Benchmark\n')[1]?.split('</details>')[0] ?? '';
-	const rows = table.split('\n').filter(line => line.startsWith('|')).map(line => line.split('|').slice(1, -1).map(cell => cell.trim()));
+	const rows = benchmarkRows(notes);
 	const apps = ['RSCode', 'VS Code', 'Zed'];
 	if (rows.length !== metrics.length + 2 || !apps.every((app, index) => rows[0][index + 1]?.startsWith(app + ' '))) {
 		throw new Error('Expected the benchmark rows for RSCode, VS Code and Zed');
@@ -66,7 +70,7 @@ export function render(draft: string, tag: string, previous: string) {
 	const release = `${repo}/releases/tag/${tag}`;
 	const image = `https://raw.githubusercontent.com/rokartur/rscode/main/port/results/releases/${tag}.svg`;
 	const fields = new Map(Object.entries({
-		channel: match[2] ? 'Insiders' : 'Stable', version, upstream: match[1], release,
+		channel: match[2] ? 'Insiders' : 'Stable', version, upstream: match[1], previous: previous.slice(1), release,
 		assets: `${repo}/releases/download/${tag}`, compare: `${repo}/compare/${previous}...${tag}`,
 		chart: `![Startup, peak memory and idle CPU for RSCode, VS Code and Zed. Exact values below.](${image})`,
 	}));
