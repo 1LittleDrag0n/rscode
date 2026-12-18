@@ -5,7 +5,6 @@
 // Not ported yet: the ViewContainerTitleContext and ViewTitleContext menus (right click on the title and on pane
 // headers) with `<view id>.removeView`, workspace-scoped visibility (`visibleWorkspace`).
 
-use std::collections::HashMap;
 
 use gpui::{Context, Div, MouseButton, MouseDownEvent, Stateful, Window, prelude::*, px};
 use serde_json::{Value, json};
@@ -86,7 +85,7 @@ impl Workbench {
     }
 
     /// viewMenuActions.ts `ViewContainerMenuActions`: the key context its `MenuId.ViewContainerTitle` is read with.
-    pub(super) fn view_container_context(&self, container: &str, window: &Window) -> HashMap<String, Value> {
+    pub(super) fn view_container_context(&self, container: &str, window: &Window) -> crate::contextkey::KeyContext {
         let container_id = self.container_id(container);
         let mut context = self.key_context(window);
         context.insert("viewContainerLocation".into(), json!(super::view_locations::location_name(self.container_location(container_id))));
@@ -95,7 +94,7 @@ impl Workbench {
     }
 
     /// The container's `MenuId.ViewContainerTitle` items outside `navigation`, as its `...` lists them.
-    pub(super) fn view_container_secondary_menu(&self, context: &HashMap<String, Value>) -> Vec<MenuAction> {
+    pub(super) fn view_container_secondary_menu(&self, context: &crate::contextkey::KeyContext) -> Vec<MenuAction> {
         crate::menus::menu_group_actions(&self.menus, MenuId::ViewContainerTitle, context, |group| group != "navigation")
     }
 
@@ -103,9 +102,10 @@ impl Workbench {
     fn container_view_entries(&self, container: &str) -> Vec<ViewEntry> {
         let container_id = self.container_id(container);
         let mut entries = Vec::new();
+        let when_context = self.view_when_context();
         for view in self.views_in(container_id) {
             // A view lists while its `when` holds, hidden or not.
-            if self.view_when_holds(&view) {
+            if self.view_when_holds(&view, &when_context) {
                 // explorerViewlet.ts and search.contribution.ts: Folders and Search set `canToggleVisibility: false`.
                 entries.push(ViewEntry { id: view.id, name: view.name.into(), can_toggle: view.id != FILE_VIEW && view.id != super::view_locations::SEARCH_VIEW });
             }

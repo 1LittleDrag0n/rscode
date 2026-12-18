@@ -125,6 +125,80 @@ pub use notify::{Error as WatchError, ErrorKind as WatchErrorKind};
 /// the watcher's locks: it must not block or call back into the watcher.
 pub type OnError = Arc<dyn Fn(&WatchError) + Send + Sync>;
 
+/// fileService.ts `onDidFilesChange` of a window: the changes its workspace watcher (workspaceWatcher.ts) reports, for
+/// every part of the window that hears them. Upstream the extension host takes them from there
+/// (mainThreadFileSystemEventService.ts forwards `onDidFilesChange` as `$onFileEvent`) instead of watching the
+/// workspace again; a second recursive watch of each folder doubled inotify's watches and events.
+#[derive(Clone, Default)]
+pub struct FileChanges(Arc<Mutex<Subscribers>>);
+
+type Subscriber = Arc<dyn Fn(&[Change]) + Send + Sync>;
+
+#[derive(Default)]
+struct Subscribers {
+    next: u64,
+    listeners: Vec<(u64, Subscriber)>,
+    workspace: Weak<Mutex<HashMap<u64, Watch>>>,
+}
+
+impl FileChanges {
+    /// Associate the window's live recursive watches with the batches it publishes. Neither side owns the other.
+    pub fn set_workspace_watcher(&self, watcher: &Watcher) {
+        self.0.lock().unwrap().workspace = Arc::downgrade(&watcher.watches);
+        if let Some(target) = watcher.restart_target.get() {
+            let _ = target.workspace_changes.set(Arc::downgrade(&self.0));
+        }
+        self.publish(&[]);
+    }
+
+    /// `listener` hears every later `publish` until the subscription drops. An empty batch signals that coverage
+    /// may have changed (a workspace watcher starts, stops or recovers). It runs on the publisher's thread, the
+    /// watcher's: it must not block or call back into the watcher.
+    pub fn subscribe(&self, listener: impl Fn(&[Change]) + Send + Sync + 'static) -> FileChangesSubscription {
+        let mut subscribers = self.0.lock().unwrap();
+        subscribers.next += 1;
+        let id = subscribers.next;
+        subscribers.listeners.push((id, Arc::new(listener)));
+        FileChangesSubscription { changes: Arc::downgrade(&self.0), id }
+    }
+
+    pub fn publish(&self, changes: &[Change]) {
+        // Called outside the lock: a listener may subscribe or drop a subscription.
+        let listeners: Vec<Subscriber> = self.0.lock().unwrap().listeners.iter().map(|(_, listener)| listener.clone()).collect();
+        for listener in listeners {
+            listener(changes);
+        }
+    }
+}
+
+/// Ends its `FileChanges::subscribe` when dropped.
+pub struct FileChangesSubscription {
+    changes: Weak<Mutex<Subscribers>>,
+    id: u64,
+}
+
+impl FileChangesSubscription {
+    /// parcelWatcher.ts `subscribe`: only reuse a live registration that delivers this exact path. In particular,
+    /// the workspace folder list alone cannot say whether a watch failed, filtered the file or followed a link.
+    pub fn covers_file(&self, path: &Path) -> bool {
+        let Some(changes) = self.changes.upgrade() else { return false };
+        let Some(watches) = changes.lock().unwrap().workspace.upgrade() else { return false };
+        let Ok(real) = std::fs::canonicalize(path) else { return false };
+        if !real.is_file() {
+            return false;
+        }
+        watches.lock().unwrap().values().any(|watch| watch.registered && watch.recursive && watch.covers(&real).as_deref() == Some(path))
+    }
+}
+
+impl Drop for FileChangesSubscription {
+    fn drop(&mut self) {
+        if let Some(changes) = self.changes.upgrade() {
+            changes.lock().unwrap().listeners.retain(|(id, _)| *id != self.id);
+        }
+    }
+}
+
 /// Watches folders and files by id; every batch of changes any watch covers goes to the callback, on the watcher's thread.
 pub struct Watcher {
     fs_events: Arc<Mutex<Backend>>,
@@ -159,6 +233,9 @@ impl Drop for Watcher {
     fn drop(&mut self) {
         self.on_changes.lock().unwrap().take();
         self.errors.lock().unwrap().on_error.take();
+        if let Some(target) = self.restart_target.get() {
+            target.coverage_changed(true);
+        }
     }
 }
 
@@ -210,6 +287,9 @@ impl Watcher {
         watches.insert(id, watch);
         // POLLER is locked before a watcher's watches, never after.
         drop(watches);
+        if recursive && started == Started::Registered {
+            self.polled().coverage_changed(false);
+        }
         if started.is_suspended() {
             poll_suspended(self.polled())?;
         }
@@ -245,14 +325,21 @@ impl Watcher {
         }
         drop(fs_events);
         drop(watches);
+        if watch.recursive {
+            self.polled().coverage_changed(false);
+        }
         if suspended && let Err(error) = poll_suspended(self.polled()) {
             eprintln!("[File Watcher] {error}");
         }
     }
 
     fn polled(&self) -> Polled {
+        if let Some(target) = self.restart_target.get() {
+            return target.clone();
+        }
         Polled {
             watches: Arc::downgrade(&self.watches),
+            workspace_changes: Arc::default(),
             fs_events: Arc::downgrade(&self.fs_events),
             on_changes: Arc::downgrade(&self.on_changes),
             errors: Arc::downgrade(&self.errors),
@@ -265,10 +352,26 @@ impl Watcher {
 #[derive(Clone)]
 struct Polled {
     watches: Weak<Mutex<HashMap<u64, Watch>>>,
+    workspace_changes: Arc<OnceLock<Weak<Mutex<Subscribers>>>>,
     fs_events: Weak<Mutex<Backend>>,
     on_changes: Weak<Callback>,
     errors: Weak<Errors>,
     recursive_roots: Weak<RecursiveRoots>,
+}
+
+impl Polled {
+    fn coverage_changed(&self, dropped: bool) {
+        let Some(changes) = self.workspace_changes.get().and_then(Weak::upgrade) else { return };
+        if dropped {
+            let mut subscribers = changes.lock().unwrap();
+            // A replacement may have already taken over the window's stream.
+            if !subscribers.workspace.ptr_eq(&self.watches) {
+                return;
+            }
+            subscribers.workspace = Weak::new();
+        }
+        FileChanges(changes).publish(&[]);
+    }
 }
 
 /// One thread polls the suspended watches of every watcher, as long as one has any.
@@ -325,15 +428,21 @@ fn resume_appeared(polled: &Polled) -> bool {
     appeared.sort_by_key(|id| watches[id].root.as_os_str().len());
     let mut fs_events = fs_events.lock().unwrap();
     let mut added = Vec::new();
+    let mut restored_coverage = false;
     for id in appeared {
         // A path a registered recursive watch covers now: that watch has delivered its `Added`.
-        if restart_watch(&mut fs_events, &mut watches, id, &errors, &recursive_roots) != Started::Covered {
+        let started = restart_watch(&mut fs_events, &mut watches, id, &errors, &recursive_roots);
+        restored_coverage |= started == Started::Registered && watches[&id].recursive;
+        if started != Started::Covered {
             added.push(Change { path: watches[&id].root.clone(), kind: ChangeType::Added });
         }
     }
     drop(fs_events);
     let polling = watches.values().any(|watch| watch.suspended);
     drop(watches);
+    if restored_coverage {
+        polled.coverage_changed(false);
+    }
     if !added.is_empty()
         && let Some(on_changes) = &*on_changes.lock().unwrap()
     {
@@ -503,8 +612,14 @@ fn mode(recursive: bool) -> RecursiveMode {
 /// parcel-bundler/watcher#76). notify follows them unless this is off, so a Wine `dosdevices/z:` link to `/`
 /// is watched as the whole disk, including `/proc` symlink loops. The path the watch was asked for is still
 /// followed when that path is itself a link. FSEvents ignores the flag.
-fn notify_backend(handler: Handler) -> notify::Result<Backend> {
-    let config = notify::Config::default().with_follow_symlinks(false);
+///
+/// It is told only the events the handler takes: creations, removals and modifications, as
+/// parcel's inotify backend watches (`IN_CREATE`, `IN_DELETE`, `IN_MODIFY`, `IN_ATTRIB`, the moves and the root's own
+/// deletion and move), never an open or a close. notify's default also asks inotify for every open and every close
+/// after a write (`Access` events, which `Handler` drops): a `git status` in a watched workspace opened every folder
+/// and many files below it, hundreds of events that woke notify's thread for nothing.
+fn notify_backend(handler: impl notify::EventHandler) -> notify::Result<Backend> {
+    let config = notify::Config::default().with_follow_symlinks(false).with_event_kinds(notify::EventKindMask::CORE);
     let watcher = <notify::RecommendedWatcher as notify::Watcher>::new(handler, config)?;
     Ok(Box::new(watcher))
 }
@@ -581,7 +696,10 @@ impl Handler {
             match notify_backend(self.clone()) {
                 Ok(backend) => break backend,
                 Err(error) if is_out_of_handles(&error) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                Err(error) => return eprintln!("[File Watcher] {error}"),
+                Err(error) => {
+                    polled.coverage_changed(false);
+                    return eprintln!("[File Watcher] {error}");
+                }
             }
         };
         let mut watches = watches.lock().unwrap();
@@ -599,8 +717,11 @@ impl Handler {
         }
         drop(fs_events);
         drop(watches);
-        if suspended && let Err(error) = poll_suspended(polled.clone()) {
-            eprintln!("[File Watcher] {error}");
+        polled.coverage_changed(false);
+        if suspended {
+            if let Err(error) = poll_suspended(polled.clone()) {
+                eprintln!("[File Watcher] {error}");
+            }
         }
     }
 }
@@ -692,8 +813,11 @@ fn deliver_batches(receiver: &Receiver<Change>, watches: &Mutex<HashMap<u64, Wat
                 }
             }
         }
-        if !deleted_roots.is_empty() && let Err(error) = poll_suspended(polled.clone()) {
-            eprintln!("[File Watcher] {error}");
+        if !deleted_roots.is_empty() {
+            polled.coverage_changed(false);
+            if let Err(error) = poll_suspended(polled.clone()) {
+                eprintln!("[File Watcher] {error}");
+            }
         }
         let changes = coalesce(covered);
         if !changes.is_empty()
@@ -719,6 +843,54 @@ mod tests {
     /// A handler for `watcher`'s first backend, as `Watcher::new` gives notify, sending its changes to `sender`.
     fn handler_of(watcher: &Watcher, sender: Sender<Change>) -> Handler {
         Handler { sender, errors: watcher.errors.clone(), recursive_roots: watcher.recursive_roots.clone(), restarts: Arc::default(), backend: 0, restart_target: watcher.restart_target.clone() }
+    }
+
+    /// A file read in a watched folder raises nothing in notify's backend; a write still does.
+    #[test]
+    fn the_backend_hears_writes_not_reads() {
+        let dir = std::env::temp_dir().join(format!("rscode-watch-reads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("read.txt");
+        std::fs::write(&file, "content").unwrap();
+        let (sender, receiver) = channel::<notify::Result<notify::Event>>();
+        let mut backend = notify_backend(sender).unwrap();
+        backend.watch(&dir, RecursiveMode::Recursive).unwrap();
+        let _ = std::fs::read_dir(&dir).unwrap().count();
+        let _ = std::fs::read_to_string(&file).unwrap();
+        let written = dir.join("written.txt");
+        std::fs::write(&written, "new").unwrap();
+        // FSEvents can still report creation of the directory and read.txt. Only the new file
+        // marks the end of the read check, and an access event before it fails the test.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut heard_write = false;
+        while let Ok(event) = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            let event = event.unwrap();
+            assert!(!event.kind.is_access(), "unexpected access event: {event:?}");
+            if (event.kind.is_create() || event.kind.is_modify()) && event.paths.iter().any(|path| path.ends_with("written.txt")) {
+                heard_write = true;
+                break;
+            }
+        }
+        drop(backend);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(heard_write, "no change reported for {written:?}");
+    }
+
+    /// rscode#881: FSEvents takes paths decomposed (NFD), so a folder under 1024 bytes whose decomposed path is longer makes
+    /// `FSEventStreamCreate` return NULL after it already released the stream context. The watch fails, the app does not crash.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_path_too_long_for_fsevents_fails_the_watch() {
+        let component = "한".repeat(80);
+        let root = std::env::temp_dir().join(format!("rscode-watch-nfd-{}", std::process::id()));
+        let dir = root.join(&component).join(&component).join(&component);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (sender, _receiver) = channel::<notify::Result<notify::Event>>();
+        let mut backend = notify_backend(sender).unwrap();
+        let watched = backend.watch(&dir, RecursiveMode::Recursive);
+        drop(backend);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(matches!(watched, Err(notify::Error { kind: notify::ErrorKind::WatchStartFailed, .. })), "{watched:?}");
     }
 
     #[test]
@@ -1054,11 +1226,12 @@ mod tests {
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.on_error(Arc::new(move |error: &notify::Error| errors.send(is_unexpected(error)).unwrap()));
         watcher.watch(1, &dir, true, &[]).unwrap();
-        // The folder appears without read permission at once, before the poller can see it readable.
+        // The folder appears without read permission at once, before the poller can see it readable. It keeps write
+        // permission: macOS renames a folder only with write permission on the folder itself.
         let staged = dir.with_extension("staged");
         let _ = std::fs::remove_dir(&staged);
         std::fs::create_dir(&staged).unwrap();
-        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o300)).unwrap();
         std::fs::rename(&staged, &dir).unwrap();
         let unexpected = seen.recv_timeout(Duration::from_secs(3));
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1380,6 +1553,53 @@ mod tests {
         assert_eq!(delivered, [file.as_os_str()]);
     }
 
+    #[test]
+    fn only_live_included_workspace_files_can_reuse_the_stream() {
+        let dir = std::env::temp_dir().join(format!("files-watch-reuse-{}", std::process::id()));
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let file = src.join("file.ts");
+        let excluded = src.join("excluded.ts");
+        let outside = dir.join("outside.ts");
+        for path in [&file, &excluded, &outside] {
+            std::fs::write(path, "").unwrap();
+        }
+        let changes = FileChanges::default();
+        let subscription = changes.subscribe(|_| {});
+        let mut window = Watcher::new(|_| {}).unwrap();
+        window.watch(1, &src, true, &["**/excluded.ts".into()]).unwrap();
+        changes.set_workspace_watcher(&window);
+        assert!(subscription.covers_file(&file));
+        assert!(!subscription.covers_file(&src));
+        assert!(!subscription.covers_file(&excluded));
+        assert!(!subscription.covers_file(&outside));
+        assert!(!subscription.covers_file(&src.join("missing.ts")));
+        let mut replacement = Watcher::new(|_| {}).unwrap();
+        replacement.watch(2, &dir, true, &[]).unwrap();
+        changes.set_workspace_watcher(&replacement);
+        drop(window);
+        assert!(subscription.covers_file(&outside));
+        replacement.unwatch(2);
+        assert!(!subscription.covers_file(&file));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn file_changes_reach_every_subscriber_until_it_drops() {
+        let changes = FileChanges::default();
+        let (first, heard_first) = channel::<Vec<Change>>();
+        let (second, heard_second) = channel::<Vec<Change>>();
+        let first = Mutex::new(first);
+        let second = Mutex::new(second);
+        let subscription = changes.subscribe(move |batch| first.lock().unwrap().send(batch.to_vec()).unwrap());
+        let _kept = changes.subscribe(move |batch| second.lock().unwrap().send(batch.to_vec()).unwrap());
+        changes.publish(&[change("/w/a.txt", Updated)]);
+        drop(subscription);
+        changes.publish(&[change("/w/b.txt", Added)]);
+        assert_eq!(heard_first.try_iter().collect::<Vec<_>>(), [vec![change("/w/a.txt", Updated)]]);
+        assert_eq!(heard_second.try_iter().collect::<Vec<_>>(), [vec![change("/w/a.txt", Updated)], vec![change("/w/b.txt", Added)]]);
+    }
+
     /// nodejsWatcherLib.ts `onWatchedPathDeleted(requestResource)`: a watched folder's own deletion names the folder.
     #[test]
     fn a_deleted_watched_folder_reports_its_own_path() {
@@ -1445,7 +1665,15 @@ mod tests {
         let (sender, receiver) = channel();
         let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
         watcher.watch(1, &dir, true, &[]).unwrap();
+        let changes = FileChanges::default();
+        changes.set_workspace_watcher(&watcher);
+        let (restored, coverage) = channel();
+        let _subscription = changes.subscribe(move |batch| {
+            assert!(batch.is_empty());
+            let _ = restored.send(());
+        });
         std::fs::create_dir_all(&dir).unwrap();
+        coverage.recv_timeout(Duration::from_secs(3)).expect("resuming the recursive watch publishes its coverage");
         let mut seen = Vec::new();
         while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
             seen.extend(changes);

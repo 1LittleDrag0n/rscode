@@ -565,6 +565,61 @@ fn a_part_without_its_default_opens_its_first_container_and_hides_when_none_is_l
     workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::AuxiliaryBar)));
 }
 
+fn assert_hidden_panel_fallback(move_terminal: bool, cx: &mut TestAppContext) {
+    let (workbench, cx, containers) = removable_containers(cx);
+    if move_terminal {
+        workbench.update(cx, |workbench, _| {
+            let mut customizations = std::rc::Rc::unwrap_or_clone(workbench.view_customizations());
+            customizations["viewContainerLocations"][TERMINAL_VIEW_ID] = serde_json::json!(2);
+            workbench.save_view_customizations(&customizations);
+        });
+    }
+    run(&workbench, cx, "workbench.view.extension.portPanel");
+    assert!(cx.debug_bounds("pane-header-portPanel.first").is_some());
+
+    run(&workbench, cx, "workbench.action.togglePanel");
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::Panel)));
+    workbench.update(cx, |workbench, cx| workbench.set_running_extensions(vec![containers], cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::Panel)));
+
+    run(&workbench, cx, "workbench.action.togglePanel");
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.is_part_visible(Part::Panel));
+        assert_eq!(workbench.active_panel_id(), Some(crate::workbench::problems_view::MARKERS_CONTAINER_ID));
+    });
+}
+
+/// layout.ts `setPanelHidden(false)`: a hidden panel whose last active container has no view left opens the first
+/// panel container with views even when Terminal is in the panel.
+#[gpui::test]
+fn a_hidden_panel_whose_last_container_goes_opens_its_first_visible_container(cx: &mut TestAppContext) {
+    assert_hidden_panel_fallback(false, cx);
+}
+
+#[gpui::test]
+fn a_hidden_panel_without_terminal_opens_its_first_visible_container(cx: &mut TestAppContext) {
+    assert_hidden_panel_fallback(true, cx);
+}
+
+/// layout.ts `setPanelHidden(false)`: a hidden panel whose stored built-in container has no visible view falls back
+/// to the first panel container with views rather than selecting the empty stored view.
+#[gpui::test]
+fn a_hidden_panel_with_an_empty_stored_view_opens_its_first_visible_container(cx: &mut TestAppContext) {
+    let stores = crate::workbench::part_grid::tests::stores();
+    stores.workspace.lock().unwrap().set("workbench.panelpart.activepanelid", crate::workbench::testing_view::TEST_RESULTS_VIEW_ID.to_string());
+    let (workbench, cx) = crate::workbench::part_grid::tests::open(None, &stores, cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.testing.results.is_empty());
+        assert!(!workbench.is_part_visible(Part::Panel));
+    });
+    run(&workbench, cx, "workbench.action.togglePanel");
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.is_part_visible(Part::Panel));
+        assert_eq!(workbench.active_panel_id(), Some(crate::workbench::problems_view::MARKERS_CONTAINER_ID));
+    });
+}
+
 /// A side bar left with no container hides; shown again it draws Extensions (`leave_moved_side_bar_container`'s
 /// fallback), not the container that went.
 #[gpui::test]
@@ -677,4 +732,61 @@ fn a_raster_container_icon_is_read_off_the_main_thread_when_it_registers(cx: &mu
         _ => panic!("the icon's SVG is kept once read"),
     });
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// iconExtensionPoint.ts and viewsExtensionPoint.ts: a theme icon in the activity bar can name
+/// a glyph from the extension's own font. Reloading extensions must discard that font.
+#[gpui::test]
+fn a_contributed_container_icon_loads_its_font_and_is_removed_on_reload(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), std::env::temp_dir().join(format!("rscode-font-icon-{}", std::process::id())), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let mut extension = scan_extension(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/product-icons"), false).unwrap();
+    Arc::make_mut(&mut extension.description)["contributes"] = serde_json::json!({
+        "icons": {"sample-logo": {"description": "Logo", "default": {"fontPath": "./codicon.woff2", "fontCharacter": "\\EB05"}}},
+        "viewsContainers": {"activitybar": [{"id": "sample", "title": "Sample", "icon": "$(sample-logo)"}]},
+        "views": {"sample": [{"id": "sample.view", "name": "Sample"}]}
+    });
+    workbench.update(cx, |workbench, cx| {
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
+        assert!(workbench.icon_glyph(&["sample-logo"], 24.).is_none());
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds("codicon-sample-logo").is_some(), "the Activity Bar draws the contributed icon");
+    workbench.update(cx, |workbench, cx| {
+        let ContainerIcon::Codicon(name) = &workbench.tree_views.containers[0].icon else { panic!("expected a theme icon") };
+        assert!(std::str::from_utf8(&workbench.icon_glyph(&[name], 16.).unwrap()).unwrap().contains("<path"));
+        let super::IconSvg::Data(Some(svg)) = workbench.container_drag_icon(name) else { panic!("missing drag image") };
+        assert!(Arc::ptr_eq(&svg, &workbench.icon_glyph(&[name], 24.).unwrap()));
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
+        assert!(Arc::ptr_eq(&svg, &workbench.icon_glyph(&["sample-logo"], 24.).unwrap()));
+        workbench.product_icons = Some(crate::product_icons::ProductIconTheme::load(&[scan_extension(&extension.location, false).unwrap()], "fixture-icons").unwrap());
+        let super::IconSvg::Data(Some(explorer)) = workbench.compact_activity_drag_icon("workbench.view.explorer") else { panic!("missing themed Explorer drag image") };
+        assert!(Arc::ptr_eq(&explorer, &workbench.icon_glyph(&["explorer-view-icon"], 24.).unwrap()));
+        workbench.set_tree_views(&[], cx);
+        assert!(workbench.icon_glyph(&["sample-logo"], 24.).is_none());
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert!(workbench.icon_glyph(&["sample-logo"], 24.).is_none()));
+}
+
+/// viewsExtensionPoint.ts `isValidViewsContainer` messages.
+#[test]
+fn view_container_validation_messages_follow_the_display_language_pack() {
+    use serde_json::json;
+
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/api/browser/viewsExtensionPoint": {
+            "viewcontainer requirearray": "Ansichtscontainer müssen ein Array sein",
+            "requireidstring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein. Nur alphanumerische Zeichen, '_', und '-' sind zulässig.",
+            "requirestring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` sein",
+            "requirenonemptystring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein",
+        },
+    }));
+    assert_eq!(super::validate_view_containers(&json!({})).unwrap_err().1, "Ansichtscontainer müssen ein Array sein");
+    assert_eq!(super::validate_view_containers(&json!([{"title": "T", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `id` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein. Nur alphanumerische Zeichen, '_', und '-' sind zulässig.");
+    assert_eq!(super::validate_view_containers(&json!([{"id": "t", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `title` ist erforderlich und muss vom Typ `string` sein");
+    assert_eq!(super::validate_view_containers(&json!([{"id": "t", "title": " ", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `title` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein");
 }

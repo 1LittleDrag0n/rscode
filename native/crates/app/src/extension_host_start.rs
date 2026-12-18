@@ -3,7 +3,6 @@
 //! `workbench/extension_host_restart.rs` every later one.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
@@ -95,16 +94,19 @@ impl Workbench {
             development,
             host_debug: self.extension_host_debug.clone(),
             watch_errors: self.watch_errors.clone(),
+            file_changes: self.file_changes.clone(),
         };
-        let window_closed = Arc::new(AtomicBool::new(false));
+        let shutdown = inbox.shutdown_handle();
         let (session_ended, ended) = oneshot::channel::<()>();
-        self.watch_session_end(window_closed.clone(), inbox.waker(), ended, cx);
+        self.watch_session_end(shutdown.clone(), ended, cx);
         let start = self.extension_host_started(cx);
         std::thread::Builder::new()
             .name("exthost-session".into())
             .spawn(move || {
                 let runs_tests = window_state.development.as_ref().is_some_and(|development| development.tests_path.is_some());
-                if let Err(error) = run_extension_host(window_state, main_thread, request_sender, replies, inbox, &status, &window_closed) {
+                if let Err(error) = run_extension_host(window_state, main_thread, request_sender, replies, inbox, &status, &shutdown)
+                    && !shutdown.is_closed()
+                {
                     if runs_tests {
                         eprintln!("{FAILED_PREFIX}{error:#}");
                         let _ = status.unbounded_send(format!("{TESTS_EXIT_PREFIX}1"));
@@ -115,7 +117,7 @@ impl Workbench {
                 let _ = session_ended.send(());
             })
             .expect("spawn exthost session thread");
-        serve_host_requests(requests, reply_sender, window, cx);
+        serve_host_requests(start, requests, reply_sender, window, cx);
         serve_main_thread_requests(main_thread_requests, window, cx);
         let (activated_sender, activated) = oneshot::channel();
         let mut activated_sender = Some(activated_sender);
@@ -134,9 +136,11 @@ impl Workbench {
                 }
                 if line.starts_with(HANDSHAKE_PREFIX) {
                     handshake_done = true;
-                    let _ = workbench.update(cx, |workbench, _| {
+                    let _ = workbench.update(cx, |workbench, cx| {
                         workbench.host.installed_extensions_registered = true;
                         workbench.store_custom_editors_memento();
+                        // Restored webviews whose extension is unavailable fail on the next render (webview_panels.rs).
+                        cx.notify();
                     });
                     if start == 1 {
                         perf::mark("code/didLoadExtensions");
@@ -170,9 +174,11 @@ struct WindowState {
     host_debug: ExtensionHostDebug,
     /// fileService.ts `onDidWatchError`: the session's watchers report to the workbench's.
     watch_errors: files::watcher::OnError,
+    /// fileService.ts `onDidFilesChange`: the workspace watcher's changes, which the session forwards to the host.
+    file_changes: files::watcher::FileChanges,
 }
 
-/// The extension host bundle: in the app files of RSCode.app, else port/tools/build-exthost's output in the checkout.
+/// The extension host bundle: in the app files of RSCode.app, else port/tools/build/build-exthost's output in the checkout.
 fn exthost_entry(app_root: &Path) -> PathBuf {
     let bundled = app_root.join("out-exthost/bootstrap-exthost.js");
     if bundled.is_file() {
@@ -190,9 +196,9 @@ fn run_extension_host(
     workbench_replies: Receiver<(u32, Result<Value, Value>)>,
     inbox: Inbox,
     status: &UnboundedSender<String>,
-    window_closed: &AtomicBool,
+    shutdown: &exthost::HostShutdown,
 ) -> anyhow::Result<()> {
-    let WindowState { launch, app_root, extensions, settings, mut storage, workspace_trusted, workspace, development, host_debug, watch_errors } = window_state;
+    let WindowState { launch, app_root, extensions, settings, mut storage, workspace_trusted, workspace, development, host_debug, watch_errors, file_changes } = window_state;
     let user_data = launch.user_data;
     let paths = SessionPaths { app_root: &app_root, user_data: &user_data, workspace: workspace.as_ref() };
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
@@ -225,11 +231,10 @@ fn run_extension_host(
             host
         }
     };
-    let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.child.id()));
+    let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.pid()));
     let mut session = Session::new(host);
     let folders: Vec<WorkspaceFolder> = workspace.iter().flat_map(|workspace| workspace.folders.clone()).collect();
-    let watched = workspace_watches(&folders, &settings.lock().unwrap());
-    session.files = Some(MainThreadFiles::new(&watched, &extensions, settings.clone(), waker.clone(), watch_errors));
+    session.files = Some(MainThreadFiles::new(&file_changes, &extensions, settings.clone(), waker.clone(), watch_errors));
     session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root, waker));
     session.configuration = Some(MainThreadConfiguration::new(settings, development.is_some()));
     session.storage = Some(storage);
@@ -262,14 +267,22 @@ fn run_extension_host(
     }
     // Workbench changes, answers, file events and the window's close wake the wait (`exthost::Waker`).
     loop {
-        // A closed window's host goes with its session (ExtensionHost's drop terminates it).
-        if window_closed.load(Ordering::Relaxed) {
+        // Closing the window also interrupts a session blocked in a synchronous host request.
+        if shutdown.is_closed() {
             return Ok(());
         }
         session.flush_main_thread();
+        // `stopExtensionHost` sent Terminate: localProcessExtensionHost.ts `disconnect` drops the host's protocol, and
+        // the drop gives the process its grace time.
+        if session.host.terminated() {
+            return Ok(());
+        }
         if !session.pump(session.idle_timeout())? {
             break;
         }
+    }
+    if shutdown.is_closed() {
+        return Ok(());
     }
     if let Some(code) = session.extension_tests_exit_code() {
         drop(session);

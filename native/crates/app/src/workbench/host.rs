@@ -3,11 +3,9 @@
 //! ending with it.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use config::workspace::Workspace;
-use exthost::Waker;
+use exthost::HostShutdown;
 use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
 use futures::channel::oneshot;
 use gpui::{App, Context, Window, WindowHandle};
@@ -74,14 +72,22 @@ impl Workbench {
     }
 
     /// contextkeys.ts `IsMainWindowFullscreenContext`.
-    pub(super) fn host_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn host_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         context.insert("isFullscreen".into(), Value::Bool(window.is_fullscreen()));
         context.insert("isWindowAlwaysOnTop".into(), Value::Bool(is_always_on_top(window)));
     }
 
     /// window.ts `vscode:showResolveShellEnvError`: the error of resolving the login shell's environment at startup.
     pub fn show_resolve_shell_env_error(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
-        let reply = self.prompt_notification(crate::notifications::Severity::Error, message, &["Restart", "Configure", "Learn More"]);
+        let reply = self.prompt_notification(
+            crate::notifications::Severity::Error,
+            message,
+            &[
+                &crate::nls::localize_key(Some("vs/workbench/electron-browser/window#restart"), "Restart"),
+                &crate::nls::localize_key(Some("vs/workbench/electron-browser/window#configure"), "Configure"),
+                &crate::nls::localize_key(Some("vs/workbench/electron-browser/window#learnMore"), "Learn More"),
+            ],
+        );
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(Ok(choice)) = reply.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| match choice.as_u64() {
@@ -96,12 +102,16 @@ impl Workbench {
 
     /// The window's extension host session ends once the workbench is released (its window closed); `ended` answers
     /// when the session thread is done with the window's storage.
-    pub fn watch_session_end(&mut self, closed: Arc<AtomicBool>, waker: Waker, ended: oneshot::Receiver<()>, cx: &mut Context<Self>) {
-        cx.on_release(move |_, _| {
-            closed.store(true, Ordering::Relaxed);
-            waker.wake();
-        })
-        .detach();
+    pub fn watch_session_end(&mut self, shutdown: HostShutdown, ended: oneshot::Receiver<()>, cx: &mut Context<Self>) {
+        if let Some(previous) = self.lifecycle.host_shutdown.replace(shutdown) {
+            previous.close();
+        } else {
+            cx.on_release(|workbench, _| {
+                if let Some(host) = &workbench.lifecycle.host_shutdown {
+                    host.close();
+                }
+            }).detach();
+        }
         self.lifecycle.session_ended = Some(ended);
     }
 
@@ -210,21 +220,35 @@ impl Workbench {
                 active = index as i64 + 1;
             }
             let button = match (dirty, is_current) {
-                (true, _) => Button { codicon: Some("close-dirty".into()), tooltip: Some("Close Window".into()), always_visible: true, ..Button::default() },
-                (false, true) => Button { codicon: Some("window-active".into()), tooltip: Some("Close Active Window".into()), always_visible: true, ..Button::default() },
-                (false, false) => Button { codicon: Some("remove-close".into()), tooltip: Some("Close Window".into()), ..Button::default() },
+                (true, _) => Button {
+                    codicon: Some("close-dirty".into()),
+                    tooltip: Some(crate::nls::localize_key(Some("vs/workbench/electron-browser/actions/windowActions#close"), "Close Window").into()),
+                    always_visible: true,
+                    ..Button::default()
+                },
+                (false, true) => Button {
+                    codicon: Some("window-active".into()),
+                    tooltip: Some(crate::nls::localize_key(Some("vs/workbench/electron-browser/actions/windowActions#closeActive"), "Close Active Window").into()),
+                    always_visible: true,
+                    ..Button::default()
+                },
+                (false, false) => Button {
+                    codicon: Some("remove-close".into()),
+                    tooltip: Some(crate::nls::localize_key(Some("vs/workbench/electron-browser/actions/windowActions#close"), "Close Window").into()),
+                    ..Button::default()
+                },
             };
             entries.push(Entry::Item(Item {
                 handle: index as i64,
                 label: title,
-                description: is_current.then(|| "Current Window".to_owned()),
+                description: is_current.then(|| crate::nls::localize_key(Some("vs/workbench/electron-browser/actions/windowActions#current"), "Current Window").into_owned()),
                 file_icon: filename,
                 buttons: vec![button],
                 ..Item::default()
             }));
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select a window to switch to".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/electron-browser/actions/windowActions#switchWindowPlaceHolder"), "Select a window to switch to").into());
         input.set_items(entries);
         input.set_active_items(&[active]);
         let id = self.quick_inputs.add(input, Owner::SwitchWindow(windows));

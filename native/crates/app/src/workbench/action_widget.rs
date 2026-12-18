@@ -119,7 +119,7 @@ impl Workbench {
     }
 
     /// `codeActionMenuVisible` and `codeActionMenuFilterFocused`.
-    pub(super) fn action_widget_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn action_widget_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("codeActionMenuVisible".into(), json!(self.action_widget.shown.is_some()));
         context.insert("codeActionMenuFilterFocused".into(), json!(self.action_widget.shown.as_ref().is_some_and(|shown| shown.list.filter_focused)));
     }
@@ -435,7 +435,7 @@ fn row_width(item: &Item<usize>, looks: &[RowLook], list: &ActionList<usize>, wi
     padding + ICON_SIZE + 2. * GAP + text_width(label, FONT_SIZE, FontWeight::NORMAL, window) + keybinding
 }
 
-fn text_width(text: &str, size: f32, weight: FontWeight, window: &Window) -> f32 {
+pub(super) fn text_width(text: &str, size: f32, weight: FontWeight, window: &Window) -> f32 {
     let font = gpui::Font { weight, ..gpui::font(UI_FONT) };
     let run = TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().shape_line(text.to_string().into(), px(size), &[run], None).width)

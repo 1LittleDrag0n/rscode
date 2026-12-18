@@ -36,9 +36,13 @@ impl Workbench {
             Some(id) => {
                 notification.source = Some(options["source"]["label"].as_str().unwrap_or(id).to_owned());
                 notification.source_id = Some(id.to_owned());
-                notification.secondary = vec![Action { id: id.to_owned(), label: "Manage Extension".into(), run: Run::Command(MANAGE_EXTENSION_COMMAND_ID.into(), vec![json!(id)]) }];
+                notification.secondary = vec![Action {
+                    id: id.to_owned(),
+                    label: crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadMessageService#manageExtension"), "Manage Extension").into(),
+                    run: Run::Command(MANAGE_EXTENSION_COMMAND_ID.into(), vec![json!(id)]),
+                }];
             }
-            None => notification.source = Some("Extension".into()),
+            None => notification.source = Some(crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadMessageService#defaultSource"), "Extension").into()),
         }
         let Some(key) = self.notify(notification) else { return Outcome::done() };
         let (sender, receiver) = oneshot::channel();
@@ -59,8 +63,12 @@ fn show_modal_message(severity: Severity, message: &str, detail: Option<&str>, c
             false => buttons.push(button),
         }
     }
-    let cancel_label = if buttons.is_empty() { "OK" } else { "Cancel" };
-    buttons.push(cancel.unwrap_or((cancel_label, Value::Null)));
+    let cancel_label = if buttons.is_empty() {
+        crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadMessageService#ok"), "&&OK")
+    } else {
+        crate::nls::localize_key(Some("vs/workbench/api/browser/mainThreadMessageService#cancel"), "Cancel")
+    };
+    buttons.push(cancel.unwrap_or((&cancel_label, Value::Null)));
     let level = match severity {
         Severity::Info => PromptLevel::Info,
         Severity::Warning => PromptLevel::Warning,
