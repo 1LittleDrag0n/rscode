@@ -72,6 +72,14 @@ struct TerminalSmoothScroll {
     _frames: gpui::Task<()>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectionDrag {
+    Idle,
+    Active(u32),
+    /// The finished or abandoned drag must not report to a PTY before a new left press.
+    Canceled,
+}
+
 pub struct TerminalView {
     pub(super) focus: FocusHandle,
     #[cfg(target_os = "macos")]
@@ -102,8 +110,9 @@ pub struct TerminalView {
     /// The tab row under the pointer, whose inline actions show: gpui `group_hover` toggling their display panics.
     tab_hovered: Option<u32>,
     tabs_sash: tabs_sash::TabsSash,
-    /// The instance a left button drag selects in.
-    selecting: Option<u32>,
+    /// The local left-button gesture, including an owner that disappeared while dragging.
+    selecting: SelectionDrag,
+    selection_serial: u64,
     /// The wheel's fraction of a line not scrolled yet.
     scroll_remainder: f32,
     /// The running `terminal.integrated.smoothScrolling` animations, one per instance.
@@ -252,7 +261,8 @@ impl TerminalView {
             scrollbar_drag: None,
             tab_hovered: None,
             tabs_sash: Default::default(),
-            selecting: None,
+            selecting: SelectionDrag::Idle,
+            selection_serial: 0,
             scroll_remainder: 0.,
             smooth_scrolling: HashMap::new(),
             title_polling: false,
@@ -382,6 +392,10 @@ impl TerminalView {
 
     /// `terminalGroupService.removeInstance`: the pane leaves its group, and an emptied group goes.
     pub(super) fn remove_from_groups(&mut self, id: u32) {
+        // Moving the terminal to the editor keeps the id, but not the pane that owns the gesture.
+        if self.selecting == SelectionDrag::Active(id) {
+            self.selecting = SelectionDrag::Canceled;
+        }
         let previous = self.active_instance_id();
         for group in &mut self.groups {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
@@ -661,6 +675,41 @@ impl Workbench {
     /// `isViewVisible(TERMINAL_VIEW_ID)`: the panel shows the Terminal view.
     pub(crate) fn terminal_view_visible(&self) -> bool {
         self.panel_view_visible(TERMINAL_VIEW_ID)
+    }
+
+    /// A new left press ends the old gesture even if its release never reached a terminal pane.
+    pub(super) fn cancel_terminal_selection_on_press(&mut self, button: MouseButton) {
+        if button == MouseButton::Left && matches!(self.terminal_view.selecting, SelectionDrag::Active(_)) {
+            self.terminal_view.selecting = SelectionDrag::Canceled;
+        }
+    }
+
+    /// A release delivered to the window also ends a gesture whose pane no longer handles events.
+    pub(super) fn defer_unhandled_terminal_release(workbench: &gpui::Entity<Self>, cx: &mut gpui::App) {
+        let view = &workbench.read(cx).terminal_view;
+        let gesture = (view.selection_serial, view.selecting);
+        if !matches!(gesture.1, SelectionDrag::Active(_)) { return; }
+        let workbench = workbench.downgrade();
+        cx.defer(move |cx| _ = workbench.update(cx, |workbench, _| {
+            let view = &mut workbench.terminal_view;
+            if (view.selection_serial, view.selecting) == gesture {
+                view.selecting = SelectionDrag::Canceled;
+            }
+        }));
+    }
+
+    /// The panel and its current group determine visibility, not keyboard focus or window activation.
+    pub(super) fn cancel_hidden_panel_selection(&mut self) -> bool {
+        let view = &self.terminal_view;
+        let SelectionDrag::Active(id) = view.selecting else { return false };
+        if view.editor_instances.contains(&id) || view.detached.iter().any(|instance| instance.id == id) {
+            return false;
+        }
+        let hidden = !view.groups.get(view.active_group).is_some_and(|group| group.instances.contains(&id)) || !self.terminal_view_visible();
+        if hidden {
+            self.terminal_view.selecting = SelectionDrag::Canceled;
+        }
+        hidden
     }
 
     /// terminal.contribution.ts registers the Terminal view container in the panel.
@@ -1974,6 +2023,7 @@ impl Workbench {
             .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.terminal_mouse_down(id, event, window, cx)))
             .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, window, cx| workbench.terminal_mouse_move(id, event, window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.terminal_mouse_up(id, event, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _: &MouseUpEvent, _, cx| workbench.finish_terminal_selection(id, cx)))
             .on_scroll(cx.listener(move |workbench, event: &ScrollEvent, _, cx| workbench.terminal_wheel(id, event, cx)))
     }
 
@@ -2192,7 +2242,15 @@ impl Workbench {
         self.hide_terminal_suggest(false);
         window.focus(&self.terminal_view.focus, cx);
         cx.stop_propagation();
-        let force_selection = event.modifiers.alt && self.setting("terminal.integrated.macOptionClickForcesSelection") == true;
+        if event.button == MouseButton::Left {
+            self.terminal_view.selecting = SelectionDrag::Idle;
+        }
+        // xterm.js SelectionService.shouldForceSelection: Shift outside macOS, the configured Option gesture on macOS.
+        let force_selection = if cfg!(target_os = "macos") {
+            event.modifiers.alt && self.setting("terminal.integrated.macOptionClickForcesSelection") == true
+        } else {
+            event.button == MouseButton::Left && event.modifiers.shift
+        };
         let (Some(bounds), Some(metrics)) = (self.terminal_view.pane_bounds.get(&id).copied(), self.terminal_view.pane_metrics(id)) else { return };
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
         let (row, column, side) = grid::cell_at(bounds, event.position, instance, &metrics);
@@ -2207,7 +2265,8 @@ impl Workbench {
             MouseButton::Middle => mouse::MouseButton::Middle,
             _ => mouse::MouseButton::Right,
         };
-        if !force_selection && mouse::wants(mode, button, MouseAction::Down) {
+        let reports_mouse = mouse::wants(mode, button, MouseAction::Down);
+        if reports_mouse && !force_selection {
             if let Some(report) = mouse::report(mode, button, MouseAction::Down, column, row.max(0) as usize, event.modifiers.shift, event.modifiers.alt, event.modifiers.control) {
                 instance.input(&report);
             }
@@ -2234,24 +2293,29 @@ impl Workbench {
         let kind = match (event.button, event.click_count) {
             (MouseButton::Left, 2) => SelectionType::Semantic,
             (MouseButton::Left, 3..) => SelectionType::Lines,
+            (MouseButton::Left, _) if !cfg!(target_os = "macos") && reports_mouse && event.modifiers.alt => SelectionType::Block,
             (MouseButton::Left, _) => SelectionType::Simple,
             _ => return,
         };
-        if event.button == MouseButton::Left && event.click_count == 1 && event.modifiers.shift && instance.term.has_selection() {
+        if event.button == MouseButton::Left && event.click_count == 1 && event.modifiers.shift && !reports_mouse && instance.term.has_selection() {
             instance.extend_selection(row, column, side);
         } else {
             instance.start_selection(kind, row, column, side);
         }
         if event.button == MouseButton::Left {
-            self.terminal_view.selecting = Some(id);
+            self.terminal_view.selection_serial = self.terminal_view.selection_serial.wrapping_add(1);
+            self.terminal_view.selecting = SelectionDrag::Active(id);
         }
         self.sync_terminals_to_host();
         cx.notify();
     }
 
     fn terminal_mouse_move(&mut self, id: u32, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let selecting = if event.pressed_button == Some(MouseButton::Left) { self.terminal_view.selecting } else { SelectionDrag::Idle };
+        if selecting != SelectionDrag::Idle && selecting != SelectionDrag::Active(id) {
+            return;
+        }
         let (Some(bounds), Some(metrics)) = (self.terminal_view.pane_bounds.get(&id).copied(), self.terminal_view.pane_metrics(id)) else { return };
-        let selecting = self.terminal_view.selecting == Some(id) && event.pressed_button == Some(MouseButton::Left);
         let show_command_guide = self.setting("terminal.integrated.shellIntegration.showCommandGuide") != false;
         let Some(instance) = self.terminal_view.instance(id) else { return };
         let (row, column, side) = grid::cell_at(bounds, event.position, instance, &metrics);
@@ -2264,7 +2328,7 @@ impl Workbench {
             self.terminal_link_hover(id, row, column, event.modifiers, window, cx);
         }
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
-        if selecting {
+        if selecting == SelectionDrag::Active(id) {
             instance.extend_selection(row, column, side);
             return cx.notify();
         }
@@ -2282,17 +2346,27 @@ impl Workbench {
         }
     }
 
+    fn finish_terminal_selection(&mut self, id: u32, cx: &mut Context<Self>) {
+        // A release can reach the old frame after the panel model has hidden it.
+        if self.terminal_view.selecting != SelectionDrag::Active(id) || self.cancel_hidden_panel_selection() {
+            return;
+        }
+        // A sibling pane must not send this Up to its PTY after the owner consumes it.
+        self.terminal_view.selecting = SelectionDrag::Canceled;
+        if self.setting("terminal.integrated.copyOnSelection") == true
+            && let Some(text) = self.terminal_view.instance(id).and_then(TerminalInstance::selection_text)
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        self.sync_terminals_to_host();
+    }
+
     fn terminal_mouse_up(&mut self, id: u32, event: &MouseUpEvent, cx: &mut Context<Self>) {
-        let was_selecting = self.terminal_view.selecting.take() == Some(id);
-        let copy_on_selection = self.setting("terminal.integrated.copyOnSelection") == true;
+        if self.terminal_view.selecting != SelectionDrag::Idle {
+            return self.finish_terminal_selection(id, cx);
+        }
         let (Some(bounds), Some(metrics)) = (self.terminal_view.pane_bounds.get(&id).copied(), self.terminal_view.pane_metrics(id)) else { return };
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
-        if was_selecting {
-            if copy_on_selection && let Some(text) = instance.selection_text() {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            return self.sync_terminals_to_host();
-        }
         let mode = instance.term.mode();
         let (row, column, _) = grid::cell_at(bounds, event.position, instance, &metrics);
         if mouse::wants(mode, mouse::MouseButton::Left, MouseAction::Up) && let Some(report) = mouse::report(mode, mouse::MouseButton::Left, MouseAction::Up, column, row.max(0) as usize, event.modifiers.shift, event.modifiers.alt, event.modifiers.control) {
