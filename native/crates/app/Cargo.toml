@@ -59,6 +59,7 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKCo
 security-framework = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+same-file = "1"
 # GPUI's version, for the COM interfaces windows-sys lacks.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
