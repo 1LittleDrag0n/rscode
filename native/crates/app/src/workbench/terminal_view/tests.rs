@@ -265,7 +265,8 @@ fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAp
     }
 
     let run = |command, cx: &mut gpui::VisualTestContext| {
-        workbench.update_in(cx, |w, window, cx| w.execute_command(command, Vec::new(), window, cx));
+        let outcome = workbench.update_in(cx, |w, window, cx| w.execute_command(command, Vec::new(), window, cx));
+        assert!(matches!(outcome, crate::commands::Outcome::Ready(Ok(_))), "fixture command {command} must execute synchronously");
         cx.run_until_parked();
     };
     let outside = point(px(512.), px(48.));
@@ -299,7 +300,10 @@ fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAp
         assert_eq!(reports.each_ref().map(|count| count.replace(0)), [3, 0, 0], "the first new real gesture after {hide} reaches the PTY");
     }
 
+    run("workbench.action.focusFirstEditorGroup", cx);
     run("workbench.action.files.newUntitledFile", cx);
+    let group = workbench.read_with(cx, |w, _| w.editors.id);
+    assert_ne!(group, crate::editor::PANEL_GROUP);
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
     cx.simulate_mouse_down(from, MouseButton::Left, shift);
     cx.simulate_mouse_move(to, MouseButton::Left, shift);
@@ -307,6 +311,8 @@ fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAp
     assert!(workbench.read_with(cx, |w, _| w.terminal_view.selecting == super::SelectionDrag::Canceled), "the original pane lost the gesture");
     let (from, to) = workbench.read_with(cx, |w, _| {
         let id = ids[0];
+        assert_eq!((w.editors.id, w.active_terminal_editor()), (group, Some(id)));
+        assert!(w.editors.editors.len() == 2 && w.editors.editors.iter().all(|editor| !editor.preview));
         let width = w.terminal_view.pane_metrics(id).unwrap().cell_width;
         let from = super::grid::grid_origin(w.terminal_view.pane_bounds[&id], w.terminal_view.instance(id).unwrap()) + point(px(width / 4.), px(1.));
         (from, from + point(px(width * 2.), px(0.)))
@@ -316,13 +322,15 @@ fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAp
 
     cx.simulate_mouse_down(from, MouseButton::Left, shift);
     cx.simulate_mouse_move(to, MouseButton::Left, shift);
-    run("workbench.action.previousEditorInGroup", cx);
-    assert_eq!(workbench.read_with(cx, |w, _| w.active_terminal_editor()), None);
+    assert!(workbench.read_with(cx, |w, _| w.terminal_view.selecting == super::SelectionDrag::Active(ids[0])));
+    run("workbench.action.openPreviousRecentlyUsedEditorInGroup", cx);
+    assert!(workbench.read_with(cx, |w, _| w.editors.id == group && w.editors.active().is_some_and(|tab| tab.document().scheme == "untitled")));
     cx.simulate_mouse_up(outside, MouseButton::Left, shift);
-    run("workbench.action.nextEditorInGroup", cx);
+    assert!(workbench.read_with(cx, |w, _| w.terminal_view.selecting == super::SelectionDrag::Canceled));
+    run("workbench.action.openNextRecentlyUsedEditorInGroup", cx);
     run("workbench.action.showCommands", cx);
     cx.simulate_click(point(px(512.), px(24.)), plain); // Inside the occluding palette's input, not a command row.
-    assert!(workbench.read_with(cx, |w, _| w.quick_inputs.current().is_some() && w.active_terminal_editor() == Some(ids[0])));
+    assert!(workbench.read_with(cx, |w, _| w.quick_inputs.current().is_some() && w.editors.id == group && w.active_terminal_editor() == Some(ids[0])));
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("unchanged"), "a click in the occluding palette cannot copy an old drag");
     run("workbench.action.closeQuickOpen", cx);
     cx.simulate_mouse_down(from, MouseButton::Left, plain);
