@@ -1340,9 +1340,14 @@ fn the_new_terminal_chevron_opens_the_profiles_dropdown(cx: &mut TestAppContext)
         let profiles = serde_json::json!({ "Named": { "path": shell }, "Claude Shell": { "path": shell } });
         workbench.settings.lock().unwrap().update_value_derived(&crate::terminal::profiles::setting("profiles"), Some(&profiles)).unwrap();
         workbench.settings.lock().unwrap().update_value_derived(&crate::terminal::profiles::setting("defaultProfile"), Some(&serde_json::json!("Named"))).unwrap();
-        workbench.show_terminal_new_dropdown(false, window, cx);
+        workbench.execute_command("terminal.focus", Vec::new(), window, cx);
     });
-    let actions = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the dropdown shows").levels[0].actions.clone());
+    let initial_id = workbench.read_with(cx, |workbench, _| workbench.terminal_view.active_instance_id().unwrap());
+    cx.run_until_parked();
+    let chevron = cx.debug_bounds("terminal-new-profile").expect("the panel shows its profile chevron");
+    cx.simulate_mouse_down(chevron.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    let actions = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("mouse down opens the dropdown").levels[0].actions.clone());
+    cx.simulate_mouse_up(chevron.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
     let title = |action: &MenuAction| match action {
         MenuAction::Command { title, .. } | MenuAction::Submenu { title, .. } => title.clone(),
         MenuAction::Separator => "---".to_owned(),
@@ -1355,12 +1360,29 @@ fn the_new_terminal_chevron_opens_the_profiles_dropdown(cx: &mut TestAppContext)
     assert!(named < submenu && !titles[6..submenu].contains(&"---".to_owned()), "{titles:?}");
     let MenuAction::Submenu { actions: split, .. } = &actions[submenu] else { unreachable!() };
     assert_eq!(split.iter().map(title).collect::<Vec<_>>(), titles[4..submenu].iter().filter(|title| *title != "---").cloned().collect::<Vec<_>>());
-    assert!(titles[submenu..].contains(&"Select Default Profile".to_owned()), "{titles:?}");
+    for title in ["Select Default Profile", "Configure Terminal Settings"] {
+        assert_eq!(titles[submenu..].iter().filter(|label| *label == title).count(), 1, "{titles:?}");
+    }
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.find_id(|owner| matches!(owner, Owner::Terminal(TerminalInput::Profiles { .. }))).is_none()), "no picker");
 
     workbench.update_in(cx, |workbench, window, cx| workbench.run_context_menu_item(0, named, false, window, cx));
     assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_none()), "selecting the profile closes the dropdown");
-    let launched = workbench.read_with(cx, |workbench, _| workbench.terminal_view.active_instance_id().and_then(|id| workbench.terminal_view.instance(id)).map(|instance| instance.launch.executable.clone()));
-    assert_eq!(launched.as_deref(), Some(Path::new(&shell)), "the profile's terminal in the panel");
+    workbench.read_with(cx, |workbench, _| {
+        let id = workbench.terminal_view.group_active_instance_id().expect("the profile opens in the panel");
+        assert_ne!(id, initial_id);
+        assert_eq!(workbench.terminal_view.instance(id).unwrap().launch.executable, Path::new(&shell));
+    });
+    for key in ["enter", "space"] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let focus = workbench.action_bar_focus("terminal", "new-profile", cx);
+            window.focus(&focus, cx);
+        });
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse(key).unwrap() });
+        workbench.update_in(cx, |workbench, window, cx| {
+            assert!(workbench.context_menu.is_some(), "{key} opens the dropdown");
+            workbench.hide_context_menu(window, cx);
+        });
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
