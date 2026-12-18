@@ -475,6 +475,8 @@ fn named_layout_and_comment_glyph_titles_follow_their_own_keys() {
             "comments.collapseAll": "Alle Kommentare einklappen", "comments.expandAll": "Alle Kommentare ausklappen",
             "comments.toggleCommenting": "Editor-Kommentierung umschalten",
         },
+        "vs/workbench/contrib/terminal/common/terminalStrings": { "terminal.new": "Neues Terminal" },
+        "vs/workbench/contrib/terminal/browser/terminalMenus": { "workbench.action.terminal.newWithProfile.short": "Neues Terminal mit Profil..." },
     }));
     let registry = workbench_menus();
     let context = HashMap::from([
@@ -503,6 +505,8 @@ fn named_layout_and_comment_glyph_titles_follow_their_own_keys() {
     assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.collapseAllComments"), "Alle Kommentare einklappen");
     assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.expandAllComments"), "Alle Kommentare ausklappen");
     assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.toggleCommenting"), "Editor-Kommentierung umschalten");
+    assert_eq!(command(MenuId::TerminalTabEmptyAreaContext, "workbench.action.terminal.new"), "Neues Terminal");
+    assert_eq!(command(MenuId::TerminalTabEmptyAreaContext, "workbench.action.terminal.newWithProfile"), "Neues Terminal mit Profil...");
 }
 
 // terminalMenus.ts `TerminalTabEmptyAreaContext`: one Create group, sorted by title.

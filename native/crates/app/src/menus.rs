@@ -1211,7 +1211,7 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
         let scope = format!("{:?}", item.menu);
         let translate = |title: &mut String| {
             // Short titles and stable-only entries absent from the OSS reference's menu dump, and the menus it has
-            // no scope for (NamedLayoutsMenu, CommentGlyphContext).
+            // no scope for.
             let value = match (item.menu, title.as_str()) {
                 (MenuId::MenubarAppearanceMenu, "&&Primary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#primary sidebar mnemonic"), title),
                 (MenuId::MenubarAppearanceMenu, "&&Secondary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions#miCloseSecondarySideBar"), title),
@@ -1234,6 +1234,8 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
                 (MenuId::CommentGlyphContext, "Collapse All Comments") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.collapseAll"), title),
                 (MenuId::CommentGlyphContext, "Expand All Comments") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.expandAll"), title),
                 (MenuId::CommentGlyphContext, "Toggle Editor Commenting") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.toggleCommenting"), title),
+                (MenuId::TerminalTabEmptyAreaContext, "New Terminal") => crate::nls::localize_key(Some("vs/workbench/contrib/terminal/common/terminalStrings#terminal.new"), title),
+                (MenuId::TerminalTabEmptyAreaContext, "New Terminal With Profile...") => crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.newWithProfile.short"), title),
                 _ => crate::nls::localize_in(&scope, title),
             };
             if value != title.as_str() {

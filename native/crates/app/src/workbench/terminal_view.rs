@@ -477,7 +477,8 @@ impl Workbench {
         });
         // terminalActions.ts `ConfigureTerminalSettings`: the settings editor filtered to the terminal's settings.
         self.commands.register("workbench.action.terminal.openSettings", |workbench, _, window, cx| {
-            workbench.execute_command("workbench.action.openSettings", vec![json!("@feature:terminal")], window, cx)
+            workbench.open_settings_editor(Some("@feature:terminal".into()), None, window, cx);
+            Outcome::done()
         });
         self.commands.register("workbench.action.terminal.selectDefaultShell", |workbench, _, window, cx| {
             workbench.show_terminal_profiles(true, false, window, cx);
@@ -1716,6 +1717,7 @@ impl Workbench {
         crate::terminal::label::description(template.as_str().unwrap_or_default(), separator.as_str().unwrap_or(" - "), &input)
     }
 
+    // shortcut: the New Terminal chevron uses the profile picker until getTerminalActionBarArgs is ported.
     pub(super) fn terminal_profile_chevron(&self, foreground: gpui::Rgba, args: Vec<Value>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let hover = self.color("toolbar.hoverBackground");
         // dropdown.css: the 16x22 chevron overlaps the primary action by 3px (`margin-left: -3px`).
