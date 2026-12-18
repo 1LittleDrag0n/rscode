@@ -23,7 +23,7 @@ One app process owns every window. `app/src/main.rs::main` is the entry point of
 Each window has its own child processes:
 
 - The extension host: one Bun process per window (Node with `--node`). A thread named `exthost-session` owns the connection (`app/src/extension_host_start.rs::run_extension_host`). See "Extension host bridge".
-- Terminals: one shell per terminal behind a pty (`app/src/terminal/pty.rs::Pty`, ConPTY in `app/src/terminal/pty/conpty.rs`). Two threads per terminal read the pty and wait for the exit.
+- Terminals: one shell per terminal behind a pty (`app/src/terminal/pty.rs::Pty`, ConPTY in `app/src/terminal/pty/conpty.rs`). Three threads per terminal read output, write input and wait for exit.
 - Search: one ripgrep process per search (`search/src/ripgrep.rs::run`).
 - Webviews: a native web view inside the app window. The OS web engine runs its own content processes.
 

@@ -103,7 +103,7 @@ fn task_and_test_output_show_in_a_detached_terminal(cx: &mut TestAppContext) {
         assert_eq!(shown(workbench, InspectSubject::Output { result: "r1".into(), task: 0, test: "c\0f\0b".into() }), "\n *  The test case did not report any output.");
         let id = workbench.testing_view.results_terminal.as_ref().expect("the results terminal").0;
         let (normal_weight, bold_weight) = (gpui::FontWeight::NORMAL, gpui::FontWeight::BOLD);
-        workbench.terminal_view.metrics = Some(super::super::terminal_view::grid::CellMetrics { family: "Menlo".into(), font_size: 12., bold_weight, normal_weight, line_height: 1., letter_spacing: 0., cell_width: 7., dom_cell_width: 7.2, cell_height: 16., descent: 3.3, scale: 2. });
+        workbench.terminal_view.metrics = Some(super::super::terminal_view::grid::CellMetrics { family: "Menlo".into(), fallbacks: None, font_size: 12., bold_weight, normal_weight, line_height: 1., letter_spacing: 0., cell_width: 7., dom_cell_width: 7.2, cell_height: 16., descent: 3.3, scale: 2. });
         assert_eq!(workbench.terminal_view.pane_metrics(id).map(|metrics| metrics.cell_width), Some(7.2), "`enableGpu: false` lays out on the DOM cell");
     });
 }

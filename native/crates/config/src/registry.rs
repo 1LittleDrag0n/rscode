@@ -8,6 +8,7 @@ use std::sync::{Arc, LazyLock};
 
 use serde_json::{Map, Value, json};
 
+use crate::external_terminal;
 use crate::model::{ConfigurationModel, is_override_key};
 
 /// `ConfigurationScope`.
@@ -158,6 +159,16 @@ impl Registry {
         }
         if !cfg!(target_os = "macos") {
             settings.extend(windows_and_linux_settings());
+        }
+        // externalTerminal.contribution.ts: the external terminal settings default to the platform's terminal.
+        for (key, default) in [
+            ("terminal.external.windowsExec", external_terminal::default_windows_terminal()),
+            ("terminal.external.osxExec", external_terminal::DEFAULT_TERMINAL_OSX.to_owned()),
+            ("terminal.external.linuxExec", external_terminal::default_linux_terminal()),
+        ] {
+            if let Some(Value::Object(schema)) = settings.get_mut(key) {
+                schema.insert("default".into(), Value::String(default));
+            }
         }
         for (key, schema) in settings {
             if schema["included"] == false {
