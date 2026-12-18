@@ -469,16 +469,20 @@ fn model_uri(model: &OpenEditor) -> Uri {
 /// textFileEditorModel.ts `backup` meta: the file's `mtime`, `ctime`, `size`, `etag` and whether it is orphaned.
 /// `resolved` is the model's last resolved stat (`lastResolvedFileStat`); without one, the file's stat today.
 pub(super) fn file_meta(path: &Path, orphaned: bool, resolved: Option<(SystemTime, u64)>) -> Option<Value> {
-    let metadata = std::fs::metadata(path).ok()?;
-    let millis = |time: std::io::Result<SystemTime>| time.ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |since| since.as_millis() as u64);
-    let (mtime, size) = resolved.map_or((millis(metadata.modified()), metadata.len()), |(mtime, size)| (millis(Ok(mtime)), size));
-    let ctime = millis(metadata.created());
+    let metadata = std::fs::metadata(path).ok();
+    let (modified, size) = resolved.or_else(|| {
+        let metadata = metadata.as_ref()?;
+        Some((metadata.modified().ok()?, metadata.len()))
+    })?;
+    let millis = |time: SystemTime| time.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+    let mtime = millis(modified);
+    let ctime = metadata.and_then(|metadata| metadata.created().ok()).map_or(0, millis);
     Some(json!({ "mtime": mtime, "ctime": ctime, "size": size, "etag": etag(mtime, size), "orphaned": orphaned }))
 }
 
 /// The `(mtime, size)` a backup's meta recorded, as the stat a model keeps.
 fn meta_stat(meta: &Value) -> Option<(SystemTime, u64)> {
-    Some((UNIX_EPOCH + Duration::from_millis(meta["mtime"].as_u64()?), meta["size"].as_u64()?))
+    Some((UNIX_EPOCH.checked_add(Duration::from_millis(meta["mtime"].as_u64()?))?, meta["size"].as_u64()?))
 }
 
 /// files.ts `etag`: `mtime.toString(29) + size.toString(31)`.
