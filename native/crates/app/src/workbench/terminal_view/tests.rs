@@ -206,6 +206,63 @@ fn osc99_pending_notifications_do_not_follow_a_reused_terminal(cx: &mut gpui::Te
     });
 }
 
+/// xterm.js SelectionService: in mouse mode Shift starts a fresh local selection on Windows and Linux.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point};
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    let reports: [_; 2] = std::array::from_fn(|_| std::rc::Rc::new(std::cell::Cell::new(0)));
+    let ids: [_; 2] = workbench.update_in(cx, |w, window, cx| {
+        {
+            let mut settings = w.settings.lock().unwrap();
+            settings.configuration.local_user.set_value("terminal.integrated.copyOnSelection", true.into());
+            settings.configuration.layers_changed();
+        }
+        let mut split_from = None;
+        let ids = std::array::from_fn(|pane| {
+            let id = w.add_terminal(crate::terminal::ShellLaunchConfig { extension_pty: true, ..Default::default() }, split_from, window, cx);
+            split_from = Some(id);
+            let reports = reports[pane].clone();
+            w.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |_| reports.set(reports.get() + 1)));
+            w.terminal_data(id, b"abcdef\r\n123456\x1b[?1002h\x1b[?1006h", window, cx);
+            id
+        });
+        w.show_terminal_tab(window, cx);
+        ids
+    });
+    cx.run_until_parked();
+    let grids = workbench.read_with(cx, |w, _| ids.map(|id| (super::grid::grid_origin(w.terminal_view.pane_bounds[&id], w.terminal_view.instance(id).unwrap()), w.terminal_view.pane_metrics(id).unwrap())));
+    let cell = |pane: usize, col: f32, row: f32| {
+        let (origin, metrics) = &grids[pane];
+        *origin + point(px((col + 0.25) * metrics.cell_width), px(row * metrics.cell_height + 1.))
+    };
+    let plain = Modifiers::none();
+    let shift = Modifiers::shift();
+    for (pane, modifiers, col, row, release_in_other_pane, text, counts) in [
+        (0, plain, 0., 0., false, None, [3, 0]),
+        (0, shift, 0., 0., true, Some("ab"), [0, 0]),
+        (0, plain, 0., 0., false, None, [3, 0]),
+        (0, shift, 2., 0., false, Some("cd"), [0, 0]),
+        (0, Modifiers { alt: true, ..shift }, 1., 1., false, Some("bc\n23"), [0, 0]),
+        (1, plain, 0., 0., false, None, [0, 3]),
+    ] {
+        let end = cell(pane, col + 2., row);
+        cx.simulate_mouse_down(cell(pane, col, 0.), MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(end, MouseButton::Left, modifiers);
+        let release = if release_in_other_pane { cell(1, 2., 0.) } else { end };
+        if release_in_other_pane {
+            cx.simulate_mouse_move(release, MouseButton::Left, modifiers);
+        }
+        cx.simulate_mouse_up(release, MouseButton::Left, modifiers);
+        assert_eq!(workbench.read_with(cx, |w, _| w.terminal_view.instance(ids[pane]).unwrap().selection_text()).as_deref(), text);
+        assert_eq!(reports.each_ref().map(|count| count.replace(0)), counts);
+        if text.is_some() {
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), text);
+        }
+    }
+}
+
 /// Presses at `from`, drags to the middle of the editor area above the panel and releases there. gpui starts a drag
 /// after the pointer moves a few pixels with the button down, and the drop takes the group the drag-move handlers
 /// marked, so a drop without them moves nothing.

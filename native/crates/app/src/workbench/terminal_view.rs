@@ -1974,6 +1974,12 @@ impl Workbench {
             .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.terminal_mouse_down(id, event, window, cx)))
             .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, window, cx| workbench.terminal_mouse_move(id, event, window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.terminal_mouse_up(id, event, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _: &MouseUpEvent, window, cx| {
+                if workbench.terminal_view.selecting == Some(id) {
+                    // Keep ownership through bubbling so a different pane does not send an unpaired mouse-up.
+                    cx.defer_in(window, move |workbench, _, cx| workbench.finish_terminal_selection(id, cx));
+                }
+            }))
             .on_scroll(cx.listener(move |workbench, event: &ScrollEvent, _, cx| workbench.terminal_wheel(id, event, cx)))
     }
 
@@ -2192,7 +2198,15 @@ impl Workbench {
         self.hide_terminal_suggest(false);
         window.focus(&self.terminal_view.focus, cx);
         cx.stop_propagation();
-        let force_selection = event.modifiers.alt && self.setting("terminal.integrated.macOptionClickForcesSelection") == true;
+        if event.button == MouseButton::Left {
+            self.terminal_view.selecting = None;
+        }
+        // xterm.js SelectionService.shouldForceSelection: Shift outside macOS, the configured Option gesture on macOS.
+        let force_selection = if cfg!(target_os = "macos") {
+            event.modifiers.alt && self.setting("terminal.integrated.macOptionClickForcesSelection") == true
+        } else {
+            event.button == MouseButton::Left && event.modifiers.shift
+        };
         let (Some(bounds), Some(metrics)) = (self.terminal_view.pane_bounds.get(&id).copied(), self.terminal_view.pane_metrics(id)) else { return };
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
         let (row, column, side) = grid::cell_at(bounds, event.position, instance, &metrics);
@@ -2207,7 +2221,8 @@ impl Workbench {
             MouseButton::Middle => mouse::MouseButton::Middle,
             _ => mouse::MouseButton::Right,
         };
-        if !force_selection && mouse::wants(mode, button, MouseAction::Down) {
+        let reports_mouse = mouse::wants(mode, button, MouseAction::Down);
+        if reports_mouse && !force_selection {
             if let Some(report) = mouse::report(mode, button, MouseAction::Down, column, row.max(0) as usize, event.modifiers.shift, event.modifiers.alt, event.modifiers.control) {
                 instance.input(&report);
             }
@@ -2234,10 +2249,11 @@ impl Workbench {
         let kind = match (event.button, event.click_count) {
             (MouseButton::Left, 2) => SelectionType::Semantic,
             (MouseButton::Left, 3..) => SelectionType::Lines,
+            (MouseButton::Left, _) if !cfg!(target_os = "macos") && reports_mouse && event.modifiers.alt => SelectionType::Block,
             (MouseButton::Left, _) => SelectionType::Simple,
             _ => return,
         };
-        if event.button == MouseButton::Left && event.click_count == 1 && event.modifiers.shift && instance.term.has_selection() {
+        if event.button == MouseButton::Left && event.click_count == 1 && event.modifiers.shift && !reports_mouse && instance.term.has_selection() {
             instance.extend_selection(row, column, side);
         } else {
             instance.start_selection(kind, row, column, side);
@@ -2250,8 +2266,11 @@ impl Workbench {
     }
 
     fn terminal_mouse_move(&mut self, id: u32, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let selection_owner = self.terminal_view.selecting.filter(|_| event.pressed_button == Some(MouseButton::Left));
+        if selection_owner.is_some_and(|owner| owner != id) {
+            return;
+        }
         let (Some(bounds), Some(metrics)) = (self.terminal_view.pane_bounds.get(&id).copied(), self.terminal_view.pane_metrics(id)) else { return };
-        let selecting = self.terminal_view.selecting == Some(id) && event.pressed_button == Some(MouseButton::Left);
         let show_command_guide = self.setting("terminal.integrated.shellIntegration.showCommandGuide") != false;
         let Some(instance) = self.terminal_view.instance(id) else { return };
         let (row, column, side) = grid::cell_at(bounds, event.position, instance, &metrics);
@@ -2264,7 +2283,7 @@ impl Workbench {
             self.terminal_link_hover(id, row, column, event.modifiers, window, cx);
         }
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
-        if selecting {
+        if selection_owner.is_some() {
             instance.extend_selection(row, column, side);
             return cx.notify();
         }
@@ -2282,17 +2301,25 @@ impl Workbench {
         }
     }
 
+    fn finish_terminal_selection(&mut self, id: u32, cx: &mut Context<Self>) {
+        if self.terminal_view.selecting != Some(id) {
+            return;
+        }
+        self.terminal_view.selecting = None;
+        if self.setting("terminal.integrated.copyOnSelection") == true
+            && let Some(text) = self.terminal_view.instance(id).and_then(TerminalInstance::selection_text)
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        self.sync_terminals_to_host();
+    }
+
     fn terminal_mouse_up(&mut self, id: u32, event: &MouseUpEvent, cx: &mut Context<Self>) {
-        let was_selecting = self.terminal_view.selecting.take() == Some(id);
-        let copy_on_selection = self.setting("terminal.integrated.copyOnSelection") == true;
+        if self.terminal_view.selecting.is_some() {
+            return self.finish_terminal_selection(id, cx);
+        }
         let (Some(bounds), Some(metrics)) = (self.terminal_view.pane_bounds.get(&id).copied(), self.terminal_view.pane_metrics(id)) else { return };
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
-        if was_selecting {
-            if copy_on_selection && let Some(text) = instance.selection_text() {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            return self.sync_terminals_to_host();
-        }
         let mode = instance.term.mode();
         let (row, column, _) = grid::cell_at(bounds, event.position, instance, &metrics);
         if mouse::wants(mode, mouse::MouseButton::Left, MouseAction::Up) && let Some(report) = mouse::report(mode, mouse::MouseButton::Left, MouseAction::Up, column, row.max(0) as usize, event.modifiers.shift, event.modifiers.alt, event.modifiers.control) {
