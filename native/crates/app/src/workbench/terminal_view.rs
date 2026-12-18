@@ -56,6 +56,8 @@ pub const TERMINAL_VIEW_ID: &str = "terminal";
 const TITLE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// xterm.js CursorBlinkStateManager `BLINK_INTERVAL`.
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(600);
+/// DEC mode 2026 synchronized output safety timeout: flush if a program never sends `?2026l`.
+const SYNCHRONIZED_OUTPUT_TIMEOUT: Duration = Duration::from_secs(1);
 /// terminalTabsList.ts `TerminalTabsListSizes.TabHeight`.
 const TAB_HEIGHT: f32 = 22.;
 /// monaco's `ScrollableElement` wheel sensitivity: px per wheel unit.
@@ -141,6 +143,8 @@ pub struct TerminalView {
     pub(super) osc99_notifications: Vec<(u32, u64, u64)>,
     /// The last resize: its instance, `cols x rows` and the timer that hides it.
     pub(super) resize_overlay: Option<(u32, String, gpui::Task<()>)>,
+    /// Safety timers releasing DEC 2026 synchronized output holds if a program never ends them.
+    pub(super) sync_output_timers: HashMap<u32, gpui::Task<()>>,
     pub(super) quick_fixes: super::terminal_quick_fix::TerminalQuickFixes,
     /// The link under the pointer and whether the link modifier is down.
     pub(super) hovered_link: Option<super::terminal_links::HoveredLink>,
@@ -170,6 +174,13 @@ pub(super) struct HostTerminals {
 pub(super) struct Group {
     pub(super) instances: Vec<u32>,
     pub(super) active: usize,
+}
+
+#[derive(Default)]
+struct AppliedTerminalData {
+    input_changed: bool,
+    redraw_all: bool,
+    render_hold_released: bool,
 }
 
 /// terminal.ts `TerminalLocation`: a new instance joins a group of the panel, or the editor area opens it.
@@ -280,6 +291,7 @@ impl TerminalView {
             command_guide: None,
             osc99_notifications: Vec::new(),
             resize_overlay: None,
+            sync_output_timers: HashMap::new(),
             quick_fixes: Default::default(),
             hovered_link: None,
             link_in_hover: None,
@@ -569,7 +581,9 @@ impl Workbench {
         }
         self.commands.register("workbench.action.terminal.clear", |workbench, _, _, cx| {
             if let Some(instance) = workbench.terminal_view.active_instance_mut() {
+                let id = instance.id;
                 instance.clear();
+                workbench.terminal_view.sync_output_timers.remove(&id);
             }
             cx.notify();
             Outcome::done()
@@ -902,6 +916,7 @@ impl Workbench {
         self.terminal_view.cancel_smooth_scroll(id);
         self.clear_terminal_notifications(id, window, cx);
         self.prepare_terminal_launch(&mut launch);
+        self.terminal_view.sync_output_timers.remove(&id);
         let colors = TerminalColors::new(&self.theme);
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
         instance.scroll(Scroll::Bottom);
@@ -1090,13 +1105,15 @@ impl Workbench {
         let colors = TerminalColors::new(&self.theme);
         let auto_replies = self.setting("terminal.integrated.autoReplies");
         let mut redraw_all = false;
+        let mut render_hold_released = false;
         for event in events {
             match event {
                 PtyEvent::Data(bytes) => {
-                    let (changed, redraw) = self.apply_terminal_data(id, &bytes, &colors, &auto_replies, window, cx);
+                    let applied = self.apply_terminal_data(id, &bytes, &colors, &auto_replies, window, cx);
                     flow_control.ack(bytes.len());
-                    redraw_all |= redraw;
-                    if changed {
+                    redraw_all |= applied.redraw_all;
+                    render_hold_released |= applied.render_hold_released;
+                    if applied.input_changed {
                         self.sync_terminal_suggest(id, window, cx);
                     }
                 }
@@ -1109,7 +1126,7 @@ impl Workbench {
                 }
             }
         }
-        self.redraw_terminal_output(id, redraw_all, cx);
+        self.redraw_terminal_output(id, redraw_all, render_hold_released, cx);
         self.terminal_view.instance(id).is_some()
     }
 
@@ -1121,15 +1138,16 @@ impl Workbench {
         }
         let colors = TerminalColors::new(&self.theme);
         let auto_replies = self.setting("terminal.integrated.autoReplies");
-        let (changed, redraw_all) = self.apply_terminal_data(id, bytes, &colors, &auto_replies, window, cx);
-        self.redraw_terminal_output(id, redraw_all, cx);
-        changed
+        let applied = self.apply_terminal_data(id, bytes, &colors, &auto_replies, window, cx);
+        self.redraw_terminal_output(id, applied.redraw_all, applied.render_hold_released, cx);
+        applied.input_changed
     }
 
-    fn apply_terminal_data(&mut self, id: u32, bytes: &[u8], colors: &TerminalColors, auto_replies: &Value, window: &mut Window, cx: &mut Context<Self>) -> (bool, bool) {
-        let Some(instance) = self.terminal_view.instance_mut(id) else { return (false, false) };
+    fn apply_terminal_data(&mut self, id: u32, bytes: &[u8], colors: &TerminalColors, auto_replies: &Value, window: &mut Window, cx: &mut Context<Self>) -> AppliedTerminalData {
+        let Some(instance) = self.terminal_view.instance_mut(id) else { return AppliedTerminalData::default() };
         let processed = instance.process(bytes, colors);
         let input_changed = processed.input_changed;
+        let render_hold_released = processed.render_hold_released;
         instance.answer_auto_replies(auto_replies, &processed.text);
         // xtermTerminal.ts loads ClipboardAddon: OSC 52 writes go to the clipboard and `?` reads it back.
         if let Some(text) = instance.clipboard_requests.drain(..).last() {
@@ -1151,10 +1169,26 @@ impl Workbench {
         }
         let notifications = self.terminal_view.instance(id).is_some_and(|instance| !instance.osc99_sequences.is_empty());
         self.terminal_osc99(id, window, cx);
-        (input_changed, notifications || command_changed)
+        AppliedTerminalData { input_changed, redraw_all: notifications || command_changed, render_hold_released }
     }
 
-    fn redraw_terminal_output(&mut self, id: u32, redraw_all: bool, cx: &mut Context<Self>) {
+    fn redraw_terminal_output(&mut self, id: u32, redraw_all: bool, render_hold_released: bool, cx: &mut Context<Self>) {
+        let held = self.terminal_view.instance(id).is_some_and(|instance| instance.term.is_render_held());
+        if held {
+            // Reset the safety timeout when a previous frame finished and a new hold started in the same
+            // batch; keep the original deadline while mid-frame chunks arrive for an existing hold.
+            if render_hold_released || !self.terminal_view.sync_output_timers.contains_key(&id) {
+                self.arm_synchronized_output_timeout(id, cx);
+            }
+            if !render_hold_released {
+                if redraw_all || self.runs_task(id) {
+                    cx.notify();
+                }
+                return;
+            }
+        } else {
+            self.terminal_view.sync_output_timers.remove(&id);
+        }
         // xterm.js draws its own canvas: plain output changes the terminal alone. A task's output feeds its problem
         // matchers (Problems, the status bar), a command's start or end its decorations and the host, a
         // notification sequence a toast.
@@ -1164,12 +1198,27 @@ impl Workbench {
         }
     }
 
+    fn arm_synchronized_output_timeout(&mut self, id: u32, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(SYNCHRONIZED_OUTPUT_TIMEOUT).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.terminal_view.sync_output_timers.remove(&id);
+                if workbench.terminal_view.instance_mut(id).is_some_and(|instance| instance.term.release_render_hold()) {
+                    workbench.notify_terminal_parts(id, cx);
+                }
+            });
+        });
+        self.terminal_view.sync_output_timers.insert(id, task);
+    }
+
     /// terminalInstance.ts `_onProcessExit`: a non-zero exit shows its message, then the instance goes.
     pub(super) fn terminal_process_exited(&mut self, id: u32, code: Option<i32>, window: &mut Window, cx: &mut Context<Self>) {
         let task_wait = self.task_process_exited(id, code, window, cx);
         if let Some(wait @ (WaitOnExit::Message { .. } | WaitOnExit::Wait)) = task_wait {
             let colors = TerminalColors::new(&self.theme);
+            self.terminal_view.sync_output_timers.remove(&id);
             let Some(instance) = self.terminal_view.instance_mut(id) else { return };
+            instance.term.release_render_hold();
             // node-pty reports exit code 0 for a process a signal ended.
             if let Some(message) = instance.exit_message(code.unwrap_or(0)) {
                 instance.process(format!("\r\n{}", crate::terminal::format_message_for_terminal(&message)).as_bytes(), &colors);
@@ -1215,6 +1264,7 @@ impl Workbench {
         view.cancel_smooth_scroll(id);
         let instance = view.instances.remove(index);
         view.pane_bounds.remove(&id);
+        view.sync_output_timers.remove(&id);
         let in_editor = view.editor_instances.contains(&id);
         view.editor_instances.retain(|instance| *instance != id);
         view.active_editor = view.active_editor.filter(|active| *active != id);
@@ -2130,9 +2180,12 @@ impl Workbench {
                 grid::paint_horizontal_scrollbar(bounds, xterm_bounds, &look, window);
             }
         });
-        if resized && !detached {
-            self.terminal_resized(id);
-            self.show_resize_overlay(id, cx);
+        if resized {
+            self.terminal_view.sync_output_timers.remove(&id);
+            if !detached {
+                self.terminal_resized(id);
+                self.show_resize_overlay(id, cx);
+            }
         }
     }
 

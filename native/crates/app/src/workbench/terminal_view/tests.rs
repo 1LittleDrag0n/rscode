@@ -1037,6 +1037,97 @@ fn localized_terminal_actions_keep_the_terminal_title(cx: &mut gpui::TestAppCont
     });
 }
 
+/// DEC mode 2026 synchronized output holds the previous viewport across partial chunks, skips redundant
+/// terminal repaints while held, paints immediately when `?2026l` arrives (or when back-to-back frames
+/// complete in one chunk), and falls back to releasing the hold after 1 second if `?2026l` never arrives.
+#[gpui::test]
+fn synchronized_output_holds_repaints_and_releases_on_end_or_timeout(cx: &mut gpui::TestAppContext) {
+    use super::super::layout::Part;
+    use super::super::part_view::CachedPart;
+
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    let launch = || crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.add_terminal(launch(), None, window, cx);
+        workbench.show_terminal_tab(window, cx);
+        id
+    });
+    cx.run_until_parked();
+    let panel = workbench.read_with(cx, |workbench, _| workbench.part_views[&CachedPart::Grid(Part::Panel)].clone());
+    let panel_renders = |cx: &mut gpui::VisualTestContext| panel.read_with(cx, |part, _| part.renders);
+    let row0 = |cx: &mut gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            workbench.terminal_view.instance(id).unwrap().term.viewport_rows()[0].iter().map(|cell| cell.c).collect::<String>().trim_end().to_owned()
+        })
+    };
+    let held_and_timer = |cx: &mut gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            (workbench.terminal_view.instance(id).unwrap().term.is_render_held(), workbench.terminal_view.sync_output_timers.contains_key(&id))
+        })
+    };
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.terminal_data(id, b"frame1", window, cx));
+    cx.run_until_parked();
+    assert_eq!(row0(cx), "frame1");
+    assert_eq!(held_and_timer(cx), (false, false));
+
+    // Mid-frame chunks hold the previous frame, arm one watchdog timer, and suppress redundant repaints.
+    let renders = panel_renders(cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.terminal_data(id, b"\x1b[?2026h\x1b[2J\x1b[Hpartial", window, cx));
+    cx.run_until_parked();
+    assert_eq!(held_and_timer(cx), (true, true));
+    assert_eq!(row0(cx), "frame1");
+    assert_eq!(panel_renders(cx), renders, "starting a sync hold suppresses mid-frame repaint");
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.terminal_data(id, b" more", window, cx));
+    cx.run_until_parked();
+    assert_eq!(held_and_timer(cx), (true, true));
+    assert_eq!(row0(cx), "frame1");
+    assert_eq!(panel_renders(cx), renders, "subsequent mid-frame chunks suppress repaints");
+
+    // Closing `?2026l` cancels the watchdog and reveals the complete frame in one repaint.
+    workbench.update_in(cx, |workbench, window, cx| workbench.terminal_data(id, b"!\x1b[?2026l", window, cx));
+    cx.run_until_parked();
+    assert_eq!(held_and_timer(cx), (false, false));
+    assert_eq!(row0(cx), "partial more!");
+    assert_eq!(panel_renders(cx), renders + 1, "ending a sync hold triggers one atomic repaint");
+
+    // A missing `?2026l` is released after the 1-second safety timeout, and later mid-frame chunks do not slide the deadline.
+    let renders = panel_renders(cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.terminal_data(id, b"\x1b[?2026h\x1b[2J\x1b[Hstuck", window, cx));
+    cx.run_until_parked();
+    assert_eq!(held_and_timer(cx), (true, true));
+    assert_eq!(row0(cx), "partial more!");
+    assert_eq!(panel_renders(cx), renders);
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    let before_mid_chunk = panel_renders(cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.terminal_data(id, b"!", window, cx));
+    cx.run_until_parked();
+    assert_eq!(panel_renders(cx), before_mid_chunk, "mid-frame chunk after 500ms still suppresses repaint");
+    cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    assert_eq!(held_and_timer(cx), (true, true));
+    assert_eq!(row0(cx), "partial more!");
+    let before_timeout = panel_renders(cx);
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(held_and_timer(cx), (false, false));
+    assert_eq!(row0(cx), "stuck!");
+    assert!(panel_renders(cx) > before_timeout, "watchdog timeout releases the hold and repaints");
+
+    // Back-to-back frames in one chunk latch the finished frame, arm a fresh watchdog, and paint once without starvation.
+    let renders = panel_renders(cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.terminal_data(id, b"\x1b[?2026h\x1b[2J\x1b[HframeA\x1b[?2026l\x1b[?2026h\x1b[2J\x1b[HpartialB", window, cx));
+    cx.run_until_parked();
+    assert_eq!(held_and_timer(cx), (true, true));
+    assert_eq!(row0(cx), "frameA");
+    assert_eq!(panel_renders(cx), renders + 1, "back-to-back frames paint the completed latched frame");
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.reuse_terminal(id, launch(), "", window, cx));
+    assert_eq!(held_and_timer(cx), (false, false));
+}
+
 /// macOS: the input method gets every key that only types text (Vietnamese Telex, OpenKey, Korean), as xterm.js's
 /// textarea does; an unbound Option dead key can start an accent when Option is not Meta.
 #[cfg(target_os = "macos")]
