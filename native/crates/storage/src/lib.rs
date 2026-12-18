@@ -31,11 +31,9 @@ pub struct Storage {
     in_memory_fallback: bool,
     /// `in_memory_fallback` was caused by `SQLITE_BUSY`/`SQLITE_LOCKED` on open, so pending writes can replay on close.
     opened_busy: bool,
-    /// A non-busy SQLite call failed, so the file is rebuilt from `items` on close.
+    /// SQLite reported corruption, so the file is rebuilt from `items` on close.
     erroneous: bool,
-    /// A transient `SQLITE_BUSY` / `SQLITE_LOCKED` failure occurred, so disk state may be contended.
-    busy_error: bool,
-    /// Writes that hit `SQLITE_BUSY`/`SQLITE_LOCKED` (or ran during a busy-open fallback), replayed on a later write or close.
+    /// Unpersisted writes (including those made during a busy-open fallback), replayed on a later write or close.
     pending_writes: BTreeMap<String, Option<String>>,
 }
 
@@ -56,7 +54,6 @@ impl Storage {
             in_memory_fallback,
             opened_busy,
             erroneous: false,
-            busy_error: opened_busy,
             pending_writes: BTreeMap::new(),
         }
     }
@@ -70,7 +67,6 @@ impl Storage {
             in_memory_fallback: false,
             opened_busy: false,
             erroneous: false,
-            busy_error: false,
             pending_writes: BTreeMap::new(),
         }
     }
@@ -103,9 +99,7 @@ impl Storage {
         let value = &self.items[key];
         let result = write_item(connection, key, value);
         if let Err(error) = result {
-            if is_busy_error(&error) {
-                self.pending_writes.insert(key.to_owned(), Some(value.clone()));
-            }
+            self.pending_writes.insert(key.to_owned(), Some(value.clone()));
             self.check::<()>(Err(error), "updateItems()");
         } else {
             self.pending_writes.remove(key);
@@ -114,7 +108,7 @@ impl Storage {
     }
 
     pub fn delete(&mut self, key: &str) {
-        if self.items.remove(key).is_none() {
+        if self.items.remove(key).is_none() && !self.opened_busy {
             return;
         }
         if self.in_memory_fallback {
@@ -126,9 +120,7 @@ impl Storage {
         let Some(connection) = self.connection.as_ref() else { return };
         let result = delete_item(connection, key);
         if let Err(error) = result {
-            if is_busy_error(&error) {
-                self.pending_writes.insert(key.to_owned(), None);
-            }
+            self.pending_writes.insert(key.to_owned(), None);
             self.check::<()>(Err(error), "updateItems()");
         } else {
             self.pending_writes.remove(key);
@@ -181,7 +173,8 @@ impl Storage {
             return;
         }
         let Some(connection) = self.connection.as_mut() else { return };
-        if replay_writes(connection, &self.pending_writes).is_ok() {
+        let result = replay_writes(connection, &self.pending_writes);
+        if self.check(result, "updateItems()").is_some() {
             self.pending_writes.clear();
         }
     }
@@ -201,15 +194,13 @@ impl Storage {
         self.connection.as_ref().expect("the connection lives until drop")
     }
 
-    /// `handleSQLiteError`: logs the failure and marks a non-busy failure for a rebuild on close.
+    /// `handleSQLiteError`: logs the failure and marks corruption for a rebuild on close.
     fn check<T>(&mut self, result: rusqlite::Result<T>, operation: &str) -> Option<T> {
         match result {
             Ok(value) => Some(value),
             Err(error) => {
                 eprintln!("[storage {}] {operation}: {error}", self.name());
-                if is_busy_error(&error) {
-                    self.busy_error = true;
-                } else {
+                if is_corrupt_error(&error) {
                     self.erroneous = true;
                 }
                 None
@@ -222,65 +213,29 @@ impl Storage {
     }
 }
 
-/// `close(recovery)`: a healthy file is copied to `.backup`; a file that failed with a non-busy error is rebuilt from
-/// the cache. Writes that hit `SQLITE_BUSY` are replayed before closing; a still-locked database is left untouched.
+/// `close(recovery)`: replay outstanding changes before taking a backup. Only corruption warrants rebuilding the file.
 impl Drop for Storage {
     fn drop(&mut self) {
         let Some(mut connection) = self.connection.take() else { return };
-        let Some(path) = self.path.clone() else {
-            let _ = connection.close();
-            return;
-        };
-        if !self.in_memory_fallback && !self.erroneous && !self.pending_writes.is_empty() {
-            let replayed = connection.busy_timeout(self.open_busy_timeout).and_then(|()| replay_writes(&mut connection, &self.pending_writes));
-            match replayed {
-                Ok(()) => {
-                    self.pending_writes.clear();
-                    self.busy_error = false;
-                }
-                Err(error) => {
-                    eprintln!("[storage {}] close(): {error}", path.display());
-                    if is_busy_error(&error) {
-                        self.busy_error = true;
-                    } else {
-                        self.erroneous = true;
-                    }
-                }
-            }
-        }
-        let closed = connection.close();
-        if let Err((_, error)) = closed {
-            eprintln!("[storage {}] close(): {error}", path.display());
-            if is_busy_error(&error) {
-                self.busy_error = true;
-            } else {
-                self.erroneous = true;
-            }
-        }
+        let Some(path) = self.path.clone() else { return };
         if self.in_memory_fallback {
-            if self.opened_busy && !self.pending_writes.is_empty() {
-                let replayed = do_connect(&path, self.open_busy_timeout).and_then(|(mut conn, _)| {
-                    conn.busy_timeout(self.open_busy_timeout)?;
-                    replay_writes(&mut conn, &self.pending_writes)?;
-                    conn.close().map_err(|(_, error)| error)
-                });
-                match replayed {
-                    Ok(()) => {
-                        if let Err(error) = fs::copy(&path, backup_path(&path)) {
-                            eprintln!("[storage {}] close(): {error}", path.display());
-                        }
-                    }
-                    Err(error) => eprintln!("[storage {}] close(): {error}", path.display()),
-                }
+            if !self.opened_busy || self.pending_writes.is_empty() {
+                return;
             }
-            return;
+            let Some((disk, _)) = self.check(do_connect(&path, self.open_busy_timeout), "close()") else { return };
+            connection = disk;
+        }
+        if !self.erroneous && !self.pending_writes.is_empty() {
+            let result = connection.busy_timeout(self.open_busy_timeout).and_then(|()| replay_writes(&mut connection, &self.pending_writes));
+            if self.check(result, "close()").is_none() && (!self.erroneous || self.in_memory_fallback) {
+                return;
+            }
         }
         let result = if self.erroneous {
+            drop(connection);
             recover(&path, &self.items, self.open_busy_timeout)
-        } else if self.busy_error {
-            Ok(())
         } else {
-            fs::copy(&path, backup_path(&path)).map(drop).map_err(Box::from)
+            backup(&connection, &path)
         };
         if let Err(error) = result {
             eprintln!("[storage {}] close(): {error}", path.display());
@@ -314,8 +269,14 @@ fn connect(path: &Path, open_busy_timeout: Duration) -> (Connection, BTreeMap<St
 }
 
 fn recover_from_backup(path: &Path, open_busy_timeout: Duration) -> Result<(Connection, BTreeMap<String, String>), Box<dyn Error>> {
-    fs::remove_file(path)?;
-    let restored_backup = fs::rename(backup_path(path), path).is_ok();
+    let restored_backup = match fs::rename(backup_path(path), path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::remove_file(path)?;
+            false
+        }
+        Err(error) => return Err(error.into()),
+    };
     match do_connect(path, open_busy_timeout) {
         Ok(connected) => Ok(connected),
         Err(error) if restored_backup && is_corrupt_error(&error) => {
@@ -402,8 +363,16 @@ fn recover(path: &Path, items: &BTreeMap<String, String>, open_busy_timeout: Dur
         transaction.execute("INSERT INTO ItemTable VALUES (?1, ?2)", row.as_slice())?;
     }
     transaction.commit()?;
-    connection.close().map_err(|(_, error)| error)?;
-    fs::copy(path, backup_path(path))?;
+    backup(&connection, path)
+}
+
+/// Publish a consistent SQLite snapshot, including committed WAL pages, only after it succeeds.
+fn backup(connection: &Connection, path: &Path) -> Result<(), Box<dyn Error>> {
+    let temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    connection.backup(rusqlite::MAIN_DB, temporary.path(), rusqlite::backup::NO_PROGRESS)?;
+    // A snapshot of a WAL database can inherit WAL mode. Make the published file readable without sidecars.
+    Connection::open(temporary.path())?.execute_batch("PRAGMA journal_mode=DELETE")?;
+    temporary.persist(backup_path(path))?;
     Ok(())
 }
 
@@ -623,7 +592,6 @@ mod tests {
 
         storage.refresh();
         assert!(!storage.erroneous);
-        assert!(storage.busy_error);
         assert_eq!(storage.get("foo"), Some("bar"));
         assert_eq!(storage.get("some/foo/path"), Some("some/bar/path"));
         assert_eq!(storage.get(r#"{"foo":"bar"}"#), Some(r#"{"bar":"foo"}"#));
@@ -650,7 +618,6 @@ mod tests {
         storage.set("blocked", "value".into());
         storage.delete("foo");
         assert!(!storage.erroneous);
-        assert!(storage.busy_error);
         assert_eq!(storage.pending_writes.len(), 2);
 
         blocker.execute_batch("COMMIT").unwrap();
@@ -678,7 +645,6 @@ mod tests {
         storage.set("blocked", "value".into());
         storage.delete("foo");
         assert!(!storage.erroneous);
-        assert!(storage.busy_error);
 
         drop(storage);
         blocker.execute_batch("ROLLBACK").unwrap();
@@ -704,6 +670,7 @@ mod tests {
         assert!(storage.opened_busy);
         assert!(!storage.erroneous);
         storage.set("fallback", "in-memory".into());
+        storage.delete("foo");
         assert_eq!(storage.get("fallback"), Some("in-memory"));
 
         blocker.execute_batch("COMMIT").unwrap();
@@ -711,10 +678,34 @@ mod tests {
         drop(storage);
 
         let mut expected_live = expected_sample_map();
+        expected_live.remove("foo");
         expected_live.insert("during_lock".into(), "kept".into());
         expected_live.insert("fallback".into(), "in-memory".into());
         assert_eq!(read_file_items(&path), expected_live);
         assert_eq!(read_file_items(&backup_path(&path)), expected_live);
+    }
+
+    #[test]
+    fn backup_includes_committed_rows_in_another_connections_wal() {
+        let path = test_dir("wal-backup").join("storage.db");
+        let storage = Storage::open(&path);
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+        write_item(&writer, "committed", "present").unwrap();
+        drop(storage);
+        assert_eq!(read_item(&backup_path(&path), "committed").as_deref(), Some("present"));
+    }
+
+    #[test]
+    fn readonly_write_failure_preserves_other_windows_rows() {
+        let path = test_dir("readonly-write").join("storage.db");
+        let mut storage = Storage::open(&path);
+        let writer = Connection::open(&path).unwrap();
+        write_item(&writer, "concurrent", "present").unwrap();
+        storage.connection().execute_batch("PRAGMA query_only=ON").unwrap();
+        storage.set("failed", "local".into());
+        drop(storage);
+        assert_eq!(read_item(&path, "concurrent").as_deref(), Some("present"));
     }
 
     #[test]
@@ -764,7 +755,6 @@ mod tests {
         handle.join().unwrap();
         assert!(!storage.in_memory_fallback);
         assert!(!storage.erroneous);
-        assert!(!storage.busy_error);
         assert_eq!(storage.get("foo"), Some("bar"));
         assert_eq!(storage.get("from_open_lock"), Some("1"));
 
@@ -775,7 +765,6 @@ mod tests {
         storage.refresh();
         storage.set("queued", "val".into());
         assert!(started.elapsed() < Duration::from_millis(200), "interactive call blocked for {:?}", started.elapsed());
-        assert!(storage.busy_error);
         blocker.execute_batch("ROLLBACK").unwrap();
         drop(blocker);
 
@@ -784,6 +773,8 @@ mod tests {
         assert!(storage.pending_writes.is_empty());
         assert_eq!(read_file_items(&path).get("queued").map(String::as_str), Some("val"));
         assert_eq!(read_file_items(&path).get("flush_trigger").map(String::as_str), Some("ok"));
+        drop(storage);
+        assert_eq!(read_item(&backup_path(&path), "queued").as_deref(), Some("val"));
     }
 
     #[test]
@@ -796,7 +787,6 @@ mod tests {
         fs::write(&path, "This is now a broken DB").unwrap();
         storage.refresh();
         assert!(storage.erroneous);
-        assert!(!storage.busy_error);
         assert_eq!(storage.get("foo"), Some("bar"));
 
         fs::remove_file(backup_path(&path)).unwrap();
