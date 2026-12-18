@@ -297,6 +297,7 @@ fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAp
     cx.simulate_mouse_down(from, MouseButton::Left, shift);
     cx.simulate_mouse_move(to, MouseButton::Left, shift);
     run("workbench.action.terminal.moveToEditor", cx);
+    assert!(workbench.read_with(cx, |w, _| w.terminal_view.selecting == super::SelectionDrag::Canceled), "the original pane lost the gesture");
     let (from, to) = workbench.read_with(cx, |w, _| {
         let id = ids[0];
         let width = w.terminal_view.pane_metrics(id).unwrap().cell_width;
@@ -312,10 +313,11 @@ fn shift_drag_selects_instead_of_reporting_to_the_terminal(cx: &mut gpui::TestAp
     assert_eq!(workbench.read_with(cx, |w, _| w.active_terminal_editor()), None);
     cx.simulate_mouse_up(outside, MouseButton::Left, shift);
     run("workbench.action.nextEditorInGroup", cx);
-    cx.simulate_mouse_down(outside, MouseButton::Left, plain);
-    cx.simulate_mouse_up(outside, MouseButton::Left, plain);
-    assert_eq!(workbench.read_with(cx, |w, _| w.active_terminal_editor()), Some(ids[0]), "the editor terminal was visible on the new click");
-    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("unchanged"), "the unrelated click cannot copy an old gesture");
+    run("workbench.action.showCommands", cx);
+    cx.simulate_click(point(px(512.), px(24.)), plain); // Inside the occluding palette's input, not a command row.
+    assert!(workbench.read_with(cx, |w, _| w.quick_inputs.current().is_some() && w.active_terminal_editor() == Some(ids[0])));
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("unchanged"), "a click in the occluding palette cannot copy an old drag");
+    run("workbench.action.closeQuickOpen", cx);
     cx.simulate_mouse_down(from, MouseButton::Left, plain);
     cx.simulate_mouse_move(to, MouseButton::Left, plain);
     cx.simulate_mouse_up(to, MouseButton::Left, plain);

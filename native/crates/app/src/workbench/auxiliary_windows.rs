@@ -655,7 +655,12 @@ impl Workbench {
                 });
                 let released = workbench.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Capture || event.button != MouseButton::Left || !dragging_tab(&released, cx) {
+                    if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                        return;
+                    }
+                    let Some(owner) = released.upgrade() else { return };
+                    Workbench::defer_unhandled_terminal_release(&owner, cx);
+                    if owner.read(cx).editor_groups.dragged_tab.is_none() {
                         return;
                     }
                     let dragged = released.update(cx, |workbench, _| {

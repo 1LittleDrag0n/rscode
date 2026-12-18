@@ -76,7 +76,7 @@ struct TerminalSmoothScroll {
 enum SelectionDrag {
     Idle,
     Active(u32),
-    /// The owner went away; ignore the rest of the gesture until a new left press.
+    /// The finished or abandoned drag must not report to a PTY before a new left press.
     Canceled,
 }
 
@@ -112,6 +112,7 @@ pub struct TerminalView {
     tabs_sash: tabs_sash::TabsSash,
     /// The local left-button gesture, including an owner that disappeared while dragging.
     selecting: SelectionDrag,
+    selection_serial: u64,
     /// The wheel's fraction of a line not scrolled yet.
     scroll_remainder: f32,
     /// The running `terminal.integrated.smoothScrolling` animations, one per instance.
@@ -261,6 +262,7 @@ impl TerminalView {
             tab_hovered: None,
             tabs_sash: Default::default(),
             selecting: SelectionDrag::Idle,
+            selection_serial: 0,
             scroll_remainder: 0.,
             smooth_scrolling: HashMap::new(),
             title_polling: false,
@@ -682,16 +684,32 @@ impl Workbench {
         }
     }
 
+    /// A release delivered to the window also ends a gesture whose pane no longer handles events.
+    pub(super) fn defer_unhandled_terminal_release(workbench: &gpui::Entity<Self>, cx: &mut gpui::App) {
+        let view = &workbench.read(cx).terminal_view;
+        let gesture = (view.selection_serial, view.selecting);
+        if !matches!(gesture.1, SelectionDrag::Active(_)) { return; }
+        let workbench = workbench.downgrade();
+        cx.defer(move |cx| _ = workbench.update(cx, |workbench, _| {
+            let view = &mut workbench.terminal_view;
+            if (view.selection_serial, view.selecting) == gesture {
+                view.selecting = SelectionDrag::Canceled;
+            }
+        }));
+    }
+
     /// The panel and its current group determine visibility, not keyboard focus or window activation.
-    pub(super) fn cancel_hidden_panel_selection(&mut self) {
+    pub(super) fn cancel_hidden_panel_selection(&mut self) -> bool {
         let view = &self.terminal_view;
-        let SelectionDrag::Active(id) = view.selecting else { return };
+        let SelectionDrag::Active(id) = view.selecting else { return false };
         if view.editor_instances.contains(&id) || view.detached.iter().any(|instance| instance.id == id) {
-            return;
+            return false;
         }
-        if !view.groups.get(view.active_group).is_some_and(|group| group.instances.contains(&id)) || !self.terminal_view_visible() {
+        let hidden = !view.groups.get(view.active_group).is_some_and(|group| group.instances.contains(&id)) || !self.terminal_view_visible();
+        if hidden {
             self.terminal_view.selecting = SelectionDrag::Canceled;
         }
+        hidden
     }
 
     /// terminal.contribution.ts registers the Terminal view container in the panel.
@@ -2005,12 +2023,7 @@ impl Workbench {
             .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.terminal_mouse_down(id, event, window, cx)))
             .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, window, cx| workbench.terminal_mouse_move(id, event, window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.terminal_mouse_up(id, event, cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _: &MouseUpEvent, window, cx| {
-                if workbench.terminal_view.selecting == SelectionDrag::Active(id) {
-                    // Keep ownership through bubbling so a different pane does not send an unpaired mouse-up.
-                    cx.defer_in(window, move |workbench, _, cx| workbench.finish_terminal_selection(id, cx));
-                }
-            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _: &MouseUpEvent, _, cx| workbench.finish_terminal_selection(id, cx)))
             .on_scroll(cx.listener(move |workbench, event: &ScrollEvent, _, cx| workbench.terminal_wheel(id, event, cx)))
     }
 
@@ -2290,6 +2303,7 @@ impl Workbench {
             instance.start_selection(kind, row, column, side);
         }
         if event.button == MouseButton::Left {
+            self.terminal_view.selection_serial = self.terminal_view.selection_serial.wrapping_add(1);
             self.terminal_view.selecting = SelectionDrag::Active(id);
         }
         self.sync_terminals_to_host();
@@ -2334,11 +2348,11 @@ impl Workbench {
 
     fn finish_terminal_selection(&mut self, id: u32, cx: &mut Context<Self>) {
         // A release can reach the old frame after the panel model has hidden it.
-        self.cancel_hidden_panel_selection();
-        if self.terminal_view.selecting != SelectionDrag::Active(id) {
+        if self.terminal_view.selecting != SelectionDrag::Active(id) || self.cancel_hidden_panel_selection() {
             return;
         }
-        self.terminal_view.selecting = SelectionDrag::Idle;
+        // A sibling pane must not send this Up to its PTY after the owner consumes it.
+        self.terminal_view.selecting = SelectionDrag::Canceled;
         if self.setting("terminal.integrated.copyOnSelection") == true
             && let Some(text) = self.terminal_view.instance(id).and_then(TerminalInstance::selection_text)
         {
