@@ -1,6 +1,6 @@
 //! base/parts/storage/node/storage.ts: `SQLiteStorageDatabase` with the `Storage` cache in front of it, the
 //! `state.vscdb` files of the global and workspace storage scopes. Writes go to disk on every change, where
-//! upstream batches them for 100 ms; the cache is the source of truth and rebuilds a database that broke at runtime.
+//! upstream batches them for 100 ms. A fresh opener handles corruption under an exclusive file lock.
 
 #![forbid(unsafe_code)]
 
@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::types::{ToSql, ValueRef};
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, ffi, params};
 
 pub mod profiles;
@@ -21,8 +21,10 @@ const OPEN_BUSY_TIMEOUT: Duration = Duration::from_millis(2000);
 
 pub struct Storage {
     items: BTreeMap<String, String>,
-    /// `None` once dropped.
+    /// Closed immediately on corruption, before releasing the shared file lock.
     connection: Option<Connection>,
+    /// Declared after `connection` so field drop order keeps the shared lock through SQLite close.
+    lease: Option<fs::File>,
     /// The database file; `None` for a storage that lives in memory by request.
     path: Option<PathBuf>,
     /// SQLite busy timeout used only when opening or flushing pending writes on close (never on interactive calls).
@@ -31,7 +33,7 @@ pub struct Storage {
     in_memory_fallback: bool,
     /// `in_memory_fallback` was caused by `SQLITE_BUSY`/`SQLITE_LOCKED` on open, so pending writes can replay on close.
     opened_busy: bool,
-    /// SQLite reported corruption, so the file is rebuilt from `items` on close.
+    /// The corrupt connection has retired. Only the local cache remains accessible.
     erroneous: bool,
     /// Unpersisted writes (including those made during a busy-open fallback), replayed on a later write or close.
     pending_writes: BTreeMap<String, Option<String>>,
@@ -45,23 +47,29 @@ impl Storage {
     }
 
     fn open_with_busy_timeout(path: &Path, open_busy_timeout: Duration) -> Storage {
-        let (connection, items, in_memory_fallback, opened_busy) = connect(path, open_busy_timeout);
-        Storage {
-            items,
-            connection: Some(connection),
-            path: Some(path.to_owned()),
-            open_busy_timeout,
-            in_memory_fallback,
-            opened_busy,
-            erroneous: false,
-            pending_writes: BTreeMap::new(),
+        let mut storage = Self::in_memory();
+        storage.path = Some(path.to_owned());
+        storage.open_busy_timeout = open_busy_timeout;
+        match connect(path, open_busy_timeout) {
+            Ok((connection, items, lease)) => {
+                storage.connection = Some(connection);
+                storage.items = items;
+                storage.lease = Some(lease);
+            }
+            Err(error) => {
+                eprintln!("[storage {}] open(): {error}", path.display());
+                storage.in_memory_fallback = true;
+                storage.opened_busy = error.downcast_ref::<rusqlite::Error>().is_some_and(is_busy_error);
+            }
         }
+        storage
     }
 
     pub fn in_memory() -> Storage {
         Storage {
             items: BTreeMap::new(),
             connection: None,
+            lease: None,
             path: None,
             open_busy_timeout: Duration::ZERO,
             in_memory_fallback: false,
@@ -162,6 +170,9 @@ impl Storage {
 
     /// `checkIntegrity(full)`: SQLite's verdict, `ok` for a healthy file.
     pub fn check_integrity(&mut self, full: bool) -> String {
+        if self.erroneous {
+            return "error".into();
+        }
         let Some(connection) = self.connection.as_ref() else { return "ok".into() };
         let sql = if full { "PRAGMA integrity_check" } else { "PRAGMA quick_check" };
         let result = connection.query_row(sql, [], |row| row.get::<_, String>(0));
@@ -181,7 +192,7 @@ impl Storage {
 
     /// `getItems()` read from the database, not the cache.
     fn read_stored_items(&mut self) -> Option<BTreeMap<String, String>> {
-        let result = read_items(self.connection());
+        let result = read_items(self.connection.as_ref()?);
         self.check(result, "getItems()")
     }
 
@@ -190,11 +201,7 @@ impl Storage {
         self.read_stored_items().unwrap_or_default()
     }
 
-    fn connection(&self) -> &Connection {
-        self.connection.as_ref().expect("the connection lives until drop")
-    }
-
-    /// `handleSQLiteError`: logs the failure and marks corruption for a rebuild on close.
+    /// Retire the connection before allowing a new opener to replace its database.
     fn check<T>(&mut self, result: rusqlite::Result<T>, operation: &str) -> Option<T> {
         match result {
             Ok(value) => Some(value),
@@ -202,6 +209,8 @@ impl Storage {
                 eprintln!("[storage {}] {operation}: {error}", self.name());
                 if is_corrupt_error(&error) {
                     self.erroneous = true;
+                    self.connection.take();
+                    self.lease.take();
                 }
                 None
             }
@@ -213,31 +222,28 @@ impl Storage {
     }
 }
 
-/// `close(recovery)`: replay outstanding changes before taking a backup. Only corruption warrants rebuilding the file.
+impl Storage {
+    /// Replay outstanding changes before publishing a backup of this database.
+    fn close(&mut self, path: &Path) -> Result<(), Box<dyn Error>> {
+        if self.opened_busy && !self.pending_writes.is_empty() {
+            let lease = shared_lease(path)?;
+            let (connection, _) = do_connect(path, self.open_busy_timeout)?;
+            self.connection = Some(connection);
+            self.lease = Some(lease);
+        }
+        let Some(connection) = self.connection.as_mut() else { return Ok(()) };
+        if !self.pending_writes.is_empty() {
+            connection.busy_timeout(self.open_busy_timeout)?;
+            replay_writes(connection, &self.pending_writes)?;
+        }
+        backup(connection, path)
+    }
+}
+
 impl Drop for Storage {
     fn drop(&mut self) {
-        let Some(mut connection) = self.connection.take() else { return };
-        let Some(path) = self.path.clone() else { return };
-        if self.in_memory_fallback {
-            if !self.opened_busy || self.pending_writes.is_empty() {
-                return;
-            }
-            let Some((disk, _)) = self.check(do_connect(&path, self.open_busy_timeout), "close()") else { return };
-            connection = disk;
-        }
-        if !self.erroneous && !self.pending_writes.is_empty() {
-            let result = connection.busy_timeout(self.open_busy_timeout).and_then(|()| replay_writes(&mut connection, &self.pending_writes));
-            if self.check(result, "close()").is_none() && (!self.erroneous || self.in_memory_fallback) {
-                return;
-            }
-        }
-        let result = if self.erroneous {
-            drop(connection);
-            recover(&path, &self.items, self.open_busy_timeout)
-        } else {
-            backup(&connection, &path)
-        };
-        if let Err(error) = result {
+        let Some(path) = self.path.take() else { return };
+        if let Err(error) = self.close(&path) {
             eprintln!("[storage {}] close(): {error}", path.display());
         }
     }
@@ -250,46 +256,68 @@ pub fn read_item(path: &Path, key: &str) -> Option<String> {
     connection.query_row("SELECT value FROM ItemTable WHERE key = ?1", params![key], |row| row.get_ref(0).map(text)).ok()
 }
 
-fn connect(path: &Path, open_busy_timeout: Duration) -> (Connection, BTreeMap<String, String>, bool, bool) {
-    let error = match do_connect(path, open_busy_timeout) {
-        Ok((connection, items)) => return (connection, items, false, false),
-        Err(error) => error,
-    };
-    eprintln!("[storage {}] open(): {error}", path.display());
-    if !is_corrupt_error(&error) {
-        return (in_memory_connection(), BTreeMap::new(), true, is_busy_error(&error));
-    }
-    match recover_from_backup(path, open_busy_timeout) {
-        Ok((connection, items)) => (connection, items, false, false),
-        Err(error) => {
-            eprintln!("[storage {}] open(): Unable to use backup due to {error}", path.display());
-            (in_memory_connection(), BTreeMap::new(), true, false)
-        }
-    }
+fn lock_file(path: &Path) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)
 }
 
-fn recover_from_backup(path: &Path, open_busy_timeout: Duration) -> Result<(Connection, BTreeMap<String, String>), Box<dyn Error>> {
-    let restored_backup = match fs::rename(backup_path(path), path) {
-        Ok(()) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::remove_file(path)?;
-            false
-        }
+fn shared_lease(path: &Path) -> std::io::Result<fs::File> {
+    let lease = lock_file(&path.with_added_extension("lock"))?;
+    lease.lock_shared()?;
+    Ok(lease)
+}
+
+type OpenDatabase = (Connection, BTreeMap<String, String>, fs::File);
+
+fn connect(path: &Path, timeout: Duration) -> Result<OpenDatabase, Box<dyn Error>> {
+    let lease = shared_lease(path)?;
+    match do_connect(path, timeout) {
+        Ok((connection, items)) => return Ok((connection, items, lease)),
+        Err(error) if is_corrupt_error(&error) => (),
         Err(error) => return Err(error.into()),
-    };
-    match do_connect(path, open_busy_timeout) {
-        Ok(connected) => Ok(connected),
-        Err(error) if restored_backup && is_corrupt_error(&error) => {
-            eprintln!("[storage {}] open(): Unable to use backup due to {error}", path.display());
-            fs::remove_file(path)?;
-            Ok(do_connect(path, open_busy_timeout)?)
-        }
-        Err(error) => Err(Box::from(error)),
     }
+
+    // Only replace the path with every participating SQLite connection closed. Recheck
+    // under the exclusive lock because another opener may already have restored it.
+    lease.unlock()?;
+    match lease.try_lock() {
+        Ok(()) => {
+            match do_connect(path, timeout) {
+                Err(error) if is_corrupt_error(&error) => recover_from_backup(path, timeout)?,
+                result => drop(result?),
+            }
+            lease.unlock()?;
+        }
+        Err(fs::TryLockError::WouldBlock) => (),
+        Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
+    lease.lock_shared()?;
+    let (connection, items) = do_connect(path, timeout)?;
+    Ok((connection, items, lease))
 }
 
-fn in_memory_connection() -> Connection {
-    do_connect(Path::new(":memory:"), Duration::ZERO).expect("SQLite opens an in-memory database").0
+fn recover_from_backup(path: &Path, timeout: Duration) -> Result<(), Box<dyn Error>> {
+    // SQLite sidecars belong to the damaged database. Never attach them to a replacement.
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        if Path::new(&sidecar).try_exists()? {
+            return Err("database still has SQLite sidecars".into());
+        }
+    }
+
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let mut replacement = tempfile::NamedTempFile::new_in(parent)?;
+    match fs::copy(backup_path(path), replacement.path()) {
+        Ok(_) => match do_connect(replacement.path(), timeout) {
+            Ok(connected) => drop(connected),
+            Err(error) if is_corrupt_error(&error) => replacement = tempfile::NamedTempFile::new_in(parent)?,
+            Err(error) => return Err(error.into()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+    }
+    replacement.persist(path)?;
+    Ok(())
 }
 
 /// Opens the file, creates the table, reads all items to verify the table pages are intact, then clears
@@ -352,26 +380,22 @@ fn text(value: ValueRef) -> String {
     }
 }
 
-/// Recreates the file from `items` and backs it up, as upstream's recovery connection does on its own close.
-fn recover(path: &Path, items: &BTreeMap<String, String>, open_busy_timeout: Duration) -> Result<(), Box<dyn Error>> {
-    fs::remove_file(path)?;
-    let (mut connection, _) = do_connect(path, open_busy_timeout)?;
-    connection.busy_timeout(open_busy_timeout)?;
-    let transaction = connection.transaction()?;
-    for (key, value) in items {
-        let row: [&dyn ToSql; 2] = [key, value];
-        transaction.execute("INSERT INTO ItemTable VALUES (?1, ?2)", row.as_slice())?;
-    }
-    transaction.commit()?;
-    backup(&connection, path)
-}
-
 /// Publish a consistent SQLite snapshot, including committed WAL pages, only after it succeeds.
 fn backup(connection: &Connection, path: &Path) -> Result<(), Box<dyn Error>> {
+    // Serialize snapshot creation and publication so an older snapshot cannot publish last.
+    let publisher = lock_file(&path.with_added_extension("backup.lock"))?;
+    publisher.lock()?;
     let temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
     connection.backup(rusqlite::MAIN_DB, temporary.path(), rusqlite::backup::NO_PROGRESS)?;
     // A snapshot of a WAL database can inherit WAL mode. Make the published file readable without sidecars.
-    Connection::open(temporary.path())?.execute_batch("PRAGMA journal_mode=DELETE")?;
+    {
+        let snapshot = Connection::open(temporary.path())?;
+        snapshot.execute_batch("PRAGMA journal_mode=DELETE")?;
+        let verdict: String = snapshot.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+        if verdict != "ok" {
+            return Err(verdict.into());
+        }
+    }
     temporary.persist(backup_path(path))?;
     Ok(())
 }
@@ -479,26 +503,16 @@ mod tests {
     }
 
     #[test]
-    fn db_that_becomes_corrupt_during_runtime_stores_all_state_from_cache_on_close() {
-        let dir = test_dir("runtime-corrupt");
-        let path = dir.join("storage.db");
+    fn corrupt_close_defers_to_backup_on_reopen() {
+        let path = test_dir("runtime-corrupt").join("storage.db");
         insert(&mut Storage::open(&path), &sample_items());
-        assert!(backup_path(&path).exists());
-
         let mut storage = Storage::open(&path);
-        fs::write(&path, "This is now a broken DB").unwrap();
+        fs::write(&path, "broken database").unwrap();
         assert_ne!(storage.check_integrity(true), "ok");
-        assert!(storage.erroneous);
-        fs::remove_file(backup_path(&path)).unwrap();
         drop(storage);
-        assert!(backup_path(&path).exists());
-
-        let mut storage = Storage::open(&path);
-        let stored = storage.stored_items();
-        assert_eq!(stored.len(), 3);
-        assert_eq!(stored["foo"], "bar");
-        assert_eq!(stored[r#"{"foo":"bar"}"#], r#"{"bar":"foo"}"#);
-        assert!(!storage.erroneous);
+        assert_eq!(fs::read(&path).unwrap(), b"broken database");
+        assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
+        assert_eq!(Storage::open(&path).stored_items(), expected_sample_map());
     }
 
     #[test]
@@ -697,12 +711,49 @@ mod tests {
     }
 
     #[test]
+    fn stale_corrupt_handle_preserves_recovered_rows_on_close() {
+        let path = test_dir("stale-corrupt-close").join("storage.db");
+        insert(&mut Storage::open(&path), &sample_items());
+        let mut stale = Storage::open(&path);
+        fs::write(&path, "broken database").unwrap();
+        assert_ne!(stale.check_integrity(true), "ok");
+        assert!(stale.erroneous);
+
+        let mut recovered = Storage::open(&path);
+        assert_eq!(recovered.get("foo"), Some("bar"));
+        recovered.set("new", "committed".into());
+        drop(recovered);
+        let mut expected = expected_sample_map();
+        expected.insert("new".into(), "committed".into());
+        assert_eq!(read_file_items(&path), expected);
+        assert_eq!(read_file_items(&backup_path(&path)), expected);
+        drop(stale);
+        assert_eq!(read_file_items(&path), expected);
+        assert_eq!(read_file_items(&backup_path(&path)), expected);
+    }
+
+    #[test]
+    fn recovery_waits_for_other_disk_handles_to_retire() {
+        let path = test_dir("recovery-shared-lock").join("storage.db");
+        insert(&mut Storage::open(&path), &sample_items());
+        let mut live = Storage::open(&path);
+        fs::write(&path, "broken database").unwrap();
+        let fallback = Storage::open(&path);
+        assert!(fallback.in_memory_fallback);
+        assert_eq!(fs::read(&path).unwrap(), b"broken database");
+        assert_ne!(live.check_integrity(true), "ok");
+        let recovered = Storage::open(&path);
+        assert_eq!(recovered.items, expected_sample_map());
+        assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
+    }
+
+    #[test]
     fn readonly_write_failure_preserves_other_windows_rows() {
         let path = test_dir("readonly-write").join("storage.db");
         let mut storage = Storage::open(&path);
         let writer = Connection::open(&path).unwrap();
         write_item(&writer, "concurrent", "present").unwrap();
-        storage.connection().execute_batch("PRAGMA query_only=ON").unwrap();
+        storage.connection.as_ref().unwrap().execute_batch("PRAGMA query_only=ON").unwrap();
         storage.set("failed", "local".into());
         drop(storage);
         assert_eq!(read_item(&path, "concurrent").as_deref(), Some("present"));
@@ -740,6 +791,7 @@ mod tests {
         assert!(!storage.in_memory_fallback);
         assert!(!storage.erroneous);
         assert_eq!(storage.items, expected);
+        assert_eq!(read_file_items(&backup_path(&path)), expected);
         drop(storage);
         assert_eq!(read_file_items(&path), expected);
     }
@@ -778,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_corruption_on_refresh_preserves_cache_and_rebuilds_on_drop() {
+    fn runtime_corruption_on_refresh_retires_the_connection() {
         let dir = test_dir("runtime-corrupt-refresh");
         let path = dir.join("storage.db");
         insert(&mut Storage::open(&path), &sample_items());
@@ -789,10 +841,11 @@ mod tests {
         assert!(storage.erroneous);
         assert_eq!(storage.get("foo"), Some("bar"));
 
-        fs::remove_file(backup_path(&path)).unwrap();
+        storage.set("retired", "local".into());
+        assert_eq!(storage.get("retired"), Some("local"));
         drop(storage);
 
-        assert_eq!(read_file_items(&path), expected_sample_map());
+        assert_eq!(fs::read(&path).unwrap(), b"This is now a broken DB");
         assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
     }
 }
