@@ -136,6 +136,18 @@ fn osc_colors_override_the_defaults() {
 }
 
 #[test]
+fn synchronized_output_holds_painted_colors_while_queries_see_live_colors() {
+    let mut term = term(8, 2);
+    term.advance(b"\x1b]4;1;#ff0000\x07\x1b[31mred\x1b[?2026h");
+    term.advance(b"\x1b]4;1;#00ff00\x07\x1b]4;1;?\x07");
+    let reply = String::from_utf8(term.take_effects().pty_write).unwrap();
+    assert!(reply.starts_with("\x1b]4;1;rgb:0000/ffff/0000"), "{reply:?}");
+    assert_eq!(term.color_overrides()[1], Some(Rgb { r: 255, g: 0, b: 0 }));
+    term.advance(b"\x1b[?2026l");
+    assert_eq!(term.color_overrides()[1], Some(Rgb { r: 0, g: 255, b: 0 }));
+}
+
+#[test]
 fn synchronized_output_holds_previous_frame_and_cursor_until_end_marker() {
     let mut term = term(20, 3);
     term.advance(b"frame1\x1b[?2026$p");

@@ -6,6 +6,7 @@
 
 mod selection;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ops::{Add, AddAssign, Index, Sub, SubAssign};
 
@@ -340,7 +341,33 @@ impl Default for Config {
 
 /// The colors a program set with OSC 4, 10, 11 and 12 over the defaults the terminal was given; index 256 is the
 /// foreground, 257 the background, 258 the cursor.
+#[derive(Clone)]
 pub struct ColorOverrides(Vec<Option<Rgb>>);
+
+impl ColorOverrides {
+    fn read(terminal: &Terminal<'_>) -> Option<Self> {
+        let mut overrides = vec![None; 259];
+        let (palette, defaults) = (terminal.color_palette().ok()?, terminal.default_color_palette().ok()?);
+        for index in 0..256 {
+            if palette.0[index] != defaults.0[index] {
+                overrides[index] = Some(palette.0[index]);
+            }
+        }
+        let pairs = [
+            (terminal.fg_color(), terminal.default_fg_color()),
+            (terminal.bg_color(), terminal.default_bg_color()),
+            (terminal.cursor_color(), terminal.default_cursor_color()),
+        ];
+        for (offset, (current, default)) in pairs.into_iter().enumerate() {
+            if let Some(value) = current.ok()?
+                && default.ok()? != Some(value)
+            {
+                overrides[256 + offset] = Some(value);
+            }
+        }
+        Some(Self(overrides))
+    }
+}
 
 impl Index<usize> for ColorOverrides {
     type Output = Option<Rgb>;
@@ -372,6 +399,7 @@ pub struct Effects {
 
 /// The viewport and cursor frozen when the program entered DEC 2026 synchronized output.
 struct HeldFrame {
+    colors: ColorOverrides,
     rows: Vec<Row>,
     cursor_style: CursorStyle,
     cursor: Cursor,
@@ -561,28 +589,12 @@ impl Term {
         self.default_colors = Some(colors);
     }
 
-    /// The colors OSC 4, 10, 11 and 12 changed from the defaults `set_default_colors` gave.
-    pub fn color_overrides(&self) -> ColorOverrides {
-        let mut overrides = vec![None; 259];
-        let (palette, defaults) = (self.raw.color_palette().unwrap(), self.raw.default_color_palette().unwrap());
-        for index in 0..256 {
-            if palette.0[index] != defaults.0[index] {
-                overrides[index] = Some(palette.0[index]);
-            }
+    /// The OSC 4, 10, 11 and 12 overrides for the painted frame. The parser answers queries from its live palette.
+    pub fn color_overrides(&self) -> Cow<'_, ColorOverrides> {
+        match self.held_frame_for_viewport() {
+            Some(frame) => Cow::Borrowed(&frame.colors),
+            None => Cow::Owned(ColorOverrides::read(&self.raw).unwrap()),
         }
-        let pairs = [
-            (self.raw.fg_color(), self.raw.default_fg_color()),
-            (self.raw.bg_color(), self.raw.default_bg_color()),
-            (self.raw.cursor_color(), self.raw.default_cursor_color()),
-        ];
-        for (offset, (current, default)) in pairs.into_iter().enumerate() {
-            if let Some(value) = current.unwrap()
-                && default.unwrap() != Some(value)
-            {
-                overrides[256 + offset] = Some(value);
-            }
-        }
-        ColorOverrides(overrides)
     }
 
     /// Parses the program's output.
@@ -788,14 +800,14 @@ impl Term {
     /// The viewport's rows, top to bottom, from the render state: one call reads a row's raw cells, where `row`
     /// resolves a grid reference per cell. While DEC 2026 synchronized output holds updates at the same scroll
     /// position, returns the frame latched when the hold started.
-    pub fn viewport_rows(&self) -> Vec<Row> {
+    pub fn viewport_rows(&self) -> Cow<'_, [Row]> {
         if let Some(held) = self.held_frame_for_viewport() {
-            return held.rows.clone();
+            return Cow::Borrowed(&held.rows);
         }
         let mut render = self.handler_ref().render.borrow_mut();
         let Render { state, rows, cells } = &mut *render;
         let snapshot = state.update(&self.raw).unwrap();
-        read_viewport_rows(&snapshot, rows, cells, self.columns(), self.screen_lines()).unwrap()
+        Cow::Owned(read_viewport_rows(&snapshot, rows, cells, self.columns(), self.screen_lines()).unwrap())
     }
 
     /// A ref that follows `point`'s cell as output scrolls it up; `None` once the scrollback drops the cell.
@@ -841,7 +853,7 @@ fn capture_frame(terminal: &Terminal<'_>, render: &mut Render) -> Option<HeldFra
     let snapshot = state.update(terminal).ok()?;
     let cursor_style = read_cursor_style(&snapshot)?;
     let rows = read_viewport_rows(&snapshot, rows, cells, cols, screen_lines)?;
-    Some(HeldFrame { rows, cursor_style, cursor, display_offset })
+    Some(HeldFrame { colors: ColorOverrides::read(terminal)?, rows, cursor_style, cursor, display_offset })
 }
 
 fn read_cursor_style(snapshot: &libghostty_vt::render::Snapshot<'_, '_>) -> Option<CursorStyle> {

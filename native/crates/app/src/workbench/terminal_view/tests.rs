@@ -912,8 +912,14 @@ fn synchronized_output_holds_repaints_and_releases_on_end_or_timeout(cx: &mut gp
     use super::super::layout::Part;
     use super::super::part_view::CachedPart;
 
-    let (workbench, cx) = workbench_with_terminals(1, cx);
-    let id = workbench.read_with(cx, |workbench, _| workbench.terminal_view.group_instances()[0][0]);
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    let launch = || crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.add_terminal(launch(), None, window, cx);
+        workbench.show_terminal_tab(window, cx);
+        id
+    });
+    cx.run_until_parked();
     let panel = workbench.read_with(cx, |workbench, _| workbench.part_views[&CachedPart::Grid(Part::Panel)].clone());
     let panel_renders = |cx: &mut gpui::VisualTestContext| panel.read_with(cx, |part, _| part.renders);
     let row0 = |cx: &mut gpui::VisualTestContext| {
@@ -984,6 +990,9 @@ fn synchronized_output_holds_repaints_and_releases_on_end_or_timeout(cx: &mut gp
     assert_eq!(held_and_timer(cx), (true, true));
     assert_eq!(row0(cx), "frameA");
     assert_eq!(panel_renders(cx), renders + 1, "back-to-back frames paint the completed latched frame");
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.reuse_terminal(id, launch(), "", window, cx));
+    assert_eq!(held_and_timer(cx), (false, false));
 }
 
 /// macOS: the input method gets every key that only types text (Vietnamese Telex, OpenKey, Korean), as xterm.js's
