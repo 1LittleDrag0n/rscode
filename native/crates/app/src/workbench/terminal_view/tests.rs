@@ -415,6 +415,287 @@ fn a_row_hovered_when_the_tabs_list_goes_shows_no_actions_when_it_comes_back(cx:
     assert_eq!(actions_shown(cx), [false, false], "after the panel closed");
 }
 
+fn tabs_width(cx: &mut gpui::VisualTestContext) -> f32 {
+    f32::from(cx.debug_bounds("terminal-tabs").expect("two terminals show the tabs").size.width)
+}
+
+fn drag_tabs_sash(by: f32, cx: &mut gpui::VisualTestContext) {
+    let from = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+    let to = from + gpui::point(px(by), px(0.));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// terminalMenus.ts `ViewTitle`: narrowing the list exposes Split and Kill next to the active panel terminal.
+fn click_panel_title_action_with_editor_active(action: &'static str, workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> (u32, u32, u32) {
+    drag_tabs_sash(100., cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.createTerminalEditor", Vec::new(), window, cx));
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 46.);
+    assert!(cx.debug_bounds("terminal-single-tab").is_some());
+    let ids = workbench.read_with(cx, |workbench, _| {
+        let view = &workbench.terminal_view;
+        let groups = view.group_instances();
+        let editor = workbench.active_terminal_editor().unwrap();
+        assert_eq!(view.active_instance_id(), Some(editor));
+        assert_eq!(view.group_active_instance_id(), Some(groups[1][0]));
+        (groups[0][0], groups[1][0], editor)
+    });
+    let button = cx.debug_bounds(action).unwrap().center();
+    cx.simulate_click(button, gpui::Modifiers::none());
+    cx.run_until_parked();
+    ids
+}
+
+/// terminalView.ts `panelOnlySplitAction` splits the panel's active pane even when an editor has focus.
+#[gpui::test]
+fn panel_title_split_adds_a_pane_to_the_active_panel_group(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    let (first, second, editor) = click_panel_title_action_with_editor_active("terminal-split", &workbench, cx);
+    workbench.read_with(cx, |workbench, _| {
+        let view = &workbench.terminal_view;
+        let new = view.active_instance_id().unwrap();
+        assert_eq!(view.group_instances(), vec![vec![first], vec![second, new]]);
+        assert_eq!(view.editor_instances, [editor]);
+    });
+}
+
+/// terminalActions.ts `Kill` uses the group service, while `KillViewOrEditor` follows the active terminal.
+#[gpui::test]
+fn panel_title_kill_removes_only_the_active_panel_terminal(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    let (first, second, editor) = click_panel_title_action_with_editor_active("terminal-kill", &workbench, cx);
+    workbench.read_with(cx, |workbench, _| {
+        let view = &workbench.terminal_view;
+        assert_eq!(view.group_instances(), vec![vec![first]]);
+        assert!(view.instance(second).is_none());
+        assert_eq!(view.editor_instances, [editor]);
+        assert!(view.instance(editor).is_some());
+    });
+}
+
+fn stored_tabs_width(key: &str, workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Option<String> {
+    workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get(key).map(str::to_owned))
+}
+
+/// terminalTabbedView.ts `_handleOnDidSashChange`: the sash sizes the list within 46..500, the terminals take the rest,
+/// and the width snaps to icons only or to one that fits text.
+#[gpui::test]
+fn dragging_the_tabs_sash_resizes_the_list_and_stores_its_width(cx: &mut gpui::TestAppContext) {
+    use super::tabs_sash::WIDTH_HORIZONTAL_KEY;
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    cx.simulate_resize(size(px(1800.), px(768.)));
+    cx.run_until_parked();
+    let id = workbench.update(cx, |workbench, _| workbench.terminal_view.active_instance_id().unwrap());
+    let pane_width = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| f32::from(workbench.terminal_view.pane_bounds[&id].size.width));
+    let pane = pane_width(cx);
+    assert_eq!(tabs_width(cx), 120.);
+
+    let editor_renders = |cx: &mut gpui::VisualTestContext| {
+        use crate::workbench::{layout::Part, part_view::CachedPart};
+        workbench.read_with(cx, |workbench, cx| workbench.part_view_entity(CachedPart::Grid(Part::Editor)).unwrap().read(cx).renders)
+    };
+    let from = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+    let to = from - gpui::point(px(100.), px(0.));
+    cx.simulate_mouse_move(from, None, gpui::Modifiers::none());
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let before = editor_renders(cx);
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 220.);
+    assert_eq!(editor_renders(cx), before, "dragging the sash reuses the editor");
+    assert_eq!(stored_tabs_width(WIDTH_HORIZONTAL_KEY, &workbench, cx), None, "only release writes to storage");
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 220.);
+    assert_eq!(pane_width(cx), pane - 100., "the terminal gives the list its width");
+    assert_eq!(stored_tabs_width(WIDTH_HORIZONTAL_KEY, &workbench, cx).as_deref(), Some("220"));
+
+    drag_tabs_sash(-900., cx);
+    assert_eq!(tabs_width(cx), 500.);
+    // SplitView resizes continuously, then onDidSashChange snaps and saves on release.
+    let from = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+    let to = from + gpui::point(px(430.), px(0.));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 70., "the sash follows the pointer until release");
+    assert_eq!(stored_tabs_width(WIDTH_HORIZONTAL_KEY, &workbench, cx).as_deref(), Some("500"));
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 80., "70px is too narrow for text");
+    assert!(cx.debug_bounds(format!("terminal-tab-title-{id}").leak()).is_some());
+    drag_tabs_sash(30., cx);
+    assert_eq!(tabs_width(cx), 46.);
+    assert!(cx.debug_bounds(format!("terminal-tab-title-{id}").leak()).is_none(), "a narrow list shows icons only");
+    assert!(cx.debug_bounds("terminal-single-tab").is_some(), "the view title names the active terminal (`singleTerminalOrNarrow`)");
+    assert_eq!(stored_tabs_width(WIDTH_HORIZONTAL_KEY, &workbench, cx).as_deref(), Some("46"));
+}
+
+#[gpui::test]
+fn a_quick_tabs_sash_click_does_not_capture_later_pointer_moves(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    let position = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+    let button = MouseButton::Left;
+    let modifiers = Modifiers::none();
+    cx.simulate_mouse_move(position, None, modifiers);
+    // No new frame and hence no new mouse listeners between the press and release.
+    cx.update(|window, cx| {
+        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }), cx);
+        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(position - gpui::point(px(100.), px(0.)), None, modifiers);
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 120.);
+    assert_eq!(stored_tabs_width(super::tabs_sash::WIDTH_HORIZONTAL_KEY, &workbench, cx), None);
+}
+
+#[gpui::test]
+fn a_tabs_sash_release_over_a_mouse_reporting_terminal_is_not_terminal_input(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    cx.simulate_resize(size(px(1800.), px(768.)));
+    let received = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let sink = received.clone();
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        let id = workbench.add_terminal(launch, None, window, cx);
+        let instance = workbench.terminal_view.instance_mut(id).unwrap();
+        instance.term.advance(b"\x1b[?1000h\x1b[?1006h");
+        instance.process_input = Some(Box::new(move |text| sink.borrow_mut().push_str(text)));
+        workbench.show_terminal_tab(window, cx);
+        id
+    });
+    cx.run_until_parked();
+    let from = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+    let to = from - gpui::point(px(600.), px(0.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 500.);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.terminal_view.pane_bounds[&id].contains(&to)));
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(received.borrow().is_empty(), "the sash owns the release");
+
+    // A redraw between the second press and release must not expose the pane to that release.
+    let position = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+    let button = MouseButton::Left;
+    let modifiers = Modifiers::none();
+    cx.simulate_event(gpui::MouseDownEvent { button, position, modifiers, click_count: 2, first_mouse: false });
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 500., "double click resets on release");
+    cx.simulate_event(gpui::MouseUpEvent { button, position, modifiers, click_count: 2 });
+    cx.run_until_parked();
+    assert!(tabs_width(cx) < 500.);
+    assert!(received.borrow().is_empty(), "the sash owns both clicks");
+
+    cx.simulate_mouse_down(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    assert!(received.borrow().ends_with('m'), "a normal terminal click reports the release");
+}
+
+#[gpui::test]
+fn the_tabs_sash_is_at_the_right_of_a_list_at_the_left(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    workbench.update(cx, |workbench, cx| {
+        let mut user = config::model::ConfigurationModel::default();
+        user.set_value("terminal.integrated.tabs.location", serde_json::json!("left"));
+        workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let (list, sash) = (cx.debug_bounds("terminal-tabs").unwrap(), cx.debug_bounds("terminal-tabs-sash").unwrap());
+    assert_eq!(sash.center().x, list.right());
+    drag_tabs_sash(40., cx);
+    assert_eq!(tabs_width(cx), 160.);
+    drag_tabs_sash(-97., cx);
+    assert_eq!(tabs_width(cx), 80., "63px snaps up");
+    drag_tabs_sash(-18., cx);
+    assert_eq!(tabs_width(cx), 46., "62px snaps down");
+}
+
+/// terminalTabbedView.ts `_handleOnDidSashReset`.
+#[gpui::test]
+fn a_double_click_on_the_tabs_sash_fits_the_labels_then_collapses_the_list(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    cx.simulate_resize(size(px(1800.), px(768.)));
+    workbench.update(cx, |workbench, cx| {
+        let mut user = config::model::ConfigurationModel::default();
+        user.set_value("terminal.integrated.tabs.description", serde_json::json!(""));
+        workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
+        for instance in &mut workbench.terminal_view.instances {
+            instance.user_title = Some("a name longer than the list".into());
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let double_click = |cx: &mut gpui::VisualTestContext| {
+        let position = cx.debug_bounds("terminal-tabs-sash").unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position, modifiers: gpui::Modifiers::none(), click_count: 2, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position, modifiers: gpui::Modifiers::none(), click_count: 2 });
+        cx.run_until_parked();
+        tabs_width(cx)
+    };
+    let ideal = double_click(cx);
+    assert!(ideal > 120., "{ideal}px fits the labels");
+    assert_eq!(double_click(cx), 46.);
+    assert_eq!(double_click(cx), ideal);
+}
+
+/// terminalTabbedView.ts `_getLastListWidth`: a panel beside the editors starts with a narrow list and keeps its own width.
+#[gpui::test]
+fn each_panel_orientation_keeps_its_own_tabs_width(cx: &mut gpui::TestAppContext) {
+    use super::tabs_sash::{WIDTH_HORIZONTAL_KEY, WIDTH_VERTICAL_KEY};
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    cx.simulate_resize(size(px(1800.), px(768.)));
+    let run = |command: &str, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command(command, Vec::new(), window, cx));
+        cx.run_until_parked();
+    };
+    run("workbench.action.positionPanelRight", cx);
+    assert_eq!(tabs_width(cx), 46.);
+    drag_tabs_sash(-100., cx);
+    assert_eq!(tabs_width(cx), 146.);
+    assert_eq!(stored_tabs_width(WIDTH_VERTICAL_KEY, &workbench, cx).as_deref(), Some("146"));
+    assert_eq!(stored_tabs_width(WIDTH_HORIZONTAL_KEY, &workbench, cx), None);
+    run("workbench.action.positionPanelBottom", cx);
+    assert_eq!(tabs_width(cx), 120.);
+    drag_tabs_sash(-80., cx);
+    run("workbench.action.positionPanelRight", cx);
+    assert_eq!(tabs_width(cx), 146.);
+    run("workbench.action.positionPanelBottom", cx);
+    assert_eq!(tabs_width(cx), 200.);
+
+    workbench.update(cx, |workbench, cx| workbench.drop_view_on_location(super::TERMINAL_VIEW_ID, crate::workbench::layout::Part::SideBar, None, cx));
+    cx.run_until_parked();
+    assert_eq!(tabs_width(cx), 146., "the moved view uses the vertical width even with the panel below");
+}
+
+/// terminalTabbedView.ts `layout` restores the profile width subject to the terminal's 120px minimum.
+#[gpui::test]
+fn a_narrow_panel_clamps_the_saved_tabs_width_without_overwriting_it(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.profile_storage.lock().unwrap().set("tabs-list-width-vertical", "500".into());
+        workbench.execute_command("workbench.action.positionPanelRight", Vec::new(), window, cx);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let view = &workbench.terminal_view;
+        assert_eq!(view.pane_bounds[&view.active_instance_id().unwrap()].size.width, px(120.));
+        assert_eq!(workbench.profile_storage.lock().unwrap().get("tabs-list-width-vertical"), Some("500"));
+    });
+}
+
 fn cwd_pair(folder: &str, cwd: Option<&str>) -> super::WorkspaceFolderCwdPair {
     let path = Path::new("/some-root").join(folder);
     let cwd = cwd.map_or_else(|| path.clone(), |cwd| Path::new("/some-root").join(cwd));
