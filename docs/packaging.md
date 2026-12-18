@@ -34,7 +34,7 @@ A package is two layers. The inner one is the app folder, which `port/tools/pack
 
 The binary finds the app folder by its position: `app/src/product.rs::BUNDLED_APP` is the path from the bundle, and `app/src/product.rs::is_bundled` tells a package from a checkout run. `exthost/src/lib.rs::Runtime` takes the `bun` beside the executable before one on `PATH`.
 
-The packaged TypeScript extension starts tsrs over stdio. `port/tools/tsrs/package.ts::copyTsrs` checks the platform archive against its pinned SHA-512 even on a cache hit. Keep the executable beside its standard library declarations and ship its license. Update the version and all six npm integrity values together. The original TypeScript SDK remains available for plugins and commands using the tsserver protocol. Set `js/ts.experimental.useTsrs` to false and reload the window to use it throughout.
+The packaged TypeScript extension starts tsrs over stdio. `port/tools/tsrs/package.ts::copyTsrs` checks the platform archive against its pinned SHA-512 even on a cache hit. Keep the executable beside its standard library declarations and ship its license. Update the version and all six npm integrity values together. The original TypeScript SDK remains available for plugins and commands using the tsserver protocol. Set `js/ts.experimental.useTsrs` to false and reload the window to use it throughout. The extension also gets a `dist/extension.js` that loads `out/extension.js`: vue.volar finds the extension by resolving that path (`port/tools/package/app-files.ts::writeDistEntry`, rscode#422).
 
 **Invariant:** a new file the app reads at run time is added to `copyAppFiles`. A checkout run reads it from `upstream/`, so every test passes and only the packaged app fails. `port/tools/checks/app-smoke` starts the package from outside the checkout to catch this.
 
@@ -61,7 +61,7 @@ What it needs, by name. No private key and no password is in the repository; `po
 | `vsrustium-notary` | A `notarytool` keychain profile on the build machine, stored once with `xcrun notarytool store-credentials`. It holds the Apple ID, the team and an app-specific password. |
 | `FOREIGN_IDENTITY` | Environment variable of `port/tools/release/update-check` only: a second signing identity, for the update that must be refused. |
 
-The macOS Release workflow in `.github/workflows/macos.yml` runs on a version tag or manually on `main` (select `prerelease` for Insiders). Review the commit before approving `macos-signing`. The two builds stage the apps without credentials. A fresh runner uses `port/tools/macos/macos-sign` to import one Developer ID Application identity into a temporary keychain, sign both bundles and submit them to Apple. The final artifacts are `darwin-arm64` and `darwin-x64`, each with the update zip and its feeds. Publish them manually after the signing job succeeds.
+The macOS Release workflow in `.github/workflows/macos.yml` runs on a version tag or manually on `main` (select `prerelease` for Insiders). Review the commit before approving `macos-signing`. The two builds stage the apps without credentials. A fresh runner uses `port/tools/macos/macos-sign` to import one Developer ID Application identity into a temporary keychain, sign both bundles and submit them to Apple. The `darwin-arm64` and `darwin-x64` artifacts contain the signed update ZIPs and their feeds. The disk image jobs package the signed apps for manual installation and upload `darwin-arm64-dmg` and `darwin-x64-dmg`. Publish both DMGs alongside the ZIPs after the workflow succeeds and include their SHA-256 digests in the release notes.
 
 To provision or rotate the environment, export the Developer ID Application certificate with its private key from Keychain Access as a password-protected PKCS#12 file outside the checkout. Run `port/tools/macos/macos-signing-secrets /path/to/DeveloperID.p12` from an interactive terminal with GitHub CLI access to the repository. It prompts for the export password, Apple Account email and an app-specific password, reads the team from the certificate and replaces the environment secrets `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_TEAM_ID`, `APPLE_ID` and `APPLE_APP_SPECIFIC_PASSWORD`. Use the same team as the installed app so existing releases can update.
 
@@ -77,9 +77,11 @@ Set the repository variable `STORE_AUTO_SUBMIT=true` last. Before approving the 
 
 ### Windows releases
 
-For Windows, pushing a version tag such as `v1.151.0.2` or `v1.151.0.2-insider` starts the release build in `.github/workflows/windows.yml`. To stage packages before tagging, run Windows on `main` with `release` selected and choose `prerelease` for Insiders. A tag determines the channel and must match the packaged version. Ordinary branch checks stay unsigned. Publishing remains manual.
+For Windows, pushing a version tag such as `v1.151.0.2` or `v1.151.0.2-insider` starts the release build in `.github/workflows/windows.yml`. To stage packages before tagging, run Windows on `main` with `release` selected and choose `prerelease` for Insiders. A tag determines the channel and must match the packaged version. Ordinary branch checks stay unsigned. Publishing a GitHub Release remains manual.
 
-Review the commit before approving the `windows-signing` environment. Only the two signing steps read its `CERTUM_EMAIL` and `CERTUM_OTP` secrets. Rotate any exposed TOTP seed with Certum before approving. The `sign` job uses the pinned ssign archive, checks the timestamp and Authenticode trust, and matches the SHA-256 certificate fingerprint in `port/tools/windows/sign.ps1`. Update the fingerprint when renewing the certificate. Publish only the final `win32-x64` and `win32-arm64` artifacts from a successful signing job. The one-day `unsigned-win32-*` artifacts are intermediate inputs.
+Review the commit before approving the `windows-signing` environment. Only the two signing steps read its `CERTUM_EMAIL` and `CERTUM_OTP` secrets. Rotate any exposed TOTP seed with Certum before approving. The `sign` job uses the pinned ssign archive, checks the timestamp and Authenticode trust, and matches the SHA-256 certificate fingerprint in `port/tools/windows/sign.ps1`. Update the fingerprint when renewing the certificate. Publish only the final `win32-x64` artifact from a successful signing job. The one-day `unsigned-win32-x64` artifact is an intermediate input.
+
+After a successful Windows x64 run, GitHub Actions commits the installer to the `windows-installer` branch as `RSCodeUserSetup-x64.exe` using Git LFS. The branch gets the signed installer when signing runs and the unsigned installer for ordinary manual runs. The Microsoft Store workflow still requires archives for both architectures, so publishing a stable release to the Store requires a separately built arm64 archive.
 
 **Trap:** the login keychain stays locked in an ssh session, so codesign with a Developer ID fails there with `errSecInternalComponent`. `inGuiSession` in `port/tools/macos/package-app` writes the commands to a `.command` file that Terminal opens in the GUI session and waits for its exit code. A build machine with no user logged in at the screen cannot sign with a Developer ID.
 
@@ -130,24 +132,30 @@ A release is made by hand; `port/notes.md` has the steps ("Update feed", "Publis
 - One run of `port/tools/macos/package-app` per arch, with `IDENTITY` and `NOTARIZE=1`, on a machine with a GUI session. `PRERELEASE=1` makes an Insiders build; `TAG` must be the tag the files are uploaded to, because the feed entry's URL names it.
 - A stable release writes both feed entries, a pre-release only the pre-release one (`port/tools/package/app-files.ts::writeFeedEntries`). Both channels read fixed URLs, so an entry uploaded to the wrong release is an update nobody sees.
 - The release notes carry the `port/tools/perf/bench` table of this build against VS Code and Zed (AGENTS.md, "Benchmarks by release"); the README links to the latest release's notes for them.
-- `.github/workflows/linux.yml` builds the Linux packages (`.tar.gz`, AppImage, `.AppImage.zsync`, `.deb`, `.rpm`, `.flatpak`, `.snap`) as artifacts. Upload each AppImage and its matching `.zsync` to the same GitHub release without renaming either file. Publishing a release starts `.github/workflows/update-flake.yml` and `.github/workflows/update-issue-release-options.yml`, which commit to the default branch.
+- `.github/workflows/linux.yml` builds the Linux packages (`.tar.gz`, AppImage, `.AppImage.zsync`, `.deb`, `.rpm`, `.flatpak`, `.snap`) as artifacts. The `appimage-x64` and `appimage-arm64` jobs use Ubuntu 22.04 and `LINUX_FORMAT=appimage` for the bundled build. The `linux-x64` and `linux-arm64` jobs keep Ubuntu 24.04 for the other formats. Local builds without `LINUX_FORMAT` still use system libraries. Upload each AppImage and its matching `.zsync` to the same GitHub release without renaming either file. Publishing a release starts `.github/workflows/update-flake.yml` and `.github/workflows/update-issue-release-options.yml`, which commit to the default branch.
 
 ### Release notes
 
-Copy [the release template](../.github/RELEASE_TEMPLATE.md) to a local draft. Lead with the change users will notice, keep upgrade warnings visible and remove empty sections and links to packages that did not ship. Check the names against the actual artifacts. The release page lists all assets and their SHA-256 digests.
+Use [1.151.0.3](https://github.com/rokartur/rscode/releases/tag/v1.151.0.3) as the example. Copy [the release template](../.github/RELEASE_TEMPLATE.md) to a local draft.
 
-Fill in the prose, Zed version and test conditions. Enter the ten rows of medians from `port/tools/perf/bench` for the packaged build using the default 90-second measurement window. Keep raw samples in `port/results/project/benchmark.md`. Leave `{{channel}}`, `{{version}}`, `{{upstream}}`, `{{compare}}`, `{{assets}}`, `{{release}}` and `{{chart}}` for `port/tools/release/release-notes.ts` (`render`).
+1. Choose the previous published release for the channel. Skip unpublished candidates. For example, 1.151.0.3 follows 1.151.0.1 even though the 1.151.0.2 tag exists.
+2. Lead with the biggest change for someone upgrading. Put changes to signing, security or required upgrade steps above the highlights. Confirm signing and notarization against the actual builds. For Windows distinguish the installer and the executable inside the ZIP, explain how to verify them and link to the verification guide.
+3. Group the full changelog by platform and topic. Explain what changed for users. Account for every PR and direct commit in `git log --reverse --oneline <previous>..<current>`, including packaging, documentation and tooling. Group related commits under their PR and link standalone commits directly. Include the comparison link as well as the full text.
+4. Match the download table to the uploaded assets, including portable builds. Remove missing packages and empty sections. Copy each download's filename and SHA-256 digest from the release assets into the expandable table. Check the rendered links, hashes and changelog coverage before publishing.
+
+Fill in the prose, Zed version and test conditions. Enter the ten rows of medians from `port/tools/perf/bench` for the packaged build using the default 90-second measurement window. Keep raw samples in `port/results/project/benchmark.md`. Leave `{{channel}}`, `{{version}}`, `{{upstream}}`, `{{previous}}`, `{{compare}}`, `{{assets}}`, `{{release}}` and `{{chart}}` for `port/tools/release/release-notes.ts` (`render`).
 
 Run the generator from the repository root with the new and previous tags in that order. Use the actual tags, including any `-insider` suffix. Write the output to a different file from the draft.
 
 ```sh
-bun port/tools/release/release-notes.ts draft.md v1.151.0.1 v1.150.0.1 > notes.md
+bun port/tools/release/release-notes.ts draft.md v1.151.0.3 v1.151.0.1 > notes.md
 ```
 
 Review the generated Markdown and [versioned SVG](../port/results/releases/v1.151.0.1.svg). Merge `port/results/releases/<tag>.svg` into `main` before publishing so the absolute image URL works on GitHub and in the editor. Keep earlier charts intact. Paste `notes.md` into the release draft or supply it with `--notes-file` when creating the release. GitHub does not apply the template automatically.
 
 ## Check a change
 
+- `port/tools/linux/test-appimage <image>` checks the first window without arguments after resizing it on an 800×600 X11 desktop, then runs the editor and webview messaging tests in an offline Ubuntu 22.04 container without WebKitGTK. Run it on the target architecture.
 - `port/tools/build/linux-build 'bun test port/tools/linux/appimage.test.ts'` builds small stable and Insiders images with the pinned runtime from GitHub. It reads the embedded update information, extracts the desktop entry without FUSE and checks the zsync filename, URL and checksum.
 - `port/tools/checks/cargo-test -p app update::` runs the feed, state and install tests; `a_failed_move_in_puts_the_installed_app_back` is the one for the swap.
 - `port/tools/infra/studio 'port/tools/macos/package-app'` makes an ad-hoc signed package. Its exit code is `codesign --verify`'s, else `spctl -a`'s: 3 with a good signature on the Studio, where Gatekeeper assessments are disabled, so read the `codesign --verify ok` line.
@@ -161,6 +169,6 @@ Review the generated Markdown and [versioned SVG](../port/results/releases/v1.15
 ## Installer artwork and repository preview
 
 - On the Studio with uv installed, run `port/tools/infra/studio 'DMG=1 port/tools/macos/package-app'` with the usual signing options to add a disk image next to the update zip. The app inside retains its signature and any stapled ticket. The disk image itself is unsigned. The feed continues to point to the zip.
-- For a layout check with an existing bundle, run `port/tools/infra/studio 'uvx --from dmgbuild==1.6.7 dmgbuild -s port/tools/macos/dmg.py -D app=native/target/RSCode.app RSCode native/target/RSCode.dmg'`. Keep the 640 × 400 background and its double-size counterpart aligned with `port/tools/macos/dmg.py` `icon_locations`.
+- For a layout check with an existing bundle, run `port/tools/infra/studio 'uvx --from dmgbuild==1.6.7 dmgbuild -s port/tools/macos/dmg.py -D app=native/target/RSCode.app RSCode native/target/RSCode.dmg'`. Keep the 817 × 522 background and its 1634 × 1044 Retina counterpart aligned with `port/tools/macos/dmg.py` `icon_locations`.
 - Windows setup reads `port/assets/wizard.bmp` and `port/assets/wizard-small.bmp` through `port/tools/windows/code.iss` `WizardImageFile` and `WizardSmallImageFile`. Check the welcome, license and finish pages in an interactive install.
 - Upload `port/assets/social-preview.png` in the repository's Settings → General → Social preview. GitHub stores this separately from the README.

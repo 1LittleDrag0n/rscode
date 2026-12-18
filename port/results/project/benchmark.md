@@ -1,5 +1,119 @@
 # Benchmark
 
+## RSCode 1.151.0.4
+
+Median of five measured runs per editor after one warm-up, on December 18, 2026, using an Apple M1 Max Mac Studio with 32 GiB of RAM and macOS 27.3. The packaged arm64 build from `6d6457b7c92`, VS Code 1.151.0 and Zed 1.33.0 opened the VS Code 1.151.0 checkout in rotation with separate profiles, AI features disabled and a warm file cache. `port/tools/perf/bench` measured each process tree for 90 seconds. One-minute load ranged from 1.9 to 3.5. Peak memory pressure level was 1.
+
+```tsv
+app	metric	median	samples
+rscode	window_s	0.65	1.23 0.58 0.65 0.65 0.58
+rscode	ready_s	1.79	2.38 1.16 1.79 1.81 1.73
+rscode	cpu_s	1.41	1.40 1.41 1.41 1.43 1.38
+rscode	idle_pct	0.7	0.7 0.7 0.7 0.7 0.7
+rscode	exthost_mib	81	81 82 80 80 82
+rscode	quit_s	0.12	0.13 0.12 0.12 0.12 0.13
+rscode	peak_footprint_mib	264	262 263 264 265 265
+rscode	peak_rss_mib	367	367 366 366 370 370
+rscode	process_peaks_footprint_mib	407	406 408 399 436 407
+rscode	process_peaks_rss_mib	741	739 744 728 755 741
+rscode	footprint_mib	234	232 234 231 237 238
+rscode	rss_mib	353	351 353 349 354 353
+rscode	pressure_level	1	1 1 1 1 1
+rscode	compressor_mib	2633	2649 2645 2633 2630 2628
+rscode	swap_mib	468	468 468 468 468 468
+rscode	load	2.6	2.6 2.5 2.7 2.9 1.9
+vscode	window_s	0.87	0.88 0.85 0.77 0.87 0.91
+vscode	ready_s	11.99	12.01 11.99 11.92 11.99 12.03
+vscode	cpu_s	9.21	9.21 9.07 9.26 9.20 9.26
+vscode	idle_pct	0.9	0.9 0.9 0.9 0.8 0.9
+vscode	exthost_mib	107	107 107 106 108 108
+vscode	quit_s	0.69	0.47 0.97 0.95 0.69 0.47
+vscode	peak_footprint_mib	1221	1211 1221 1255 1268 1213
+vscode	peak_rss_mib	1997	1965 1988 1997 2039 2025
+vscode	process_peaks_footprint_mib	1611	1590 1602 1634 1642 1611
+vscode	process_peaks_rss_mib	2546	2516 2540 2546 2567 2552
+vscode	footprint_mib	741	740 742 741 742 738
+vscode	rss_mib	1674	1631 1673 1679 1674 1683
+vscode	pressure_level	1	1 1 1 1 1
+vscode	compressor_mib	2632	2648 2639 2632 2630 2582
+vscode	swap_mib	468	468 468 468 468 468
+vscode	load	2.3	2.2 2.2 2.3 3.1 3.5
+zed	window_s	0.61	0.59 0.62 0.52 0.61 0.62
+zed	ready_s	2.36	2.34 2.38 2.29 2.36 2.38
+zed	cpu_s	1.98	1.96 2.04 1.97 1.98 2.09
+zed	idle_pct	0.6	0.6 0.6 0.6 0.6 0.6
+zed	exthost_mib	0	0 0 0 0 0
+zed	quit_s	0.29	0.29 0.39 0.28 0.37 0.27
+zed	peak_footprint_mib	191	183 189 191 195 209
+zed	peak_rss_mib	275	275 272 276 275 281
+zed	process_peaks_footprint_mib	274	259 275 258 285 274
+zed	process_peaks_rss_mib	464	467 431 464 467 439
+zed	footprint_mib	176	151 179 150 177 176
+zed	rss_mib	228	228 230 228 229 228
+zed	pressure_level	1	1 1 1 1 1
+zed	compressor_mib	2631	2646 2634 2631 2629 2582
+zed	swap_mib	468	468 468 468 468 468
+zed	load	2.6	2.3 2.9 2.5 2.6 3.1
+```
+
+## RSCode 1.151.0.3
+
+Median of five runs after one warm-up per editor on an Apple M1 Max running macOS 27.3, December 17, 2026 (CET). Build `82da3a60087` opened the VS Code 1.151.0 checkout with a warm file cache. The editors ran in rotation with separate profiles and AI features disabled. One-minute load ranged from 1.4 to 3.7. Maximum memory pressure level was 1. Run with `port/tools/bench` at the release tag.
+
+```tsv
+app	metric	median	samples
+rscode	window_s	0.55	0.55 0.55 0.56 0.55 0.55
+rscode	ready_s	1.14	1.12 1.12 1.73 1.14 1.14
+rscode	cpu_s	1.17	1.09 1.19 1.06 1.17 1.20
+rscode	idle_pct	0.3	0.3 0.3 0.3 0.3 0.3
+rscode	exthost_mib	79	79 79 78 78 79
+rscode	quit_s	0.13	0.13 0.13 0.12 0.12 0.13
+rscode	peak_footprint_mib	215	215 213 215 216 216
+rscode	peak_rss_mib	331	331 333 329 331 331
+rscode	process_peaks_footprint_mib	339	344 337 339 341 335
+rscode	process_peaks_rss_mib	606	616 600 606 608 590
+rscode	footprint_mib	187	187 187 186 186 188
+rscode	rss_mib	315	315 315 314 314 315
+rscode	pressure_level	1	1 1 1 1 1
+rscode	compressor_mib	2140	2145 2145 2140 2140 2140
+rscode	swap_mib	1562	1570 1570 1562 1562 1562
+rscode	load	1.8	1.8 2.9 1.8 1.5 2.6
+vscode	window_s	0.73	0.73 0.73 0.72 0.75 0.72
+vscode	ready_s	11.98	11.98 11.98 11.94 12.03 11.93
+vscode	cpu_s	8.82	8.74 8.83 8.82 9.04 8.75
+vscode	idle_pct	0.9	1.0 0.9 0.9 0.9 0.9
+vscode	exthost_mib	105	104 105 105 105 104
+vscode	quit_s	0.93	0.41 0.94 0.93 0.97 0.72
+vscode	peak_footprint_mib	1190	1175 1212 1190 1176 1229
+vscode	peak_rss_mib	1933	1930 1962 1929 1933 1937
+vscode	process_peaks_footprint_mib	1560	1558 1605 1570 1552 1560
+vscode	process_peaks_rss_mib	2403	2417 2441 2403 2399 2370
+vscode	footprint_mib	706	707 705 706 707 705
+vscode	rss_mib	1600	1592 1628 1603 1587 1600
+vscode	pressure_level	1	1 1 1 1 1
+vscode	compressor_mib	2140	2145 2145 2140 2140 2140
+vscode	swap_mib	1562	1570 1570 1562 1562 1562
+vscode	load	1.8	1.8 2.3 1.8 1.4 2.2
+zed	window_s	0.51	0.51 0.50 0.52 0.49 0.51
+zed	ready_s	0.53	0.53 0.53 1.14 0.52 0.53
+zed	cpu_s	1.59	1.59 1.59 1.68 1.59 1.60
+zed	idle_pct	0.6	0.6 0.6 0.6 0.6 0.6
+zed	exthost_mib	0	0 0 0 0 0
+zed	quit_s	0.35	0.35 0.35 0.36 0.36 0.27
+zed	peak_footprint_mib	181	182 179 184 181 179
+zed	peak_rss_mib	264	264 262 266 270 262
+zed	process_peaks_footprint_mib	234	234 235 243 225 225
+zed	process_peaks_rss_mib	387	387 387 393 356 353
+zed	footprint_mib	145	144 145 146 145 145
+zed	rss_mib	219	218 219 220 219 219
+zed	pressure_level	1	1 1 1 1 1
+zed	compressor_mib	2140	2145 2141 2140 2140 2140
+zed	swap_mib	1562	1570 1570 1562 1562 1562
+zed	load	1.8	3.7 2.3 1.8 1.7 1.8
+```
+
+## Earlier measurements
+
 RSCode against VS Code 1.150.0 and Zed 1.32.0, all packaged release builds, opening the VS Code 1.150.0 checkout (22408 files by `fd -H -t f`, a git repository with its `node_modules`), measured from outside with `port/tools/perf/bench`. Median of 5 runs after one warm-up run per app, runs alternating between the apps, on 2026-12-14. Two RSCode builds ran in the same rounds: commit 434858bad42 (PR #511, gpui-fast c606fa6 and the latest crates) and the latest release, 1.150.0.1. VS Code and Zed are the same samples in both tables.
 
 RSCode at commit 434858bad42:

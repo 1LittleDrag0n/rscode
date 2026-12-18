@@ -207,6 +207,7 @@ fn a_media_preview_s_history_entry_is_the_file_it_shows(cx: &mut TestAppContext)
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
     let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/webviews/video.mp4");
+    let video = std::path::PathBuf::from(crate::uri::Uri::file(&video.to_string_lossy()).fs_path());
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(video.clone(), true, window, cx));
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| {
