@@ -489,6 +489,11 @@ impl Workbench {
             workbench.show_terminal_profiles(false, super::terminal_editor::profile_location_is_editor(&args), window, cx);
             Outcome::done()
         });
+        // terminalActions.ts `ConfigureTerminalSettings`: the settings editor filtered to the terminal's settings.
+        self.commands.register("workbench.action.terminal.openSettings", |workbench, _, window, cx| {
+            workbench.open_settings_editor(Some("@feature:terminal".into()), None, window, cx);
+            Outcome::done()
+        });
         self.commands.register("workbench.action.terminal.selectDefaultShell", |workbench, _, window, cx| {
             workbench.show_terminal_profiles(true, false, window, cx);
             Outcome::done()
@@ -1761,6 +1766,7 @@ impl Workbench {
         crate::terminal::label::description(template.as_str().unwrap_or_default(), separator.as_str().unwrap_or(" - "), &input)
     }
 
+    // shortcut: the New Terminal chevron uses the profile picker until getTerminalActionBarArgs is ported.
     pub(super) fn terminal_profile_chevron(&self, foreground: gpui::Rgba, args: Vec<Value>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let hover = self.color("toolbar.hoverBackground");
         // dropdown.css: the 16x22 chevron overlaps the primary action by 3px (`margin-left: -3px`).
@@ -2224,6 +2230,14 @@ impl Workbench {
         self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
     }
 
+    /// terminalTabbedView.ts `_onContextMenu` below the rows: the TerminalTabEmptyAreaContext menu.
+    pub(super) fn terminal_tabs_empty_right_click(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let context = self.key_context(window);
+        let anchor = Bounds { origin: position, size: Size::default() };
+        self.show_context_menu(MenuId::TerminalTabEmptyAreaContext, &context, anchor, Vec::new(), window, cx);
+    }
+
     /// terminalInstance.ts `TerminalInstanceDragAndDropController.onDrop`: the first dropped file or folder, from the
     /// Explorer or the file manager, focuses the terminal and is typed at its prompt unexecuted (`sendPath(path, false)`).
     fn drop_path_on_terminal(&mut self, id: u32, path: Option<&PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -2605,12 +2619,21 @@ impl Workbench {
                 list = list.child(row);
             }
         }
-        // terminalTabsList.ts: a double click below the rows creates a terminal.
-        list.child(div().id("terminal-tabs-empty").flex_1().min_h(px(TAB_HEIGHT)).on_click(cx.listener(|workbench, event: &gpui::ClickEvent, window, cx| {
-            if event.click_count() >= 2 {
-                workbench.create_terminal(None, false, window, cx);
-            }
-        })))
+        // terminalTabsList.ts: a double click below the rows creates a terminal; terminalTabbedView.ts: a right click there
+        // opens the TerminalTabEmptyAreaContext menu.
+        list.child(
+            div()
+                .id("terminal-tabs-empty")
+                .debug_selector(|| "terminal-tabs-empty".into())
+                .flex_1()
+                .min_h(px(TAB_HEIGHT))
+                .on_click(cx.listener(|workbench, event: &gpui::ClickEvent, window, cx| {
+                    if event.click_count() >= 2 {
+                        workbench.create_terminal(None, false, window, cx);
+                    }
+                }))
+                .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.terminal_tabs_empty_right_click(event.position, window, cx))),
+        )
     }
 
     fn terminal_tab_action(&self, icon: &'static str, id: u32, kill: bool, cx: &mut Context<Self>) -> impl IntoElement {
