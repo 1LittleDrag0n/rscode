@@ -887,3 +887,47 @@ fn scm_input_keeps_gits_localized_hint_and_substitutes_the_configured_binding(cx
         assert_eq!(workbench.scm_input_placeholder("Changes"), "Changes");
     });
 }
+
+#[gpui::test]
+fn scm_input_caret_movement_reuses_cached_shaped_lines(cx: &mut TestAppContext) {
+    use crate::workbench::input_box_view::InputId;
+    let (workbench, _receiver, cx) = workbench_in("scm-input-shape-cache", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    let message = (0..30).map(|i| format!("line {i:02}: commit message body with café 🚀")).collect::<Vec<_>>().join("\n");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_user_setting("scm.inputMaxLineCount", json!(4));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/zeta"), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench.focus_scm_input(window, cx);
+        workbench.edit_scm_input(|input| input.set_value(message), window, cx);
+    });
+    cx.run_until_parked();
+    let initial_shapes = workbench.read_with(cx, |workbench, _| workbench.input_shape_count(InputId::ScmInput));
+    assert_eq!(initial_shapes, 30, "initial paint should shape all 30 lines once");
+
+    // Caret moves, selection changes, and blink/redraw ticks must reuse cached ShapedLines with zero re-shaping.
+    for keystroke in ["left", "left", "up", "up", "up", "up", "up", "home", "end", "shift-left", "alt-left", "alt-right", "down", "right"] {
+        cx.simulate_keystrokes(keystroke);
+        cx.run_until_parked();
+    }
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let after_moves = workbench.read_with(cx, |workbench, _| workbench.input_shape_count(InputId::ScmInput));
+    assert_eq!(after_moves, initial_shapes, "caret moves and redraws must not re-shape lines");
+
+    // Changing text invalidates the cache.
+    cx.simulate_input("!");
+    cx.run_until_parked();
+    let after_edit = workbench.read_with(cx, |workbench, _| workbench.input_shape_count(InputId::ScmInput));
+    assert_eq!(after_edit, initial_shapes + 30, "text edit must invalidate the shape cache");
+
+    // Changing font size invalidates the cache.
+    workbench.update_in(cx, |workbench, _, cx| {
+        workbench.update_user_setting("scm.inputFontSize", json!(18));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let after_font_size = workbench.read_with(cx, |workbench, _| workbench.input_shape_count(InputId::ScmInput));
+    assert_eq!(after_font_size, after_edit + 30, "font size change must invalidate the shape cache");
+}

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, ElementInputHandler, FocusHandle, Font, KeyDownEvent, MouseButton, MouseDownEvent, Modifiers, MouseMoveEvent, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle,
+    Context, ElementInputHandler, FocusHandle, Font, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Rgba, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle,
     Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
@@ -109,33 +109,53 @@ pub struct InputView {
     text: Rc<RefCell<InputText>>,
 }
 
+#[derive(PartialEq)]
+struct ShapeKey {
+    display: String,
+    font: Font,
+    font_size: Pixels,
+    text_color: Rgba,
+    marked: Option<Range<usize>>,
+}
+
+struct ShapedInputLine {
+    byte_start: usize,
+    char_start: usize,
+    line: ShapedLine,
+}
+
 #[derive(Default)]
 struct InputText {
-    /// Each line of the value (the find widget's textarea holds several) with its char offset into the value.
-    lines: Vec<(usize, ShapedLine)>,
+    /// Inputs that determine `lines` and `content_width`; unchanged across caret moves, selection changes, and blink ticks.
+    cache_key: Option<ShapeKey>,
+    /// Each line of the value (the find widget's textarea holds several) with its byte and char offsets into `display`.
+    lines: Vec<ShapedInputLine>,
+    content_width: f32,
     left: f32,
     /// The window y of the first line's top, and the distance between lines.
     top: f32,
     line_height: f32,
     scroll: f32,
     scroll_y: f32,
+    #[cfg(test)]
+    shape_count: usize,
 }
 
 impl InputText {
     /// The line holding the char at `index`, and the index's byte offset in it.
     fn line_of(&self, index: usize) -> Option<(usize, &ShapedLine, usize)> {
-        let row = self.lines.iter().rposition(|(start, _)| *start <= index)?;
-        let (start, line) = &self.lines[row];
-        let byte = line.text.char_indices().nth(index - start).map_or(line.text.len(), |(byte, _)| byte);
-        Some((row, line, byte))
+        let row = self.lines.partition_point(|entry| entry.char_start <= index).checked_sub(1)?;
+        let entry = &self.lines[row];
+        let byte = entry.line.text.char_indices().nth(index - entry.char_start).map_or(entry.line.text.len(), |(byte, _)| byte);
+        Some((row, &entry.line, byte))
     }
 
     /// The char offset closest to a window point.
     fn index_at(&self, x: f32, y: f32) -> usize {
         let row = ((y - self.top) / self.line_height).floor().max(0.) as usize;
-        let Some((start, line)) = self.lines.get(row.min(self.lines.len().saturating_sub(1))) else { return 0 };
-        let byte = line.closest_index_for_x(px(x - self.left + self.scroll));
-        start + line.text[..byte.min(line.text.len())].chars().count()
+        let Some(entry) = self.lines.get(row.min(self.lines.len().saturating_sub(1))) else { return 0 };
+        let byte = entry.line.closest_index_for_x(px(x - self.left + self.scroll));
+        entry.char_start + entry.line.text[..byte.min(entry.line.text.len())].chars().count()
     }
 }
 
@@ -759,14 +779,17 @@ impl Workbench {
 
     /// The input element: the value (or placeholder) with its selection, marked text and caret.
     pub(super) fn input_text(&self, id: InputId, look: InputLook, cx: &mut Context<Self>) -> impl IntoElement {
-        let input = self.input_box(id).cloned().unwrap_or_default();
+        let (value, selected_range, caret_char) = match self.input_box(id) {
+            Some(input) => (input.value.as_str(), input.selected_range(), input.selection.1),
+            None => ("", 0..0, 0),
+        };
         let view = self.input_view(id);
-        let display: String = if look.password { input.value.chars().map(|_| '\u{2022}').collect() } else { input.value.clone() };
+        let display: String = if look.password { value.chars().map(|_| '\u{2022}').collect() } else { value.to_owned() };
         let byte_at = |chars: usize| display.char_indices().nth(chars).map_or(display.len(), |(byte, _)| byte);
-        let selection = byte_at(input.selected_range().start)..byte_at(input.selected_range().end);
-        let caret = byte_at(input.selection.1);
-        let marked = view.marked.clone().map(|range| byte_at(utf16_to_chars(&input.value, range.start))..byte_at(utf16_to_chars(&input.value, range.end)));
-        let placeholder = look.placeholder.filter(|_| input.value.is_empty());
+        let selection = byte_at(selected_range.start)..byte_at(selected_range.end);
+        let caret = byte_at(caret_char);
+        let marked = view.marked.clone().map(|range| byte_at(utf16_to_chars(value, range.start))..byte_at(utf16_to_chars(value, range.end)));
+        let placeholder = look.placeholder.filter(|_| value.is_empty());
         let text_color = if id == InputId::AppearanceName {
             self.appearance_editor_name_text_color().unwrap_or_else(|| self.foreground_or("input.foreground"))
         } else {
@@ -860,35 +883,54 @@ impl Workbench {
                             let (top, height) = if top_aligned { (bounds.origin.y + px(2.), multiline_height) } else { (origin_y, line_height) };
                             let _ = line.paint(point(bounds.origin.x, top), height, gpui::TextAlign::Left, None, window, cx);
                         }
-                        let plain = |len: usize| TextRun { len, font: font.clone(), color: text_color.into(), background_color: None, underline: None, strikethrough: None };
-                        // A multi-line value: lines `multiline_height` apart below the 2px padding, scrolled to the caret.
-                        let multiline = top_aligned || display.contains('\n');
-                        let (line_height, content_top) = if multiline { (multiline_height, bounds.origin.y + px(2.)) } else { (line_height, origin_y) };
-                        let mut lines = Vec::new();
-                        let (mut byte_start, mut char_start) = (0, 0);
-                        for line_text in display.split('\n') {
-                            let byte_end = byte_start + line_text.len();
-                            let mut runs = Vec::new();
-                            match marked.as_ref().map(|marked| marked.start.clamp(byte_start, byte_end)..marked.end.clamp(byte_start, byte_end)) {
-                                Some(marked) if !marked.is_empty() => {
-                                    runs.push(plain(marked.start - byte_start));
-                                    let underline = UnderlineStyle { thickness: px(1.), color: Some(text_color.into()), wavy: false };
-                                    runs.push(TextRun { underline: Some(underline), ..plain(marked.len()) });
-                                    runs.push(plain(byte_end - marked.end));
-                                }
-                                _ => runs.push(plain(line_text.len())),
-                            }
-                            runs.retain(|run| run.len > 0);
-                            let line = window.text_system().shape_line(line_text.to_string().into(), font_size, &runs, None);
-                            lines.push((byte_start, char_start, line));
-                            byte_start = byte_end + 1;
-                            char_start += line_text.chars().count() + 1;
-                        }
-                        let caret_row = lines.iter().rposition(|(start, _, _)| *start <= caret).unwrap_or(0);
-                        let caret_x = f32::from(lines[caret_row].2.x_for_index(caret - lines[caret_row].0));
-                        let width = f32::from(bounds.size.width);
-                        let content_width = lines.iter().map(|(_, _, line)| f32::from(line.width())).fold(0., f32::max);
                         let mut text = layout.borrow_mut();
+                        let cache_hit = text.cache_key.as_ref().is_some_and(|key| {
+                            key.display == display
+                                && key.font == font
+                                && key.font_size == font_size
+                                && key.text_color == text_color
+                                && key.marked == marked
+                        });
+                        if !cache_hit {
+                            let plain = |len: usize| TextRun { len, font: font.clone(), color: text_color.into(), background_color: None, underline: None, strikethrough: None };
+                            let mut lines = Vec::new();
+                            let mut content_width: f32 = 0.;
+                            let (mut byte_start, mut char_start) = (0, 0);
+                            for line_text in display.split('\n') {
+                                let byte_end = byte_start + line_text.len();
+                                let mut runs = Vec::new();
+                                match marked.as_ref().map(|marked| marked.start.clamp(byte_start, byte_end)..marked.end.clamp(byte_start, byte_end)) {
+                                    Some(marked) if !marked.is_empty() => {
+                                        runs.push(plain(marked.start - byte_start));
+                                        let underline = UnderlineStyle { thickness: px(1.), color: Some(text_color.into()), wavy: false };
+                                        runs.push(TextRun { underline: Some(underline), ..plain(marked.len()) });
+                                        runs.push(plain(byte_end - marked.end));
+                                    }
+                                    _ => runs.push(plain(line_text.len())),
+                                }
+                                runs.retain(|run| run.len > 0);
+                                let line = window.text_system().shape_line(line_text.to_string().into(), font_size, &runs, None);
+                                #[cfg(test)]
+                                {
+                                    text.shape_count += 1;
+                                }
+                                content_width = content_width.max(f32::from(line.width()));
+                                lines.push(ShapedInputLine { byte_start, char_start, line });
+                                byte_start = byte_end + 1;
+                                char_start += line_text.chars().count() + 1;
+                            }
+                            text.cache_key = Some(ShapeKey { display, font, font_size, text_color, marked });
+                            text.lines = lines;
+                            text.content_width = content_width;
+                        }
+                        // A multi-line value: lines `multiline_height` apart below the 2px padding, scrolled to the caret.
+                        let multiline = top_aligned || text.lines.len() > 1;
+                        let (line_height, content_top) = if multiline { (multiline_height, bounds.origin.y + px(2.)) } else { (line_height, origin_y) };
+                        let caret_row = text.lines.partition_point(|entry| entry.byte_start <= caret).saturating_sub(1);
+                        let caret_entry = &text.lines[caret_row];
+                        let caret_x = f32::from(caret_entry.line.x_for_index(caret - caret_entry.byte_start));
+                        let width = f32::from(bounds.size.width);
+                        let content_width = text.content_width;
                         let mut scroll = text.scroll;
                         if caret_x - scroll > width - 1. {
                             scroll = caret_x - width + 1.;
@@ -899,33 +941,49 @@ impl Workbench {
                         scroll = scroll.min((content_width - width + 1.).max(0.)).max(0.);
                         let left = f32::from(bounds.origin.x) - scroll;
                         let mut scroll_y = 0.;
+                        let pitch = f32::from(line_height);
                         if multiline {
-                            let (height, pitch) = (f32::from(bounds.size.height), f32::from(line_height));
+                            let height = f32::from(bounds.size.height);
                             // Chromium reveals the caret's glyph box, centered in its line, not the line with the padding.
-                            let caret_line = &lines[caret_row].2;
+                            let caret_line = &caret_entry.line;
                             let glyph_height = f32::from(caret_line.ascent + caret_line.descent);
                             let caret_top = 2. + caret_row as f32 * pitch + (pitch - glyph_height) / 2.;
                             scroll_y = text.scroll_y.max(caret_top + glyph_height - height).min(caret_top);
-                            scroll_y = scroll_y.min(lines.len() as f32 * pitch + 4. - height).max(0.);
+                            scroll_y = scroll_y.min(text.lines.len() as f32 * pitch + 4. - height).max(0.);
                         }
                         let top = f32::from(content_top) - scroll_y;
-                        for (row, (start, _, line)) in lines.iter().enumerate() {
-                            let row_top = px(top + row as f32 * f32::from(line_height));
+                        let viewport_top = f32::from(bounds.origin.y);
+                        let viewport_bottom = f32::from(bounds.bottom());
+                        let first_row = if pitch > 0. { ((viewport_top - top) / pitch).floor().max(0.) as usize } else { 0 };
+                        for (row, entry) in text.lines.iter().enumerate().skip(first_row) {
+                            let row_top_f = top + row as f32 * pitch;
+                            if row_top_f >= viewport_bottom {
+                                break;
+                            }
+                            if row_top_f + pitch <= viewport_top {
+                                continue;
+                            }
+                            let row_top = px(row_top_f);
+                            let start = entry.byte_start;
+                            let line = &entry.line;
                             let end = start + line.text.len();
-                            if !selection.is_empty() && selection.start <= end && selection.end > *start {
-                                let from = f32::from(line.x_for_index(selection.start.max(*start) - start));
+                            if !selection.is_empty() && selection.start <= end && selection.end > start {
+                                let from = f32::from(line.x_for_index(selection.start.max(start) - start));
                                 let to = f32::from(line.x_for_index(selection.end.min(end) - start));
                                 window.paint_quad(fill(gpui::Bounds::new(point(px(left + from), row_top), size(px(to - from), line_height)), selection_color));
                             }
                             let _ = line.paint(point(px(left), row_top), line_height, gpui::TextAlign::Left, None, window, cx);
                         }
                         if caret_on && selection.is_empty() {
-                            let caret_top = px(top + caret_row as f32 * f32::from(line_height));
+                            let caret_top = px(top + caret_row as f32 * pitch);
                             let (caret_y, caret_height) = if full_height_caret && !multiline { (bounds.origin.y, bounds.size.height) } else { (caret_top, line_height) };
                             window.paint_quad(fill(gpui::Bounds::new(point(px(left + caret_x), caret_y), size(px(1.), caret_height)), text_color));
                         }
-                        let lines = lines.into_iter().map(|(_, char_start, line)| (char_start, line)).collect();
-                        *text = InputText { lines, left: f32::from(bounds.origin.x), top, line_height: f32::from(line_height), scroll, scroll_y };
+                        text.left = f32::from(bounds.origin.x);
+                        text.top = top;
+                        text.line_height = pitch;
+                        text.scroll = scroll;
+                        text.scroll_y = scroll_y;
                         drop(text);
                         window.handle_input(&focus, ElementInputHandler::new(bounds, workbench), cx);
                     },
@@ -940,7 +998,12 @@ impl Workbench {
     /// The window y of an input's first line and its glyphs' font size, as last drawn.
     pub(super) fn input_first_line(&self, id: InputId) -> (f32, f32) {
         let text = self.input_view(id).text.borrow();
-        (text.top, text.lines.first().map_or(0., |(_, line)| f32::from(line.font_size)))
+        (text.top, text.lines.first().map_or(0., |entry| f32::from(entry.line.font_size)))
+    }
+
+    /// Number of `shape_line` calls made for an input's text lines so far.
+    pub(super) fn input_shape_count(&self, id: InputId) -> usize {
+        self.input_view(id).text.borrow().shape_count
     }
 }
 

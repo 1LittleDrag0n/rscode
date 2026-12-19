@@ -750,15 +750,15 @@ impl Workbench {
     /// scmInput.ts: an edit of the input box sets the repository's input, which the host hears.
     pub(in crate::workbench) fn edit_scm_input(&mut self, edit: impl FnOnce(&mut InputBox), window: &mut Window, cx: &mut Context<Self>) {
         edit(&mut self.scm.input);
-        let value = self.scm.input.value.clone();
         let _ = window;
-        let Some(provider) = self.focused_scm_provider_mut() else { return };
-        if provider.input.value == value {
+        let Some(handle) = self.scm.focused else { return };
+        let Some(provider) = self.scm.model.provider_mut(handle) else { return };
+        if provider.input.value == self.scm.input.value {
             return;
         }
+        let value = self.scm.input.value.clone();
         provider.input.value = value.clone();
         provider.input.validation = None;
-        let handle = provider.handle;
         self.host.send("ExtHostSCM", "$onInputBoxValueChange", vec![json!(handle), json!(value)]);
         self.sync_scm_input_model(handle, &value, cx);
         cx.notify();
