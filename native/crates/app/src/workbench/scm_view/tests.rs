@@ -134,6 +134,8 @@ fn a_status_bar_command_with_an_empty_id_is_not_clickable(cx: &mut TestAppContex
         assert_eq!(entry("status.scm.1").text, "$(sync~spin)");
         assert_eq!(entry("status.scm.1").command, None);
     });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds("codicon-sync-spin").is_some(), "the syncing SCM status bar item draws a spinning sync icon");
 }
 
 #[gpui::test]

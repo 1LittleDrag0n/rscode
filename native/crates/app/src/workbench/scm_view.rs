@@ -1044,10 +1044,18 @@ impl Workbench {
             let mut parts = Vec::new();
             let mut text = String::new();
             let mut at = 0;
+            let mut icon_index = 0usize;
             while at < chars.len() {
-                if let Some((name, length)) = super::quick_input_view::icon_at(&chars[at..]) {
+                if let Some((name, spin, length)) = super::quick_input_view::icon_spec_at(&chars[at..]) {
                     parts.extend(span(&std::mem::take(&mut text)));
-                    parts.push(self.icon(&name, 16., 16., foreground).into_any_element());
+                    let icon = if spin {
+                        let animation_id = gpui::SharedString::from(format!("scm-repository-status-spin-{menu:?}-{handle}-{index}-{icon_index}"));
+                        self.spinning_icon(&name, 16., 16., animation_id, |icon| icon.text_color(foreground))
+                    } else {
+                        self.icon(&name, 16., 16., foreground)
+                    };
+                    parts.push(icon.into_any_element());
+                    icon_index += 1;
                     at += length;
                     continue;
                 }
