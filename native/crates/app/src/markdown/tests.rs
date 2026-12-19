@@ -104,3 +104,20 @@ fn html_spans_count_with_support_html_or_in_trusted_strings() {
     assert_eq!(colors, [("x", None), (" ", None), ("y", Some("#fff"))]);
     assert_eq!(paragraph(&parsed[1]).spans[0].html, HtmlStyle::default());
 }
+
+/// Each `<span>` with a background is a box of its own, numbered in the order the spans open, even next to one of the
+/// same style; text in a span without a background inside it stays in its box. Spans the renderer drops make none.
+#[test]
+fn each_span_with_a_background_is_a_box() {
+    let label = "<span style=\"color:#fff;background-color:#007acc;border-radius:10px;\">";
+    let value = format!("{label}a <span style=\"color:#000;\">b</span></span>{label}c</span> d <span style=\"color:#fff;\">e</span>");
+    let boxes = |is_trusted: &Value, support_html: bool| {
+        let parsed = parse(&MarkdownString { value: &value, is_trusted, support_theme_icons: false, support_html });
+        let inline = paragraph(&parsed[0]);
+        inline.spans.iter().map(|span| (inline.text[span.range.clone()].to_owned(), span.html_box)).collect::<Vec<_>>()
+    };
+    let expected = [("a ", 1), ("b", 1), ("c", 3), (" d ", 0), ("e", 0)].map(|(text, number)| (text.to_owned(), number));
+    assert_eq!(boxes(&Value::Null, true), expected);
+    assert_eq!(boxes(&Value::Bool(true), false), expected);
+    assert!(boxes(&Value::Null, false).iter().all(|(_, number)| *number == 0));
+}

@@ -27,6 +27,9 @@ pub struct Inline {
     pub spans: Vec<Span>,
     /// The byte offset in `text` each icon sits at, and its codicon id.
     pub icons: Vec<(usize, String)>,
+    /// The paragraph is a `history-item-hover-references` section's (scmHistory.ts `toHistoryItemHoverContent`): its
+    /// labels as flex items 4px apart, their codicons at scm.css' sizes. The hover sets it, the parse never does.
+    pub labels: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -44,6 +47,9 @@ pub struct Span {
     pub focused: bool,
     /// The style of the `<span style>`s around the text that the renderer keeps.
     pub html: HtmlStyle,
+    /// The `<span>` whose background the text is in, numbered from 1 in the order the spans open; 0 without one. A
+    /// view draws the text of one such span as one box.
+    pub html_box: usize,
 }
 
 /// The declarations of a `<span style>` that `allowedMarkdownHtmlAttributes` keeps, colors as written (`#hex` or
@@ -139,7 +145,7 @@ fn parse_blocks(markdown: &MarkdownString, label_images: bool) -> Vec<Block> {
         Some((end, _)) => format!("{}…", &markdown.value[..end]),
         None => markdown.value.to_owned(),
     };
-    let mut builder = Builder { markdown, stack: vec![Container::Root(Vec::new())], styles: Vec::new(), html_spans: Vec::new(), links: 0, image_alt: None, label_images };
+    let mut builder = Builder { markdown, stack: vec![Container::Root(Vec::new())], styles: Vec::new(), html_spans: Vec::new(), html_span_count: 0, links: 0, image_alt: None, label_images };
     for event in Parser::new_ext(&value, Options::ENABLE_STRIKETHROUGH) {
         builder.event(event);
     }
@@ -171,8 +177,11 @@ struct Builder<'a, 'b> {
     markdown: &'a MarkdownString<'b>,
     stack: Vec<Container>,
     styles: Vec<Style>,
-    /// The `<span>`s open in the current paragraph, each with the style the sanitizer keeps (none when it drops it).
-    html_spans: Vec<HtmlStyle>,
+    /// The `<span>`s open in the current paragraph, each with its number and the style the sanitizer keeps (none when
+    /// it drops it).
+    html_spans: Vec<(usize, HtmlStyle)>,
+    /// The `<span>`s opened so far.
+    html_span_count: usize,
     links: usize,
     /// The alt text of the image being parsed, while `label_images` replaces it.
     image_alt: Option<String>,
@@ -313,15 +322,16 @@ impl Builder<'_, '_> {
                 Style::Link(link, index) => (span.link, span.link_index) = (link.clone(), *index),
             }
         }
-        for html in &self.html_spans {
+        for (number, html) in &self.html_spans {
             if html.color.is_some() {
                 span.html.color.clone_from(&html.color);
             }
             if html.background_color.is_some() {
                 span.html.background_color.clone_from(&html.background_color);
+                span.html_box = *number;
             }
         }
-        if let Some(innermost) = self.html_spans.last() {
+        if let Some((_, innermost)) = self.html_spans.last() {
             (span.html.inline_block, span.html.border_radius) = (innermost.inline_block, innermost.border_radius);
         }
         let support_icons = self.markdown.support_theme_icons && !code;
@@ -350,7 +360,10 @@ impl Builder<'_, '_> {
         let span_only = || (html.starts_with("<span") && !html.starts_with("<span>")) || html == "</span>";
         let kept = self.markdown.support_html || (self.markdown.is_trusted() && span_only());
         match kept.then(|| html_span_tag(html)).flatten() {
-            Some(HtmlTag::Open(style)) => self.html_spans.push(style),
+            Some(HtmlTag::Open(style)) => {
+                self.html_span_count += 1;
+                self.html_spans.push((self.html_span_count, style));
+            }
             Some(HtmlTag::Close) => drop(self.html_spans.pop()),
             None => {}
         }
