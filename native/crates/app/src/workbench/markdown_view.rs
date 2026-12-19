@@ -172,8 +172,9 @@ impl Workbench {
         row.into_any_element()
     }
 
-    /// A paragraph's runs: bold, italic, strikethrough, `code` in the editor font with the style's code colors,
-    /// links in the style's link color that open on click, a focused one in a 1px `focusBorder` outline.
+    /// A paragraph's runs: bold, italic, strikethrough, the color of a `<span style>`, `code` in the editor font with the
+    /// style's code colors, links in the style's link color that open on click, a focused one in a 1px `focusBorder`
+    /// outline.
     /// `joined`: the text goes on in the row of the one before it.
     fn markdown_text(&self, id: &str, inline: &Inline, style: MarkdownStyle, joined: bool, cx: &mut Context<Self>) -> AnyElement {
         let link_color = style.link_foreground;
@@ -184,6 +185,10 @@ impl Workbench {
             let mut font = gpui::font(UI_FONT);
             let mut run = TextRun { len, font: font.clone(), color: style.foreground.into(), background_color: None, underline: None, strikethrough: None };
             let Some(span) = span else { return run };
+            // A kept `<span style="color:…">`; a value the browser cannot parse leaves the inherited color.
+            if let Some(color) = span.html.color.as_deref().and_then(|color| self.css_value_color(color)) {
+                run.color = color.into();
+            }
             if span.code {
                 font = gpui::font(EDITOR_FONT);
                 if let Some(color) = style.code_foreground {

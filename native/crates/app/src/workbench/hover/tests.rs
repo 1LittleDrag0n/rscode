@@ -1042,20 +1042,41 @@ fn each_markdown_section_keeps_its_own_trust() {
     assert_eq!(super::markdown_value(&markdown), "[spoof](command:git.viewCommit) [site](https://example.com)\n\n[abc1234](command:git.viewCommit)");
 }
 
-/// The sections git's hover.ts `getHistoryItemHover` sends: the stats keep their text without the HTML spans, and the
-/// commands section's links run. Copy, an icon-only link, has nothing to click (ledger.md Later "markdown icon links and images").
+/// The sections git's hover.ts `getHistoryItemHover` sends: the stats keep their text, and the commands section's links
+/// run. Copy, an icon-only link, has nothing to click (ledger.md Later "markdown icon links and images").
 #[test]
 fn a_git_history_item_tooltip_keeps_its_stats_and_commands() {
     let markdown = serde_json::json!([
         { "value": "$(account) [**Ana**](mailto:ana@example.com), $(history) 2 days ago \\(December 9, 2026 at 6:00 PM\\)\n\nFix the cursor\n\n---\n\n", "supportThemeIcons": true },
-        { "value": "<span>3 files changed</span>,&nbsp;<span style=\"color:var(--vscode-scmGraph-historyItemHoverAdditionsForeground);\">12 insertions(+)</span>\n\n---\n\n", "supportThemeIcons": true, "supportHtml": true },
+        { "value": GIT_SHORT_STATS, "supportThemeIcons": true, "supportHtml": true },
         { "value": "[$(git-commit) abc1234](command:git.viewCommit?%5B%5D \"View Commit\")&nbsp;[$(copy)](command:git.copyContentToClipboard?%22abc1234%22 \"Copy Commit Hash\")&nbsp;&nbsp;|&nbsp;&nbsp;[$(github) Open on GitHub](https://github.com/o/r/commit/abc1234)", "supportThemeIcons": true, "isTrusted": { "enabledCommands": ["git.viewCommit", "git.copyContentToClipboard"] } },
     ]);
     let mut blocks = super::markdown_blocks(&markdown);
     let text = crate::markdown::plain_text(&blocks);
-    assert!(text.contains("Ana, 2 days ago (December 9, 2026 at 6:00 PM)") && text.contains("3 files changed,\u{a0}12 insertions(+)"), "{text:?}");
+    assert!(text.contains("Ana, 2 days ago (December 9, 2026 at 6:00 PM)") && text.contains("3 files changed,\u{a0}12 insertions(+),\u{a0}4 deletions(-)"), "{text:?}");
     let links: Vec<_> = super::link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()).collect();
     assert_eq!(links, ["mailto:ana@example.com", "command:git.viewCommit?%5B%5D", "https://github.com/o/r/commit/abc1234"]);
+}
+
+/// git's hover.ts `appendShortStats` (1.150.0): the files, then the insertions and deletions in `<span style="color:…">`,
+/// in a string with `supportHtml`.
+const GIT_SHORT_STATS: &str = "<span>3 files changed</span>,&nbsp;<span style=\"color:var(--vscode-scmGraph-historyItemHoverAdditionsForeground);\">12 insertions(+)</span>,&nbsp;<span style=\"color:var(--vscode-scmGraph-historyItemHoverDeletionsForeground);\">4 deletions(-)</span>\n\n---\n\n";
+
+/// The short stats draw the insertions in `scmGraph.historyItemHoverAdditionsForeground` and the deletions in
+/// `scmGraph.historyItemHoverDeletionsForeground` (scmHistory.ts, Dark Modern's #81B88B and #C74E39), the files in the
+/// hover's foreground.
+#[gpui::test]
+fn git_short_stats_draw_insertions_green_and_deletions_red(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-short-stats", cx);
+    let blocks = super::markdown_blocks(&serde_json::json!([{ "value": GIT_SHORT_STATS, "supportThemeIcons": true, "supportHtml": true }]));
+    let crate::markdown::Block::Paragraph(inline) = &blocks[0] else { panic!("{blocks:?}") };
+    let mut color_of = |text: &str| {
+        let span = inline.spans.iter().find(|span| &inline.text[span.range.clone()] == text).unwrap_or_else(|| panic!("no span {text:?} in {inline:?}"));
+        workbench.update(cx, |workbench, _| span.html.color.as_deref().and_then(|color| workbench.css_value_color(color)))
+    };
+    assert_eq!(color_of("3 files changed"), None);
+    assert_eq!(color_of("12 insertions(+)"), Some(gpui::rgb(0x81b88b)));
+    assert_eq!(color_of("4 deletions(-)"), Some(gpui::rgb(0xc74e39)));
 }
 
 /// hoverLinkColors.test.ts and colorThemeData.test.ts "hover link color" (1.150.0, #350545): no theme defines
