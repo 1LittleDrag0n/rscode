@@ -113,7 +113,8 @@ fn same_named_repositories_show_their_shortened_parent_folders(cx: &mut TestAppC
         }
     });
     workbench.read_with(cx, |workbench, _| {
-        let descriptions: Vec<_> = workbench.scm_repositories().iter().map(|provider| workbench.scm_repository_description(provider)).collect();
+        let repositories = workbench.scm_repositories();
+        let descriptions: Vec<_> = repositories.iter().map(|provider| workbench.scm_repository_description(&repositories, provider)).collect();
         let label = |path: &str| Some(path.replace('/', std::path::MAIN_SEPARATOR_STR));
         assert_eq!(descriptions, [label("/w/a/\u{2026}"), label("/w/b/\u{2026}"), None]);
     });
@@ -930,4 +931,89 @@ fn scm_input_caret_movement_reuses_cached_shaped_lines(cx: &mut TestAppContext) 
     cx.run_until_parked();
     let after_font_size = workbench.read_with(cx, |workbench, _| workbench.input_shape_count(InputId::ScmInput));
     assert_eq!(after_font_size, after_edit + 30, "font size change must invalidate the shape cache");
+}
+
+/// Issue #396: revealing a selected resource across many nested repositories scrolls directly without disabling
+/// virtualization, and offscreen repository inputs and action buttons are not materialized.
+#[gpui::test]
+fn revealing_an_scm_resource_in_many_repositories_keeps_virtualization(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-many-repos-reveal", cx);
+    let action_button = json!({ "command": { "id": "git.commit", "title": "Commit" }, "enabled": true });
+    workbench.update_in(cx, |workbench, window, cx| {
+        for repo in 0..24u64 {
+            let root = format!("/w/nested/repo-{repo:02}");
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(repo, &root), window, cx));
+            drop(workbench.handle_scm_request("$updateSourceControl", &[json!(repo), json!({ "actionButton": action_button })], window, cx));
+            let resources: Vec<Value> = (1..=50u64)
+                .map(|handle| json!([handle, { "scheme": "file", "path": format!("{root}/file{handle:03}.txt") }, [null, null], "Modified", false, false, "", null, null, null]))
+                .collect();
+            drop(workbench.handle_scm_request("$registerGroups", &[json!(repo), json!([[1, "workingTree", "Changes", {}, false]]), json!([[1, [[0, 0, resources]]]])], window, cx));
+        }
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+    };
+    draw(cx);
+    assert!(cx.debug_bounds("scm-input-field-0").is_some(), "top repository input is drawn");
+    assert!(cx.debug_bounds("scm-action-button-0").is_some(), "top repository action button is drawn");
+    assert!(cx.debug_bounds("scm-resource-0-1-1").is_some(), "top repository resource is drawn");
+    assert!(cx.debug_bounds("scm-input-field-23").is_none(), "offscreen repository input is virtualized");
+    assert!(cx.debug_bounds("scm-action-button-23").is_none(), "offscreen repository action button is virtualized");
+    assert!(cx.debug_bounds("scm-resource-23-1-50").is_none(), "offscreen repository resource is virtualized");
+
+    workbench.update(cx, |workbench, cx| {
+        workbench.scm.selected = Some((12, 1, Some(25)));
+        workbench.scm.reveal_selected.set(true);
+        cx.notify();
+    });
+    // Frame 1 computes the scroll offset without disabling virtualization.
+    draw(cx);
+    assert!(cx.debug_bounds("scm-input-field-23").is_none(), "reveal frame must keep virtualization enabled");
+    assert!(cx.debug_bounds("scm-resource-23-1-50").is_none(), "reveal frame must not materialize distant resources");
+
+    // Frame 2 draws the revealed row at the new scroll offset while keeping distant rows virtualized.
+    draw(cx);
+    assert!(cx.debug_bounds("scm-resource-12-1-25").is_some(), "the revealed row is drawn");
+    assert!(cx.debug_bounds("scm-input-field-0").is_none(), "rows above the revealed viewport are virtualized");
+    assert!(cx.debug_bounds("scm-action-button-0").is_none(), "action buttons above the revealed viewport are virtualized");
+    assert!(cx.debug_bounds("scm-input-field-23").is_none(), "rows below the revealed viewport are virtualized");
+    assert!(cx.debug_bounds("scm-action-button-23").is_none(), "action buttons below the revealed viewport are virtualized");
+}
+
+/// Offscreen repository inputs and action buttons keep their exact height in the virtualized spacer so scrolling to
+/// the bottom lands flush on the last row.
+#[gpui::test]
+fn offscreen_repository_inputs_and_action_buttons_preserve_scroll_height(cx: &mut TestAppContext) {
+    use crate::workbench::list_scroll::ListId;
+
+    let (workbench, _receiver, cx) = workbench_in("scm-many-repos-height", cx);
+    let action_button = json!({ "command": { "id": "git.commit", "title": "Commit" }, "enabled": true });
+    workbench.update_in(cx, |workbench, window, cx| {
+        for repo in 0..24u64 {
+            let root = format!("/w/nested/repo-{repo:02}");
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(repo, &root), window, cx));
+            drop(workbench.handle_scm_request("$updateSourceControl", &[json!(repo), json!({ "actionButton": action_button })], window, cx));
+            let resources: Vec<Value> = (1..=10u64)
+                .map(|handle| json!([handle, { "scheme": "file", "path": format!("{root}/file{handle:02}.txt") }, [null, null], "Modified", false, false, "", null, null, null]))
+                .collect();
+            drop(workbench.handle_scm_request("$registerGroups", &[json!(repo), json!([[1, "workingTree", "Changes", {}, false]]), json!([[1, [[0, 0, resources]]]])], window, cx));
+        }
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+    };
+    draw(cx);
+    workbench.update(cx, |workbench, cx| workbench.set_list_scroll(ListId::Scrollable("scm-list"), gpui::point(0., 1e6), cx));
+    draw(cx);
+    let list = workbench.read_with(cx, |workbench, _| workbench.scrollable_handle("scm-list").bounds());
+    let last = cx.debug_bounds("scm-resource-23-1-10").expect("the last repository's last row is drawn");
+    assert_eq!(last.bottom(), list.bottom(), "offscreen inputs and action buttons keep their exact height");
+    assert!(cx.debug_bounds("scm-input-field-23").is_some(), "the bottom repository's input is drawn");
+    assert!(cx.debug_bounds("scm-action-button-23").is_some(), "the bottom repository's action button is drawn");
+    assert!(cx.debug_bounds("scm-input-field-0").is_none(), "the top repository's input is virtualized");
+    assert!(cx.debug_bounds("scm-action-button-0").is_none(), "the top repository's action button is virtualized");
 }
