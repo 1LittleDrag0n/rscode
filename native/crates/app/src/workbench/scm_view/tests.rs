@@ -344,6 +344,61 @@ fn the_scm_input_takes_line_breaks_and_grows_with_its_lines(cx: &mut TestAppCont
     assert_eq!(drawn(cx), field_height(2.));
 }
 
+/// scmInput.ts: the editor scrolls independently and yields the wheel at its bounds (`alwaysConsumeMouseWheel: false`).
+#[gpui::test]
+fn the_scm_input_scrolls_with_the_wheel(cx: &mut TestAppContext) {
+    use crate::workbench::input_box_view::InputId;
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+
+    let (workbench, _receiver, cx) = workbench_in("scm-input-wheel", cx);
+    cx.simulate_resize(gpui::size(px(1024.), px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_user_setting("scm.inputMaxLineCount", json!(3));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo"), window, cx));
+        let resources: Vec<_> = (1..=40)
+            .map(|handle| json!([handle, { "scheme": "file", "path": format!("/w/repo/{handle}.txt") }, [null, null], "Modified", false, false, "", null, null, null]))
+            .collect();
+        drop(workbench.handle_scm_request("$registerGroups", &[json!(0), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, resources]]]])], window, cx));
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench.focus_scm_input(window, cx);
+        workbench.edit_scm_input(|input| input.set_value("one\ntwo\nthree\nfour\nfive\nsix".into()), window, cx);
+    });
+    let offsets = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let field = cx.debug_bounds("scm-input-field-0").unwrap();
+        workbench.read_with(cx, |workbench, _| {
+            (workbench.input_first_line(InputId::ScmInput).0 - f32::from(field.top()), workbench.scrollable_handle("scm-list").offset().y)
+        })
+    };
+    let wheel = |cx: &mut VisualTestContext, delta| {
+        let position = cx.debug_bounds("scm-input-field-0").unwrap().center();
+        cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+    };
+    let trackpad = |dy| ScrollDelta::Pixels(point(px(0.), px(dy)));
+
+    let (bottom, list_top) = offsets(cx);
+    assert!(bottom < 3., "the caret begins at the end of the message");
+    let initial_shapes = workbench.read_with(cx, |workbench, _| workbench.input_shape_count(InputId::ScmInput));
+    wheel(cx, ScrollDelta::Lines(point(0., 4.)));
+    assert_eq!(offsets(cx), (3., list_top), "the first line comes into view without moving the list");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.input_shape_count(InputId::ScmInput)), initial_shapes, "wheel scrolling must not re-shape lines");
+    cx.simulate_keystrokes("left");
+    let (bottom, _) = offsets(cx);
+    assert!(bottom < 3., "moving the caret reveals it again");
+
+    wheel(cx, trackpad(200.));
+    let (top, _) = offsets(cx);
+    wheel(cx, trackpad(-16.));
+    assert_eq!(offsets(cx), (top - 20., list_top), "a 16px trackpad delta scrolls the input by 20px without moving the list");
+    wheel(cx, trackpad(-200.));
+    assert_eq!(offsets(cx).1, list_top, "the box consumes the wheel while it can scroll");
+    wheel(cx, trackpad(-40.));
+    assert!(offsets(cx).1 < list_top, "the enclosing list scrolls when the box reaches the bottom");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.input_shape_count(InputId::ScmInput)), initial_shapes, "wheel scrolling and caret reveal must not re-shape lines");
+}
+
 /// scmInput.ts: the input editor draws its first line, caret and placeholder at its 2px top padding however tall
 /// `scm.inputMinLineCount` makes it, so Enter adds a line below without moving them, and its glyphs take
 /// `scm.inputFontSize` with the line height (review of #763).

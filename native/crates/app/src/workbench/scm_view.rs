@@ -803,11 +803,15 @@ impl Workbench {
 
     /// scmInput.ts: an edit of the input box sets the repository's input, which the host hears.
     pub(in crate::workbench) fn edit_scm_input(&mut self, edit: impl FnOnce(&mut InputBox), window: &mut Window, cx: &mut Context<Self>) {
+        let selection = self.scm.input.selection;
         edit(&mut self.scm.input);
         let _ = window;
         let Some(handle) = self.scm.focused else { return };
         let Some(provider) = self.scm.model.provider_mut(handle) else { return };
         if provider.input.value == self.scm.input.value {
+            if selection != self.scm.input.selection && self.scm.input_view.reveal_caret() {
+                cx.notify();
+            }
             return;
         }
         let value = self.scm.input.value.clone();
@@ -830,6 +834,9 @@ impl Workbench {
     }
 
     pub(super) fn sync_scm_input_model(&mut self, handle: u64, value: &str, cx: &mut Context<Self>) {
+        if self.scm.focused == Some(handle) {
+            self.scm.input_view.reveal_caret();
+        }
         let Some((scheme, path)) = self.scm.input_models.get(&handle).cloned() else { return };
         self.replace_model_text(&scheme, &path, value.to_string(), true, cx);
     }
@@ -1266,6 +1273,7 @@ impl Workbench {
         if shown.as_ref().map(|shown| shown.0) != self.scm.shown_input {
             self.scm.shown_input = shown.as_ref().map(|shown| shown.0);
             self.scm.input.set_value(shown.map(|shown| shown.1).unwrap_or_default());
+            self.scm.input_view.reveal_caret();
         }
     }
 
@@ -1297,8 +1305,7 @@ impl Workbench {
         let look = InputLook { password: false, placeholder: Some(placeholder), focused };
         let input = match editing {
             true => self.input_text(InputId::ScmInput, look, cx).into_any_element(),
-            // Another repository's input editor shows its placeholder or all of its lines, as the focused one does,
-            // from its 2px top padding.
+            // shortcut: another repository's input is a preview until clicked; it clips overflow without scrolling.
             false => {
                 let line_height = px(self.scm_input_line_height());
                 let line = |text: String| div().h(line_height).flex().items_center().whitespace_nowrap().child(text);
