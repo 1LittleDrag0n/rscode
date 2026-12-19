@@ -229,6 +229,55 @@ fn the_repositories_rows_draw_inset_guides_and_more_actions(cx: &mut TestAppCont
     });
 }
 
+/// scmViewPane.ts `SCMActionButton` (#1210): the action button's chevron opens `secondaryCommands`, a separator
+/// between groups and labels without their icons (menu.ts `stripIcons`); its hover is button.ts `ButtonWithDropdown`'s
+/// "More Actions..."; and an entry runs its own command with its own arguments, as git's share `git.commit`.
+#[gpui::test]
+fn the_action_buttons_chevron_runs_a_secondary_command(cx: &mut TestAppContext) {
+    use crate::menus::MenuAction;
+    let (workbench, receiver, cx) = workbench_in("scm-action-button-dropdown", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    let commit = |title: &str, post: Value| json!({ "id": "git.commit", "title": title, "arguments": [0, Value::Null, post] });
+    workbench.update_in(cx, |workbench, window, cx| {
+        let command = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadCommands", method: "$registerCommand".into(), args: vec![json!("git.commit")] };
+        drop(workbench.handle_host_request(command, window, cx));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/zeta"), window, cx));
+        let button = json!({
+            "command": { "id": "git.commit", "title": "Commit" },
+            "secondaryCommands": [[commit("$(check) Commit", Value::Null), commit("$(arrow-up) Commit & Push", json!("git.push"))], [commit("$(sync) Commit & Sync", json!("git.sync"))]],
+            "enabled": true,
+        });
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "actionButton": button })], window, cx));
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    let chevron = cx.debug_bounds("scm-action-button-dropdown-0").expect("the button draws its chevron");
+    cx.simulate_mouse_move(chevron.center(), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)).as_deref(), Some("More Actions..."));
+    cx.simulate_click(chevron.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the chevron opens the menu");
+        let titles: Vec<_> = menu.levels[0]
+            .actions
+            .iter()
+            .map(|action| match action {
+                MenuAction::Command { title, .. } => title.as_str(),
+                _ => "-",
+            })
+            .collect();
+        assert_eq!(titles, ["Commit", "Commit & Push", "-", "Commit & Sync"]);
+    });
+    receiver.try_iter().for_each(drop);
+    workbench.update_in(cx, |workbench, window, cx| workbench.run_context_menu_item(0, 1, false, window, cx));
+    cx.run_until_parked();
+    let calls: Vec<_> = receiver.try_iter().filter(|message| message.method == "$executeContributedCommand").map(|message| message.args).collect();
+    assert_eq!(calls, [vec![json!("git.commit"), json!(0), Value::Null, json!("git.push")]]);
+}
+
 /// scmInputLayout.test.ts "root controls have symmetric insets without flattening nested controls" (#350697): with no
 /// repository rows, the input sits 8px in from its row on both sides; the row sits 4px in from the view.
 #[gpui::test]
