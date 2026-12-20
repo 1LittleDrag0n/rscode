@@ -88,6 +88,47 @@ fn a_dirty_file_is_backed_up_after_a_second_and_saving_discards_it(cx: &mut Test
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[gpui::test]
+fn saving_a_file_during_a_backup_discards_the_in_flight_write(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, cx) = open(cx, &dir, "{}");
+    type_x(&workbench, cx);
+    let key = ("file".to_owned(), dir.join("folder/a.txt"));
+    // Pause after the snapshot is taken so saving can finish before the writer publishes it.
+    let (snapshot, operation) = workbench.update(cx, |workbench, _| workbench.start_text_backup(&key).unwrap());
+    backups::write(&snapshot.home, &snapshot.resource, "", None, b"previous").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.save", vec![], window, cx));
+    cx.run_until_parked();
+    assert!(backups_of(&workbench, cx).is_empty(), "saving removes the previous backup immediately");
+    let written = snapshot.write(&key.1);
+    assert!(backups_of(&workbench, cx).is_empty(), "a cancelled snapshot must never become restorable");
+    assert!(!written);
+    workbench.update(cx, |workbench, cx| workbench.finish_text_backup(key, snapshot.version, written, cx));
+    drop(operation);
+    assert!(backups_of(&workbench, cx).is_empty());
+    assert_eq!(std::fs::read(dir.join("folder/a.txt")).unwrap(), b"xa");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[gpui::test]
+fn saving_after_backup_publication_discards_it_before_completion(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, cx) = open(cx, &dir, "{}");
+    type_x(&workbench, cx);
+    let key = ("file".to_owned(), dir.join("folder/a.txt"));
+    let (snapshot, operation) = workbench.update(cx, |workbench, _| workbench.start_text_backup(&key).unwrap());
+    assert!(snapshot.write(&key.1));
+    let backup = backups::resolve(&backups_of(&workbench, cx)[0]).unwrap();
+    assert_eq!(backup.meta.unwrap()["size"], 1);
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.save", vec![], window, cx));
+    cx.run_until_parked();
+    assert!(backups_of(&workbench, cx).is_empty());
+    workbench.update(cx, |workbench, cx| workbench.finish_text_backup(key, snapshot.version, true, cx));
+    drop(operation);
+    assert!(backups_of(&workbench, cx).is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// workingCopyBackupTracker.test.ts 'onWillShutdown - no veto and backups saved' then 'Restore backups': a quit
 /// with hot exit backs up without asking, and the next window on the folder opens the editor dirty again.
 #[gpui::test]
