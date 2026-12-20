@@ -1055,3 +1055,32 @@ fn the_wheel_over_an_empty_inactive_group_does_nothing(cx: &mut TestAppContext) 
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.id, left, "the wheel leaves the active group"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// layout.ts `shouldRestoreEditors`: the stored editors come back on startup unless `workbench.editor.restoreEditors`
+/// is off (rscode#93).
+#[gpui::test]
+fn restore_editors_off_leaves_the_stored_editors_closed(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("restore-off", &["a.txt"], cx);
+    let editors = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.editors.len());
+    const MEMENTO_KEY: &str = "memento/workbench.parts.editor";
+    let stored = workbench.update(cx, |workbench, _| {
+        // Settings with a user folder, so `update_setting` has a file to write.
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.save_editor_part_state();
+        workbench.workspace_storage.lock().unwrap().get(MEMENTO_KEY).map(str::to_owned).expect("the grid is stored")
+    });
+    run(&workbench, "workbench.action.closeAllEditors", cx);
+    assert_eq!(editors(&workbench, cx), 0);
+    // The next start reads what the last window stored, whatever closing the editors stored since.
+    let restore = |workbench: &mut Workbench, enabled: bool| {
+        workbench.update_setting("workbench.editor.restoreEditors", json!(enabled));
+        workbench.workspace_storage.lock().unwrap().set(MEMENTO_KEY, stored.clone());
+        workbench.restore_editor_part_state();
+    };
+    workbench.update(cx, |workbench, _| restore(workbench, false));
+    assert_eq!(editors(&workbench, cx), 0, "nothing restored with the setting off");
+    workbench.update(cx, |workbench, _| restore(workbench, true));
+    assert_eq!(editors(&workbench, cx), 1, "the stored editor is back with the setting on");
+    std::fs::remove_dir_all(dir).unwrap();
+}

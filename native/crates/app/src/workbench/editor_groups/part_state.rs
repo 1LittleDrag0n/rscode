@@ -114,8 +114,12 @@ impl Workbench {
         }
     }
 
-    /// The stored grid and its groups' file editors, in place of the one empty group a window starts with.
+    /// The stored grid and its groups' file editors, in place of the one empty group a window starts with. layout.ts
+    /// `shouldRestoreEditors`: never with `workbench.editor.restoreEditors` off (rscode#93).
     pub(in crate::workbench) fn restore_editor_part_state(&mut self) {
+        if self.setting("workbench.editor.restoreEditors") == false {
+            return;
+        }
         let stored = self.workspace_storage.lock().unwrap().get(MEMENTO_KEY).and_then(|stored| serde_json::from_str::<Value>(stored).ok());
         let Some(state) = stored.map(|memento| memento[STATE_KEY].clone()).filter(|state| !state["serializedGrid"].is_null()) else { return };
         if self.editors.has_several_groups() || !self.editors.editors.is_empty() {
