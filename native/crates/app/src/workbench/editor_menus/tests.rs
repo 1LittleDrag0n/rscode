@@ -611,7 +611,7 @@ fn the_bottom_edge_hit_test_leaves_out_the_horizontal_scrollbar(cx: &mut TestApp
     workbench.update(cx, |workbench, _| {
         let viewport = workbench.editors.viewport;
         // The bottom line shows 5px, under the 12px of the horizontal scrollbar.
-        let top = 180. + (5. - viewport.height).rem_euclid(viewport.line_height);
+        let top = 10. * viewport.line_height + (5. - viewport.height).rem_euclid(viewport.line_height);
         let editor = workbench.editors.active_mut().unwrap();
         editor.set_scroll(top, 0., viewport);
         let bottom = editor.visible_lines(viewport).end - 1;

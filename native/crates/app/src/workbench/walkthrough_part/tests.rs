@@ -24,6 +24,7 @@ fn workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTe
     let (workbench, cx) =
         cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&extensions), Arc::new(Mutex::new(settings)), HostSync::new(sender), cx));
     workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json")));
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     run(&workbench, "workbench.action.showInteractivePlayground", cx);
     (workbench, cx, receiver)
 }

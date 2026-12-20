@@ -159,6 +159,7 @@ impl Registry {
         }
         if !cfg!(target_os = "macos") {
             settings.extend(windows_and_linux_settings());
+            apply_platform_font_defaults(&mut settings);
             // desktop.contribution.ts: `isMacintosh ? 'off' : 'on'`, and the macOS dump holds the 'off'.
             if let Some(schema) = settings.get_mut("window.openWithoutArgumentsInNewWindow") {
                 schema["default"] = json!("on");
@@ -646,6 +647,33 @@ fn windows_and_linux_settings() -> Map<String, Value> {
     settings
 }
 
+/// The font defaults of the platform: fontInfo.ts `EDITOR_FONT_DEFAULTS` (`DEFAULT_WINDOWS_FONT_FAMILY`,
+/// `DEFAULT_LINUX_FONT_FAMILY`, size 14 off macOS) and terminalConfiguration.ts `defaultTerminalFontSize`. The macOS
+/// dump in core-settings.json has Menlo and 12.
+fn platform_font_defaults() -> [(&'static str, Value); 3] {
+    let family = if cfg!(windows) { "Consolas, 'Courier New', monospace" } else { "'Droid Sans Mono', monospace" };
+    [("editor.fontFamily", json!(family)), ("editor.fontSize", json!(14)), ("terminal.integrated.fontSize", json!(14))]
+}
+
+/// Replaces the macOS font defaults of the dump, in each setting and in the copy `notebook.editorOptionsCustomizations`
+/// holds of the editor ones.
+fn apply_platform_font_defaults(settings: &mut Map<String, Value>) {
+    fn set(schema: &mut Value, default: &Value) {
+        schema["default"] = default.clone();
+        if schema.get("defaultDefaultValue").is_some() {
+            schema["defaultDefaultValue"] = default.clone();
+        }
+    }
+    for (key, default) in platform_font_defaults() {
+        if let Some(schema) = settings.get_mut(key) {
+            set(schema, &default);
+        }
+        if let Some(schema) = settings.get_mut("notebook.editorOptionsCustomizations").and_then(|schema| schema.pointer_mut("/allOf/0/properties")).and_then(|properties| properties.get_mut(key)) {
+            set(schema, &default);
+        }
+    }
+}
+
 /// `getDefaultValue(type)`.
 fn js_truthy(value: &Value) -> bool {
     match value {
@@ -676,6 +704,23 @@ fn default_for_type(type_: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // fontInfo.ts `EDITOR_FONT_DEFAULTS` and terminalConfiguration.ts `defaultTerminalFontSize`: Menlo 12 on macOS only.
+    #[test]
+    fn the_font_defaults_follow_the_platform() {
+        let registry = Registry::with_extensions(&[]);
+        let default = |key: &str| registry.properties[key].default_default.clone().unwrap();
+        let (family, size) = if cfg!(target_os = "macos") {
+            ("Menlo, Monaco, 'Courier New', monospace", 12)
+        } else if cfg!(windows) {
+            ("Consolas, 'Courier New', monospace", 14)
+        } else {
+            ("'Droid Sans Mono', monospace", 14)
+        };
+        assert_eq!((default("editor.fontFamily"), default("editor.fontSize"), default("terminal.integrated.fontSize")), (json!(family), json!(size), json!(size)));
+        let notebook = &registry.properties["notebook.editorOptionsCustomizations"].schema["allOf"][0]["properties"];
+        assert_eq!((&notebook["editor.fontFamily"]["default"], &notebook["editor.fontSize"]["default"]), (&json!(family), &json!(size)));
+    }
 
     #[test]
     fn the_unc_settings_are_registered_only_on_windows_and_restrict_by_default() {
