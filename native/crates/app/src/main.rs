@@ -681,6 +681,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.watch_policies(cx);
                 workbench.start_file_watcher(cx);
                 workbench.start_keybindings_watcher(cx);
+                workbench.start_snippets_watcher(cx);
                 workbench.start_system_wide_keybindings(cx);
                 workbench.register_update_actions(window, cx);
                 workbench.menus.extend(menus::extension_menus(&extensions));
