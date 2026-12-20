@@ -409,6 +409,12 @@ impl Workbench {
                 self.expect_another_chord(chord, window, cx);
                 self.log_keybinding(if in_chord_mode { "+ Continuing multi-chord mode..." } else { "+ Entering multi-chord mode..." });
             }
+            // coreCommands.ts: the command acts on the code editor with the focus. In an input the port draws itself the key
+            // is the input's own, where the command would act on the active editor.
+            Resolution::KbFound { command, .. } if !in_chord_mode && is_text_command(&command) && self.focused_input(window).is_some() => {
+                self.log_keybinding(&format!("+ Leaving {command} to the focused input."));
+                return false;
+            }
             Resolution::KbFound { command, args, bubble } if !command.is_empty() => {
                 if in_chord_mode {
                     self.leave_chord_mode(cx);
@@ -946,6 +952,15 @@ impl Workbench {
         });
         self.commands.register("_extensionTests.getLogLevel", |workbench, _, _, _| Outcome::Ready(Ok(Value::from(crate::output::log_level_name(workbench.output.log_level)))));
     }
+}
+
+/// The commands bound under `textInputFocus` that move the cursor, edit or scroll in the focused code editor (coreCommands.ts,
+/// cursorUndo.ts, wordOperations.ts, wordPartOperations.ts, linesOperations.ts, multicursor.ts).
+fn is_text_command(command: &str) -> bool {
+    command.starts_with("cursor")
+        || ["deleteAll", "deleteWord", "scrollLine", "scrollPage"].iter().any(|prefix| command.starts_with(prefix))
+        || matches!(command, "deleteLeft" | "deleteRight" | "lineBreakInsert" | "expandLineSelection" | "cancelSelection" | "removeSecondaryCursors")
+        || matches!(command, "editor.action.deleteLines" | "editor.action.transposeLetters" | "editor.action.organizeImports" | "editor.action.autoFix" | "editor.action.quickFix" | "editor.action.refactor")
 }
 
 /// GPUI reports a modifier key once, as a keystroke with no modifiers when it goes up with no other key pressed while
