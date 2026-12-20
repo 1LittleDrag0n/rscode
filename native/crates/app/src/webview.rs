@@ -143,6 +143,20 @@ impl Webview {
         None
     }
 
+    /// `webviewEditor.ts` `claimWebview`: the panel's editor moved to a group of another window (an auxiliary
+    /// window's), and the element a webview made by `new_element` shows as only resolves in the window that made
+    /// it. The element is rebuilt for `window` around the same native webview, so the panel's body draws in the
+    /// window it moved to instead of going blank. A no-op off macOS, where webviews are placed views.
+    pub fn reattach(&mut self, window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.native.reattach(window, cx);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (window, cx);
+            true
+        }
+    }
+
     /// The focus handle that gives an element's view the keyboard (`element`).
     pub fn focus_handle(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
         #[cfg(target_os = "macos")]
