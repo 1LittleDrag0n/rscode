@@ -259,13 +259,15 @@ impl OpenEditor {
 
     /// `_computeScrollLeftToReveal` over one-line ranges: 30px of room before the box and 15px after it.
     fn reveal_columns(&mut self, ranges: &[(Position, Position)], selections: bool, viewport: Viewport) {
-        let tab_size = self.document().indentation.tab_size;
         let x = |position: Position| {
-            let text = &self.document().lines[position.line];
-            let x = match super::line_overflow(text, viewport.stop_rendering_line_after) {
+            let overflow = {
+                let document = self.document();
+                super::line_overflow(&document.lines[position.line], viewport.stop_rendering_line_after)
+            };
+            let x = match overflow {
                 // Past the cut the position is the end of the "Show more" span.
                 _ if self.wraps() => self.segment_visible_column(self.segment(self.position_view_line(position, false)), position.column) * viewport.char_width,
-                Some((limit, _, label)) if position.column > limit => super::column_x(text, limit, tab_size) * viewport.char_width + super::show_more_width(&label, viewport.char_width),
+                Some((limit, _, label)) if position.column > limit => self.column_x_of(position.line, limit) * viewport.char_width + super::show_more_width(&label, viewport.char_width),
                 _ => self.line_layout(position.line).x(position.column) * viewport.char_width,
             };
             x.round()

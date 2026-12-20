@@ -627,6 +627,11 @@ fn overflowing_char_count(count: usize) -> String {
     }
 }
 
+/// Whether `line` holds only tabs and printable ASCII bytes, whose drawn width matches `column_x` 1:1.
+pub fn is_basic_ascii_line(line: &str) -> bool {
+    line.is_ascii() && line.bytes().all(|byte| byte == b'\t' || (0x20..=0x7E).contains(&byte))
+}
+
 /// The visible column of char `column` (`visibleColumn` of `_renderLine`): tabs expanded to the next tab stop.
 pub fn visible_column(line: &str, column: usize, tab_size: usize) -> usize {
     line.chars().take(column).fold(0, |visible, c| visible + char_columns(c, visible, tab_size))
@@ -651,6 +656,16 @@ pub fn logical_visible_column(line: &str, column: usize, tab_size: usize) -> usi
 /// viewLineRenderer.ts `isControlCharacter` past C0 and DEL: the bidi format characters, drawn as `[U+XXXX]`.
 pub fn is_bidi_format_character(c: char) -> bool {
     matches!(c as u32, 0x202A..=0x202E | 0x2066..=0x2069 | 0x200E..=0x200F | 0x061C)
+}
+
+/// Arabic/Hebrew RTL ranges whose shaped visual glyph X runs opposite to logical char offsets.
+pub fn is_rtl_char(c: char) -> bool {
+    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
+}
+
+/// Whether `line` uses shaped cluster layout: non-ASCII LTR scripts only (RTL lines stay on logical columns until BiDi layout is supported).
+pub fn needs_shaping_text(line: &str) -> bool {
+    !is_basic_ascii_line(line) && !line.chars().any(is_rtl_char)
 }
 
 /// The format characters a font draws without an advance: the zero width space, non-joiner and joiner, and the word
@@ -866,6 +881,8 @@ pub struct OpenEditor {
     /// cursor.ts `_autoClosedActions`.
     auto_closed: Vec<auto_closing::AutoClosedAction>,
     pub word_wrap: word_wrap::WordWrap,
+    /// Cached shaped model boundary coordinates (in columns) for visible non-ASCII lines.
+    pub(super) shaped_lines: RefCell<injected_text::ShapedLineCache>,
     /// The text this editor injects between the model's chars (inlay hints, color boxes), by position.
     pub injected_text: Vec<injected_text::InjectedText>,
     /// The `cursorStyle` and `lineNumbers` an extension set with `TextEditor.options` (`codeEditor.updateOptions`),
@@ -928,7 +945,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, shaped_lines: RefCell::default(), text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor

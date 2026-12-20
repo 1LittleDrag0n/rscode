@@ -18,7 +18,7 @@ use super::list_scroll::ListId;
 use super::comment_thread_widget::{BODY_LINE, COMMENT_CHROME, EDIT_FORM, Place, REPLY_EDITOR_FORM, ThreadWidget, additional_actions, comment_thread_label, floating_additional_actions_height};
 use super::peek_view::UI_FONT;
 use crate::editor::injected_text::InjectionOwner;
-use crate::editor::{OpenEditor, Position, Scroll, Viewport, column_x};
+use crate::editor::{OpenEditor, Position, Scroll, Viewport};
 use crate::menus::{MenuAction, MenuId, menu_actions};
 
 #[cfg(test)]
@@ -461,10 +461,9 @@ impl CodeGeometry<'_> {
     /// `visibleColumnFromColumn` of the view line's content, which holds injected text as chars: a color box's
     /// injection is one no-break space (colorDetector.ts); the others are taken as wide as they draw.
     fn estimated_columns(&self, line: usize) -> f32 {
-        let document = self.editor.document();
-        let text = &document.lines[line];
+        let count = self.editor.document().lines[line].chars().count();
         let injected: f32 = self.editor.injected_text_on(line).iter().map(|injection| if injection.owner == InjectionOwner::Color { 1. } else { injection.columns }).sum();
-        column_x(text, text.chars().count(), document.indentation.tab_size) + injected
+        self.editor.column_x_of(line, count) + injected
     }
 }
 

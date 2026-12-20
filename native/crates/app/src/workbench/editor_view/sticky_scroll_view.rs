@@ -11,7 +11,7 @@ use crate::workbench::editor_options::{STICKY_SCROLL_ENABLED, STICKY_SCROLL_MAX_
 use crate::workbench::model_events::Cursor;
 use crate::commands::Outcome;
 use super::super::goto_symbol::DEFINITION;
-use crate::editor::{OpenEditor, Position, Reveal, Selection, expand_tabs, utf16_column, column_x};
+use crate::editor::{OpenEditor, Position, Reveal, Selection, expand_tabs, utf16_column};
 
 const ENABLED: &str = "editor.stickyScroll.enabled";
 
@@ -166,6 +166,7 @@ impl Workbench {
                 );
             }
             numbers.push(number);
+            self.shape_editor_model_line(editor, line - 1, metrics, window);
             let text = &editor.document().lines[line - 1];
             // stickyScrollWidget.ts renders the line's first view line only.
             let wrapped_width = editor.wraps().then(|| editor.wrapped_line_width(editor.view_line(line - 1)).unwrap_or_default() * metrics.char_width);
@@ -176,9 +177,9 @@ impl Workbench {
                 let x = f32::from(x) - workbench.text_area_left.get() - metrics.content_left() + scroll_left;
                 let editor = workbench.editors.active().expect("sticky lines show only with an editor open");
                 // An edit from the host can shrink the document between this frame and the click.
-                let document = editor.document();
-                let text = document.lines.get(line - 1)?;
-                span_at(text, &span_starts, x / metrics.char_width, tab_size).map(|span| (text.clone(), span))
+                let text = editor.document().lines.get(line - 1)?.clone();
+                let layout = editor.model_text_layout(line - 1);
+                span_at_with(&text, &span_starts, x / metrics.char_width, |col| layout.text_x_at(col)).map(|span| (text, span))
             };
             let span_at_move = span_at_x.clone();
             let mut content = div()
@@ -458,10 +459,16 @@ impl Workbench {
 
 /// The char columns of the span under `visible`; `getColumnOfNodeOffset` takes its start. `None` past the text,
 /// where the pointer is on the line's element instead of a span.
+#[cfg(test)]
 fn span_at(text: &str, span_starts: &[usize], visible: f32, tab_size: usize) -> Option<Range<usize>> {
+    let layout = crate::editor::injected_text::LineLayout::new(text, tab_size, []);
+    span_at_with(text, span_starts, visible, |column| layout.text_x_at(column))
+}
+
+fn span_at_with(text: &str, span_starts: &[usize], visible: f32, x_at: impl Fn(usize) -> f32) -> Option<Range<usize>> {
     let mut byte_under = None;
     for (char_index, (byte, _)) in text.char_indices().enumerate() {
-        if visible < column_x(text, char_index + 1, tab_size) {
+        if visible < x_at(char_index + 1) {
             byte_under = Some(byte);
             break;
         }

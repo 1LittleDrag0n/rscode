@@ -180,7 +180,7 @@ fn minimap_sampling(editor: &OpenEditor, viewport: Viewport, pixel_ratio: f64, o
 struct ViewLineCounts {
     line_count: usize,
     hidden: Vec<Range<usize>>,
-    wrapped_starts: Option<Rc<Vec<usize>>>,
+    wrapped_starts: Option<Rc<crate::editor::word_wrap::ViewStarts>>,
 }
 
 impl ViewLineCounts {
@@ -190,9 +190,19 @@ impl ViewLineCounts {
 
     fn count(&self, line: usize) -> usize {
         match &self.wrapped_starts {
-            Some(starts) => starts[line + 1] - starts[line],
+            Some(starts) => starts.count(line),
             None => usize::from(hidden_range(&self.hidden, line).is_none()),
         }
+    }
+}
+
+fn follow_line_change(sampling: &mut MinimapSampling, line_start: usize, old_count: usize, new_count: usize) {
+    let kept_end = line_start + old_count.min(new_count);
+    if old_count > new_count {
+        sampling.on_lines_deleted(kept_end, kept_end + old_count - new_count - 1);
+    }
+    if new_count > old_count {
+        sampling.on_lines_inserted(kept_end, kept_end + new_count - old_count - 1);
     }
 }
 
@@ -211,7 +221,17 @@ fn follow_edits(sampling: &mut MinimapSampling, model: &TextModel, version: u32,
     if old.line_count as isize + line_delta != new.line_count as isize {
         return;
     }
-    let mut counts: Vec<_> = (0..old.line_count).map(|line| old.count(line)).collect();
+    if let [(.., start, end, new_end, _)] = edits
+        && start.line == end.line && start.line == new_end.line
+        && let Some(starts) = &old.wrapped_starts
+    {
+        follow_line_change(sampling, starts.view_line(start.line) + 1, old.count(start.line), new.count(start.line));
+        return;
+    }
+    let mut counts = match &old.wrapped_starts {
+        Some(starts) => starts.counts(),
+        None => (0..old.line_count).map(|line| old.count(line)).collect(),
+    };
     for (index, &(_, start, end, new_end, _)) in edits.iter().enumerate() {
         // shortcut: a line two versions between frames both edit counts its last line breaks at both, where upstream
         // breaks it per version; upgrade if the word wrap keeps the breaks of each version.
@@ -223,13 +243,7 @@ fn follow_edits(sampling: &mut MinimapSampling, model: &TextModel, version: u32,
         for line in (start.line..=start.line + editing).rev() {
             let (old_count, new_count) = (counts[line], new_count(line));
             line_start -= old_count;
-            let kept_end = line_start + old_count.min(new_count);
-            if old_count > new_count {
-                sampling.on_lines_deleted(kept_end, kept_end + old_count - new_count - 1);
-            }
-            if new_count > old_count {
-                sampling.on_lines_inserted(kept_end, kept_end + new_count - old_count - 1);
-            }
+            follow_line_change(sampling, line_start, old_count, new_count);
             counts[line] = new_count;
         }
         let splice = start.line + editing + 1;
@@ -876,6 +890,12 @@ mod tests {
         editor.move_to(Position::new(2, 1), false);
         editor.type_text(" xxxx yyyy zzzz");
         assert_eq!(editor.view_line_count(), 9);
+        let mut single = sampled.clone();
+        follow_edits(&mut single, &editor.text_model(), version, &before, &ViewLineCounts::of(&editor));
+        let mut expected = sampled.clone();
+        expected.on_lines_inserted(4, 4);
+        assert_eq!(single.lines, expected.lines);
+
         editor.move_to(Position::new(3, 0), false);
         editor.move_to(Position::new(4, 0), true);
         editor.type_text("x");

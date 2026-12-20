@@ -16,7 +16,7 @@ use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::commands::Outcome;
 use crate::diff_editor::unchanged_regions::UnchangedRegion;
 use crate::diff_editor::{ComputedDiff, CustomDiff, DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, additional_heights, diff_options, range_alignment, view_zones};
-use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, column_x};
+use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs};
 use crate::notifications::{Action, Notification, Run, Severity};
 use crate::workbench::host_requests::{selection_range, uri_parts};
 
@@ -765,12 +765,21 @@ impl Workbench {
         let char_width = self.editors.viewport.char_width;
         let mut block = div().h(px(lines.len() as f32 * line_height)).relative();
         for (row, line_number) in (lines.start..lines.end).enumerate() {
-            let document = original.document();
-            let Some(text) = document.lines.get(line_number - 1) else { break };
+            let text_len = {
+                let document = original.document();
+                let Some(text) = document.lines.get(line_number - 1) else { break };
+                text.chars().count()
+            };
             let mut content = div().absolute().top_0().bottom_0().right_0().left(px(content_left)).children(self.line_background(ZoneSide::Original));
             if !change.modified.is_empty() {
-                content = content.children(char_ranges(change, ZoneSide::Original, line_number, text, tab_size, char_width, false).into_iter().map(|(left, width)| self.char_background(ZoneSide::Original, left, width)));
+                let layout = original.model_text_layout(line_number - 1);
+                content = content.children(
+                    char_ranges_with(change, ZoneSide::Original, line_number, text_len, char_width, false, |column| layout.text_x_at(column))
+                        .into_iter()
+                        .map(|(left, width)| self.char_background(ZoneSide::Original, left, width)),
+                );
             }
+            let text = &original.document().lines[line_number - 1];
             let highlights = original.document().tokens.highlights(&self.theme, &self.languages, &original.document().lines, line_number - 1, tab_size);
             content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
             let metrics = EditorMetrics { font_family: super::EDITOR_FONT, font_weight: gpui::FontWeight::NORMAL, font_size: 0., line_height, char_width, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
@@ -797,11 +806,12 @@ impl Workbench {
         let Some(change) = diff_change(diff, side, index) else {
             return self.unchanged_line_background(unchanged, side, index + 1).map(|line| line.left(px(scroll_left))).into_iter().collect();
         };
-        let text = &editor.document().lines[index];
+        let line_len = editor.document().lines[index].chars().count();
         let mut decorations: Vec<Div> = self.line_background(side).into_iter().map(|line| line.left(px(scroll_left))).collect();
         let other_side = if side == ZoneSide::Modified { &change.original } else { &change.modified };
         if !other_side.is_empty() {
-            for (left, width) in char_ranges(change, side, index + 1, text, editor.document().indentation.tab_size, char_width, true) {
+            let layout = editor.model_text_layout(index);
+            for (left, width) in char_ranges_with(change, side, index + 1, line_len, char_width, true, |column| layout.text_x_at(column)) {
                 decorations.push(self.char_background(side, left, width));
             }
         }
@@ -1060,12 +1070,17 @@ fn twice_as_opaque(color: Rgba) -> Rgba {
 /// decoration's `shouldFillLineOnLineBreak` (diffAddDecoration, diffDeleteDecoration), the line filled to its end
 /// where the change goes on; without it (an inline decoration of the inline view's deleted lines) the change
 /// covers only the line's text, and nothing on an empty line (viewLineRenderer.ts).
+#[cfg(test)]
 pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_number: usize, text: &str, tab_size: usize, char_width: f32, fill_line_break: bool) -> Vec<(f32, f32)> {
-    let line_length = text.chars().count();
+    let layout = crate::editor::injected_text::LineLayout::new(text, tab_size, []);
+    char_ranges_with(change, side, line_number, text.chars().count(), char_width, fill_line_break, |column| layout.text_x_at(column))
+}
+
+pub(super) fn char_ranges_with(change: &diff::LineRangeMapping, side: ZoneSide, line_number: usize, line_length: usize, char_width: f32, fill_line_break: bool, x_at: impl Fn(usize) -> f32) -> Vec<(f32, f32)> {
     if !fill_line_break && line_length == 0 {
         return Vec::new();
     }
-    let x = |column: usize| column_x(text, column.min(line_length), tab_size) * char_width;
+    let x = |column: usize| x_at(column.min(line_length)) * char_width;
     let mut ranges = Vec::new();
     for inner in change.inner_changes.iter().flatten() {
         let range = if side == ZoneSide::Modified { inner.modified } else { inner.original };
