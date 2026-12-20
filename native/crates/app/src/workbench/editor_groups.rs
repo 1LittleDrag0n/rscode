@@ -1615,6 +1615,7 @@ fn opposite(direction: Direction) -> Direction {
     }
 }
 
+mod editor_limit;
 mod locked_groups;
 mod part_state;
 

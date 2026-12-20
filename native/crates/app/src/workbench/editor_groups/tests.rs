@@ -67,6 +67,200 @@ fn groups(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (V
     })
 }
 
+fn limited_workbench<'a>(name: &str, limit: usize, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    let (dir, workbench, cx) = workbench_with(name, &[], cx);
+    workbench.update(cx, |workbench, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        for (key, value) in [("workbench.editor.limit.value", json!(limit)), ("workbench.editor.limit.enabled", json!(true))] {
+            workbench.update_configuration(&json!({ "target": 2, "key": key, "value": value }), cx).unwrap();
+        }
+    });
+    (dir, workbench, cx)
+}
+
+/// rscode#1158: both showTextDocument and vscode.open pass preview: false as pinned: true, not sticky.
+#[gpui::test]
+fn the_editor_limit_applies_to_files_opened_by_extensions(cx: &mut TestAppContext) {
+    for command in [false, true] {
+        let (dir, workbench, cx) = limited_workbench(if command { "limit-open" } else { "limit-show" }, 20, cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            for n in 1..=22 {
+                let path = dir.join(format!("{n}.txt"));
+                std::fs::write(&path, "text").unwrap();
+                let uri = crate::editor::uri_value("file", &path);
+                if command {
+                    workbench.api_open_editor(&[uri, json!([0, { "pinned": true }])], window, cx).unwrap();
+                } else {
+                    workbench.try_show_text_document(&uri, &json!({ "pinned": true }), window, cx).unwrap();
+                }
+            }
+            assert_eq!(workbench.editors.active().unwrap().document().name(), "22.txt");
+        });
+        let expected: Vec<_> = (3..=22).map(|n| format!("{n}.txt")).collect();
+        assert_eq!(groups(&workbench, cx), (vec![expected], 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// editorsObserver.test.ts: the least recently used editor across groups can belong to the active group.
+#[gpui::test]
+fn the_editor_limit_follows_activity_across_groups(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = limited_workbench("limit-across", 2, cx);
+    let open = |file: &str, column: usize, cx: &mut VisualTestContext| {
+        let path = dir.join(file);
+        std::fs::write(&path, "text").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.try_show_text_document(&crate::editor::uri_value("file", &path), &json!({ "position": column, "pinned": true }), window, cx).unwrap();
+        });
+    };
+    open("a.txt", 0, cx);
+    open("b.txt", 1, cx);
+    open("c.txt", 0, cx);
+    assert_eq!(groups(&workbench, cx), (vec![vec!["c.txt".to_string()], vec!["b.txt".to_string()]], 0));
+    open("d.txt", 0, cx);
+    assert_eq!(groups(&workbench, cx), (vec![vec!["c.txt".to_string(), "d.txt".to_string()]], 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editorsObserver.test.ts: reducing a per-group limit applies immediately to both groups.
+#[gpui::test]
+fn changing_the_editor_limit_trims_each_group_by_recency(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = limited_workbench("limit-each", 2, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_configuration(&json!({ "target": 2, "key": "workbench.editor.limit.perEditorGroup", "value": true }), cx).unwrap();
+        for (file, column) in [("a.txt", 0), ("b.txt", 0), ("a.txt", 1), ("b.txt", 1), ("a.txt", 0)] {
+            let path = dir.join(file);
+            std::fs::write(&path, "text").unwrap();
+            workbench.try_show_text_document(&crate::editor::uri_value("file", &path), &json!({ "position": column, "pinned": true }), window, cx).unwrap();
+        }
+    });
+    assert_eq!(groups(&workbench, cx).0, vec![vec!["a.txt", "b.txt"]; 2]);
+    workbench.update(cx, |workbench, cx| {
+        workbench.update_configuration(&json!({ "target": 2, "key": "workbench.editor.limit.value", "value": 1 }), cx).unwrap();
+    });
+    assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string()], vec!["b.txt".to_string()]], 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editorsObserver.test.ts: sticky and dirty editors stay open, but only dirty ones can opt out of the count.
+#[gpui::test]
+fn the_editor_limit_skips_sticky_and_dirty_editors(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = limited_workbench("limit-dirty", 3, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let open = |workbench: &mut Workbench, file: &str, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| {
+            let path = dir.join(file);
+            std::fs::write(&path, "text").unwrap();
+            workbench.open_file(path, true, window, cx);
+        };
+        open(workbench, "sticky.txt", window, cx);
+        workbench.editors.stick(0);
+        open(workbench, "dirty.txt", window, cx);
+        workbench.editors.active_mut().unwrap().type_text("unsaved ");
+        open(workbench, "clean.txt", window, cx);
+        open(workbench, "new.txt", window, cx);
+        let names = |w: &Workbench| w.editors.editors.iter().map(|tab| tab.document().name()).collect::<Vec<_>>();
+        assert_eq!(names(workbench), ["sticky.txt", "dirty.txt", "new.txt"]);
+        workbench.update_configuration(&json!({ "target": 2, "key": "workbench.editor.limit.excludeDirty", "value": true }), cx).unwrap();
+        open(workbench, "last.txt", window, cx);
+        assert_eq!(names(workbench), ["sticky.txt", "dirty.txt", "new.txt", "last.txt"]);
+        assert_eq!(workbench.editors.editors[1].document().lines[0], "unsaved text");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_disabled_or_nonpositive_editor_limit_leaves_tabs_open(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = limited_workbench("limit-zero", 0, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        for file in ["a.txt", "b.txt"] {
+            let path = dir.join(file);
+            std::fs::write(&path, "text").unwrap();
+            workbench.open_file(path, true, window, cx);
+        }
+        assert_eq!(workbench.editors.editors.len(), 2);
+        workbench.update_configuration(&json!({ "target": 2, "key": "workbench.editor.limit.enabled", "value": false }), cx).unwrap();
+        workbench.update_configuration(&json!({ "target": 2, "key": "workbench.editor.limit.value", "value": 1 }), cx).unwrap();
+        assert_eq!(workbench.editors.editors.len(), 2);
+        workbench.update_configuration(&json!({ "target": 2, "key": "workbench.editor.limit.enabled", "value": true }), cx).unwrap();
+        assert_eq!(workbench.editors.editors.len(), 1);
+        assert_eq!(workbench.editors.active().unwrap().document().name(), "b.txt");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_editor_limit_protects_scratchpads_and_running_terminals(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = limited_workbench("limit-scratchpad", 2, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let uri = json!({ "scheme": "untitled", "path": "/Interactive-1.interactive" });
+        let key = crate::notebook::uri_string(&uri);
+        workbench.host.notebooks.held.push(key.clone());
+        workbench.add_notebook(uri, crate::workbench::interactive::VIEW_TYPE, &json!({ "cells": [] }), false, cx);
+        workbench.show_notebook(&key, &json!({}), window, cx).unwrap();
+        let config = json!({ "name": "Ext", "isExtensionCustomPtyTerminal": true, "location": { "viewColumn": -1 } });
+        let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![json!("ext-1"), config] };
+        drop(workbench.handle_terminal_request(request, window, cx));
+        let protected = workbench.editors.editors.iter().map(|tab| tab.model_id).collect::<Vec<_>>();
+        assert_eq!(protected.len(), 2);
+        for file in ["a.txt", "b.txt"] {
+            let path = dir.join(file);
+            std::fs::write(&path, "text").unwrap();
+            workbench.open_file(path, true, window, cx);
+        }
+        assert_eq!(workbench.editors.editors.len(), 3, "both protected tabs count but the newly opened editor stays");
+        assert!(protected.iter().all(|id| workbench.editors.editors.iter().any(|tab| tab.model_id == *id)));
+        assert_eq!(workbench.editors.active().unwrap().document().name(), "b.txt");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_editor_limit_uses_restored_group_recency_before_the_next_open(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = limited_workbench("limit-restore", 3, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        for name in ["a.txt", "b.txt"] {
+            let path = dir.join(name);
+            std::fs::write(&path, "text").unwrap();
+            workbench.open_file(path, true, window, cx);
+        }
+    });
+    run(&workbench, "workbench.action.splitEditor", cx);
+    run(&workbench, "workbench.action.focusFirstEditorGroup", cx);
+    let saved = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("memento/workbench.parts.editor").unwrap().to_owned());
+    run(&workbench, "workbench.action.closeAllEditors", cx);
+    let storage = std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory()));
+    storage.lock().unwrap().set("memento/workbench.parts.editor", saved);
+    workbench.update(cx, |workbench, _| workbench.restore_workspace_state(storage));
+    assert_eq!(groups(&workbench, cx).1, 0);
+    let path = dir.join("c.txt");
+    std::fs::write(&path, "text").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path, true, window, cx));
+    assert_eq!(groups(&workbench, cx).0, vec![vec!["a.txt", "b.txt", "c.txt"]]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_editor_limit_can_close_a_side_by_side_editor_with_focus_in_its_secondary_side(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = limited_workbench("limit-secondary", 1, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let path = dir.join("primary.txt");
+        std::fs::write(&path, "text").unwrap();
+        workbench.open_file(path, true, window, cx);
+        let group = workbench.editors.id;
+        workbench.show_side_by_side(Path::new("//defaultsettings/settings.json"), window, cx);
+        let side = workbench.editors.side_group().unwrap();
+        workbench.activate_group(side);
+        let args = [json!({ "id": "ext" }), json!("h1"), json!("preview"), json!({ "title": "Preview" }), json!({ "viewColumn": 0, "preserveFocus": true })];
+        drop(workbench.handle_webview_request("$createWebviewPanel", &args, window, cx));
+        assert_eq!(workbench.editors.id, group);
+        assert!(workbench.editors.group(side).is_none());
+        assert_eq!(workbench.editors.editors.len(), 1);
+        assert!(workbench.shows_webview(workbench.editors.active_tab().unwrap()));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn closing_an_already_closed_tab_in_an_empty_group_is_a_no_op(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("close-twice", &["a.txt"], cx);

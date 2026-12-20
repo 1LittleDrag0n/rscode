@@ -152,9 +152,14 @@ impl Workbench {
             self.restore_group(leaf);
         }
         let stored_mru: Vec<u32> = state["mostRecentActiveGroups"].as_array().into_iter().flatten().filter_map(|group| group.as_u64()).map(|group| group as u32).collect();
+        // shortcut: without the interleaved `editors.mru` storage key, use editorsObserver.ts `loadState`'s
+        // fallback, replaying each group's MRU from the least recently active group to the most recent.
         for stored in stored_mru.iter().rev() {
             if let Some(index) = leaves.iter().position(|leaf| leaf["id"].as_u64() == Some(*stored as u64)) {
                 self.activate_group(ids[index]);
+                if stored_mru.len() > 1 {
+                    self.editors.restore_group_recency();
+                }
             }
         }
     }
@@ -208,7 +213,8 @@ impl Workbench {
         for index in mru.into_iter().rev() {
             self.editors.activate(index);
         }
-        // A restored group locks as stored, not by `workbench.editor.autoLockGroups`.
+        // EditorsObserver starts listening for opens after restoration. A restored group locks as stored.
+        self.editors.opened_editor = None;
         self.editors.opened_first_editor = None;
         if group["locked"] == true {
             self.editors.locked.insert(self.editors.id);

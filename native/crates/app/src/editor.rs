@@ -823,6 +823,8 @@ pub struct OpenEditor {
     pub sticky: bool,
     /// The `$model<N>` id the text model gets, so the extension host sees a new editor per opened model.
     pub model_id: u32,
+    /// Activation order across all groups (`editorsObserver.ts`), independent of tab and group order.
+    pub last_active: u64,
     /// The cursors' selections, the primary one first (`CursorCollection`).
     pub selections: Vec<Selection>,
     pub cursor_changed: bool,
@@ -945,7 +947,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, shaped_lines: RefCell::default(), text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, last_active: 0, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, shaped_lines: RefCell::default(), text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor
@@ -1113,6 +1115,9 @@ pub struct EditorGroup {
     pub view_states: view_state::ViewStates,
     /// The locked groups (editorGroupModel.ts `locked`).
     pub locked: HashSet<u32>,
+    /// The last EDITOR_OPEN (group, tab) since the workbench synchronized the editors.
+    pub opened_editor: Option<(u32, u32)>,
+    activation_order: u64,
     /// The group whose first editor just opened, which `workbench.editor.autoLockGroups` may lock.
     pub opened_first_editor: Option<u32>,
     /// `workbench.editor.enablePreview` is off: editorGroupView.ts `openEditor` pins every editor it opens.
@@ -1450,7 +1455,8 @@ impl EditorGroup {
     /// `replaceEditors`: the editor at `index` shows `model`, in the old editor's place in the tabs and the recency order.
     pub fn replace_model(&mut self, index: usize, model: SharedModel) {
         self.next_model_id += 1;
-        let editor = OpenEditor::of_model(model, self.editors[index].preview, self.next_model_id);
+        let mut editor = OpenEditor::of_model(model, self.editors[index].preview, self.next_model_id);
+        editor.last_active = self.editors[index].last_active;
         let (old, new) = (self.editors[index].model_id, editor.model_id);
         let shown = self.recent.first().copied();
         self.recent.iter_mut().filter(|id| **id == old).for_each(|id| *id = new);
@@ -1642,9 +1648,12 @@ impl EditorGroup {
         self.next_group_id += 1;
         let id = self.next_group_id;
         let mut group = GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false, diff_part_width: Rc::default() };
-        if let Some(copy) = copy_active.then(|| self.copy_active()).flatten() {
+        if let Some(mut copy) = copy_active.then(|| self.copy_active()).flatten() {
             let source = self.active_tab().expect("copied from the active tab").model_id;
             self.copy_side_by_side(source, copy.model_id);
+            self.activation_order += 1;
+            copy.last_active = self.activation_order;
+            self.opened_editor = Some((id, copy.model_id));
             group.recent.push(copy.model_id);
             group.editors.push(copy);
             self.opened_first_editor = Some(id);
@@ -1870,6 +1879,9 @@ impl EditorGroup {
             }
         };
         self.activate(index);
+        if !is_panel_group(self.id) && !self.is_side_group(self.id) {
+            self.opened_editor = Some((self.id, self.editors[index].model_id));
+        }
         if self.editors.len() == 1 {
             self.opened_first_editor = Some(self.id);
         }
@@ -1892,12 +1904,37 @@ impl EditorGroup {
         let index = self.open_index(false);
         let id = editor.model_id;
         self.editors.insert(index, editor);
+        self.opened_editor = Some((self.id, id));
         if self.recent.is_empty() {
             self.activate(index);
             self.opened_first_editor = Some(self.id);
         } else {
             self.recent.insert(1, id);
+            self.mark_recent(index);
         }
+    }
+
+    /// Group activation also promotes its selected editor. Observe it at the workbench notification,
+    /// not in `activate_group`, since drawing an inactive group temporarily swaps it in too.
+    pub fn record_active_tab(&mut self) {
+        if let Some(index) = self.active_index() {
+            self.mark_recent(index);
+        }
+    }
+
+    /// Replay the restored group's editors oldest first, keeping the order from its own `mru`.
+    pub fn restore_group_recency(&mut self) {
+        let mut tabs: Vec<_> = self.editors.iter_mut().collect();
+        tabs.sort_unstable_by_key(|tab| tab.last_active);
+        for tab in tabs {
+            self.activation_order += 1;
+            tab.last_active = self.activation_order;
+        }
+    }
+
+    fn mark_recent(&mut self, index: usize) {
+        self.activation_order += 1;
+        self.editors[index].last_active = self.activation_order;
     }
 
     /// editorGroupModel.ts `setEditorActive`: an editor the group does not have changes nothing. A click or key can
@@ -1908,6 +1945,7 @@ impl EditorGroup {
         let shown = self.recent.first().copied();
         self.recent.retain(|recent| *recent != id);
         self.recent.insert(0, id);
+        self.mark_recent(index);
         self.shown_model_changed(shown);
     }
 
