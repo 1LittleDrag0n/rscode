@@ -753,7 +753,8 @@ impl Workbench {
             context.insert("breadcrumbsPossible".into(), json!(breadcrumbs_possible));
             context.insert("breadcrumbsVisible".into(), json!(self.breadcrumbs_visible(editor)));
             context.insert("breadcrumbsActive".into(), json!(self.breadcrumbs_active(window)));
-            context.insert("breadcrumbsHasSymbols".into(), json!(breadcrumbs_possible && !self.breadcrumb_symbols(editor).is_empty()));
+            // The merge result's path is navigable without adding outline work to key dispatch.
+            context.insert("breadcrumbsHasSymbols".into(), json!(breadcrumbs_possible && self.editors.active_merge().is_none() && !self.breadcrumb_symbols(editor).is_empty()));
             let pane = match editor.document().scheme.as_str() {
                 _ if self.playground_active() => "workbench.editor.walkThroughPart",
                 super::welcome_page::WALKTHROUGH_SCHEME => "gettingStartedPage",
