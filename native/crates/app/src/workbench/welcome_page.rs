@@ -1388,7 +1388,7 @@ impl Workbench {
         }
         let (html, roots, checked_on) = self.media_html(&media);
         let events = self.welcome_webview_events(window, cx);
-        let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
+        let pre = webview::pre_dir(&self.app_root);
         let mut webview = Webview::new(window, WEBVIEW_ID, WEBVIEW_ORIGIN, "", pre, webview::file_roots(&roots), events);
         let label = self.color_themes.iter().find(|entry| entry.settings_id == self.theme.settings_id).map_or(self.theme.settings_id.clone(), |entry| entry.label.clone());
         webview.send("styles", webview::theme_data(&self.theme, &label, &self.setting("editor"), self.setting("accessibility.underlineLinks") == true, self.is_motion_reduced()));

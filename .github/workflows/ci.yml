@@ -151,6 +151,10 @@ jobs:
         with:
           rust-cache-job: test
           upstream-mode: tests
+      # The checks job has no VS Code checkout. Require the host page here so the test cannot skip.
+      - run: |
+          test -f upstream/src/vs/workbench/contrib/webview/browser/pre/index.html
+          bun test port/tools/build/webview-paste.test.ts
       - name: cargo test
         working-directory: native
         # The dialog, keyboard and system-wide keybinding tests open X11 windows; GPUI's headless renderer uses Mesa's Vulkan.

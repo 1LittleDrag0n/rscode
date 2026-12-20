@@ -540,7 +540,7 @@ impl Workbench {
             return;
         }
         let events = self.webview_events(window, cx);
-        let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
+        let pre = webview::pre_dir(&self.app_root);
         let styles = self.webview_styles();
         let panel = self.webview_panel_mut(handle).expect("a shown panel");
         let mut webview = Webview::new_element(window, cx, &panel.handle, &panel.origin, &panel.extension_id, pre, local_resource_roots(&panel.content_options), events);
@@ -929,8 +929,8 @@ impl Workbench {
     /// webview.contribution.ts `overrideCommandForWebview`: Cut, Copy, Paste, Undo, Redo and Select All run in the page
     /// of the webview whose context menu ran them, else of the webview that has the keyboard (`activeWebview.isFocused`:
     /// a panel, a custom editor, a webview view, an editor inset or a notebook's back layer).
-    /// index.html prevents these keys but Select All's in the page (`handleInnerKeydown` with `onElectron`) and forwards
-    /// them as `did-keydown`, so a key reaches the page only through here.
+    /// index.html `handleInnerKeydown` prevents these keys except Select All and forwards them as `did-keydown`.
+    /// On Windows the host page leaves paste shortcuts to WebView2.
     /// shortcut: a custom menu's item (`action-menu-item`) with the focus does not count as the active webview editor's.
     pub(super) fn run_in_webview(&mut self, command: &str, args: &[Value]) -> bool {
         let webview = if args.first().is_some_and(|arg| arg.get("webview").is_some()) {

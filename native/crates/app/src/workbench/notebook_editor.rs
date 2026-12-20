@@ -359,7 +359,7 @@ impl Workbench {
     /// backLayerWebView.ts `createWebview`: the host page with the notebook content as its html.
     fn create_back_layer(&mut self, tab: u32, notebook: &str, window: &mut Window, cx: &mut Context<Self>) -> BackLayer {
         let events = self.webview_events(window, cx);
-        let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
+        let pre = crate::webview::pre_dir(&self.app_root);
         let model = self.host.notebooks.model(notebook).expect("an active notebook editor shows an open notebook");
         let extensions = webview_extensions(&self.extensions);
         let renderers = renderers::renderers(&extensions);
