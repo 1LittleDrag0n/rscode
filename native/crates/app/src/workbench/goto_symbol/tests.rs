@@ -88,6 +88,27 @@ fn one_definition_moves_the_cursor_and_none_shows_a_message(cx: &mut TestAppCont
     workbench.read_with(cx, |workbench, _| assert!(workbench.editor_message_visible()));
 }
 
+/// rscode#1150: a definition in a content provider's document (`jar:` of the Kotlin server) opens once the host gives
+/// its text, as `ITextModelService.createModelReference` resolves it, at the definition.
+#[gpui::test]
+fn a_definition_in_a_content_provider_document_opens_with_its_text(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, _dir) = open(cx, "provider", "foo\nbar foo\n");
+    let uri = json!({ "scheme": "jar", "path": "/libs/stdlib-sources.jar!/kotlin/io/Console.kt" });
+    let target = json!({ "uri": uri, "range": { "startLineNumber": 2, "startColumn": 5, "endLineNumber": 2, "endColumn": 12 } });
+    run(&workbench, cx, "editor.action.revealDefinition");
+    answer(&receiver, "$provideDefinition", json!([target]), cx);
+    let asked = receiver.try_iter().find(|message| message.method == "resolveTextContent").expect("asked the host for the text");
+    assert_eq!(asked.args, [uri]);
+    let _ = asked.reply.expect("a call").send(Ok(json!("package kotlin.io\nfun println() {}\n")));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        assert!(editor.document().is("jar", Path::new("/libs/stdlib-sources.jar!/kotlin/io/Console.kt")));
+        assert_eq!(editor.document().lines[1], "fun println() {}");
+        assert_eq!(editor.selection().head, Position::new(1, 4));
+    });
+}
+
 /// goToCommands.ts `_openReference` with `openToSide`, and referencesController.ts `openReference` from the peek
 /// (Cmd+Enter): both open the result in SIDE_GROUP, a new group beside the active one.
 #[gpui::test]
