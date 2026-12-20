@@ -113,7 +113,7 @@ impl ScmFrameConfig {
 
 /// listView.ts `reveal` for a variable-height list: the scroll top that brings `[top, top + height)` into view at the
 /// nearest edge, or `None` when already in view.
-fn reveal_offset(top: f32, height: f32, total_height: f32, viewport: f32, scroll_top: f32) -> Option<f32> {
+pub(super) fn reveal_offset(top: f32, height: f32, total_height: f32, viewport: f32, scroll_top: f32) -> Option<f32> {
     let target = match (top < scroll_top, top + height > scroll_top + viewport) {
         (false, false) => return None,
         (true, _) => top,
@@ -317,7 +317,7 @@ impl Workbench {
             && let Some(index) = self.editors.models.iter().position(|model| model.document().is(&scheme, &path))
         {
             self.editors.models.remove(index);
-            self.editors_changed(cx);
+            self.send_host_changes();
         }
         if method == "$unregisterSourceControl"
             && let Some(handle) = handle
@@ -339,7 +339,7 @@ impl Workbench {
             let document = TextDocument::from_text(scheme, &path, "", "utf8".into(), Some("scminput"), &self.languages, &self.settings.lock().unwrap());
             self.editors.open_model(document);
             self.scm.input_models.insert(handle, (scheme.to_string(), path));
-            self.editors_changed(cx);
+            self.send_host_changes();
         }
         self.add_scm_repository_view(handle, cx);
         self.restore_scm_input(handle, cx);
@@ -461,11 +461,27 @@ impl Workbench {
         self.scm.previous_state = Some(PreviousState { all: strings("all"), visible });
     }
 
-    /// `extensionService.onWillStop`: the shown repositories are kept for the extension host's next repositories.
+    /// `extensionService.onWillStop`: the shown repositories are kept for the extension host's next repositories,
+    /// while per-session provider handles and view state are reset so restarted handles starting from 0 register cleanly.
     pub(super) fn scm_extension_host_stopping(&mut self) {
         self.store_scm_view_state();
         self.scm.finished_loading = false;
+        self.scm.finish_loading = None;
+        self.scm.did_select_repository = false;
         self.scm.visible.clear();
+        self.scm.focused = None;
+        self.scm.active = None;
+        self.scm.shown_input = None;
+        self.scm.selected = None;
+        self.scm.collapsed.clear();
+        self.scm.collapsed_folders.clear();
+        self.scm.collapsed_repositories.clear();
+        self.scm.revealed_repositories.clear();
+        self.scm.row_cache.borrow_mut().retain(|_, _| false);
+        self.scm.repositories.clear_session_state();
+        for (_, (scheme, path)) in self.scm.input_models.drain() {
+            self.editors.models.retain(|model| !model.document().is(&scheme, &path));
+        }
     }
 
     /// scmViewService.ts `eventuallyFinishLoading` (`@debounce(5000)`): `didFinishLoadingRepositories` turns true 5 s
@@ -746,7 +762,7 @@ impl Workbench {
     }
 
     /// activity.ts `_updateStatusBar`: the active repository's `statusBarCommands` as `status.scm.<index>` entries.
-    fn refresh_scm_status_entries(&mut self) {
+    pub(super) fn refresh_scm_status_entries(&mut self) {
         self.status_entries.retain(|entry| !entry.entry_id.starts_with("status.scm."));
         let Some(provider) = self.active_scm_provider() else { return };
         let root = provider.root_uri["path"].as_str().map(|path| path.rsplit('/').next().unwrap_or_default().to_string());

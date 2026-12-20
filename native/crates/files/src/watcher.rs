@@ -189,6 +189,67 @@ impl FileChangesSubscription {
         }
         watches.lock().unwrap().values().any(|watch| watch.registered && watch.recursive && watch.covers(&real).as_deref() == Some(path))
     }
+
+    /// baseWatcher.ts `doMonitorWithExistingWatcher` and nodejsWatcherLib.ts `doWatchWithExistingWatcher`:
+    /// whether a live recursive workspace watch already delivers events for an uncorrelated flat watch on `path`
+    /// (a regular file, an existing directory whose direct children are not excluded, or a missing path whose
+    /// nearest existing ancestor is a directory under the watch and which is not excluded).
+    pub fn covers_flat(&self, path: &Path) -> bool {
+        let Some(changes) = self.changes.upgrade() else { return false };
+        let Some(watches) = changes.lock().unwrap().workspace.upgrade() else { return false };
+        let (resolved, check_children) = match std::fs::canonicalize(path) {
+            Ok(real) if real.is_file() => (real, false),
+            Ok(real) if real.is_dir() => (real, true),
+            Ok(_) => return false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // A broken symlink exists on disk and may point outside the workspace.
+                if std::fs::symlink_metadata(path).is_ok() {
+                    return false;
+                }
+                let Some(resolved) = resolve_missing_path(path) else { return false };
+                (resolved, true)
+            }
+            Err(_) => return false,
+        };
+        let child_probe = check_children.then(|| resolved.join("\0"));
+        watches.lock().unwrap().values().any(|watch| {
+            watch.registered
+                && watch.recursive
+                && watch.covers(&resolved).as_deref() == Some(path)
+                && child_probe.as_ref().is_none_or(|probe| watch.covers(probe).is_some())
+        })
+    }
+}
+
+/// Resolves a missing path by canonicalizing its nearest existing directory ancestor and reattaching the missing
+/// suffix. Returns `None` if an intermediate component is a broken symlink, cannot be stat'ed (other than `NotFound`),
+/// or if the nearest existing ancestor is not a directory.
+fn resolve_missing_path(path: &Path) -> Option<PathBuf> {
+    let mut suffix = Vec::new();
+    let mut current = path;
+    loop {
+        let name = current.file_name()?;
+        suffix.push(name);
+        current = current.parent()?;
+        match std::fs::canonicalize(current) {
+            Ok(real_ancestor) => {
+                if !real_ancestor.is_dir() {
+                    return None;
+                }
+                let mut resolved = real_ancestor;
+                for component in suffix.into_iter().rev() {
+                    resolved.push(component);
+                }
+                return Some(resolved);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if std::fs::symlink_metadata(current).is_ok() {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 impl Drop for FileChangesSubscription {
@@ -1582,6 +1643,71 @@ mod tests {
         replacement.unwatch(2);
         assert!(!subscription.covers_file(&file));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn covers_flat_reuses_workspace_watch_for_git_dirs_and_missing_worktrees() {
+        let dir = std::env::temp_dir().join(format!("files-watch-covers-flat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let workspace = dir.join("workspace");
+        let dot_git = workspace.join("repo/.git");
+        let worktrees = dot_git.join("worktrees");
+        let head = dot_git.join("HEAD");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&dot_git).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(&head, "ref: refs/heads/main\n").unwrap();
+
+        let changes = FileChanges::default();
+        let subscription = changes.subscribe(|_| {});
+
+        // Default VS Code excludes only exclude `.git/objects/**` and `.git/subtree-cache/**`, not `.git` itself.
+        let mut window = Watcher::new(|_| {}).unwrap();
+        window.watch(1, &workspace, true, &["**/.git/objects/**".into(), "**/.git/subtree-cache/**".into()]).unwrap();
+        changes.set_workspace_watcher(&window);
+        assert!(subscription.covers_flat(&dot_git));
+        assert!(subscription.covers_flat(&worktrees));
+        assert!(subscription.covers_flat(&head));
+        assert!(!subscription.covers_flat(&outside));
+        assert!(!subscription.covers_flat(&outside.join("missing")));
+        assert!(!subscription.covers_flat(&head.join("child")));
+        #[cfg(unix)]
+        {
+            let link_outside = workspace.join("link-outside");
+            let broken_link = workspace.join("broken-link");
+            std::os::unix::fs::symlink(&outside, &link_outside).unwrap();
+            std::os::unix::fs::symlink(dir.join("nowhere"), &broken_link).unwrap();
+            assert!(!subscription.covers_flat(&link_outside));
+            assert!(!subscription.covers_flat(&link_outside.join("missing")));
+            assert!(!subscription.covers_flat(&broken_link));
+            assert!(!subscription.covers_flat(&broken_link.join("missing")));
+        }
+
+        // Excluding `**/.git/**` excludes both `.git` direct children and `.git/worktrees`.
+        let mut exclude_git = Watcher::new(|_| {}).unwrap();
+        exclude_git.watch(2, &workspace, true, &["**/.git/**".into()]).unwrap();
+        changes.set_workspace_watcher(&exclude_git);
+        assert!(!subscription.covers_flat(&dot_git));
+        assert!(!subscription.covers_flat(&worktrees));
+        assert!(!subscription.covers_flat(&head));
+
+        // Excluding `**/.git/*` excludes direct children of `.git` even though `.git` itself does not match.
+        let mut exclude_git_children = Watcher::new(|_| {}).unwrap();
+        exclude_git_children.watch(3, &workspace, true, &["**/.git/*".into()]).unwrap();
+        changes.set_workspace_watcher(&exclude_git_children);
+        assert!(!subscription.covers_flat(&dot_git));
+        assert!(!subscription.covers_flat(&worktrees));
+
+        // Excluding only `**/.git/worktrees/**` leaves `.git` covered but not `.git/worktrees`.
+        let mut exclude_worktrees = Watcher::new(|_| {}).unwrap();
+        exclude_worktrees.watch(4, &workspace, true, &["**/.git/worktrees/**".into()]).unwrap();
+        changes.set_workspace_watcher(&exclude_worktrees);
+        assert!(subscription.covers_flat(&dot_git));
+        assert!(!subscription.covers_flat(&worktrees));
+
+        exclude_worktrees.unwatch(4);
+        assert!(!subscription.covers_flat(&dot_git));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
