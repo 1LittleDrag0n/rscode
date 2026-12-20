@@ -28,6 +28,7 @@ icu_datetime = { version = "2.4", default-features = false, features = ["compile
 icu_locale_core = "2"
 # Share the Local History formatter across threads.
 icu_provider = { version = "2.4", default-features = false, features = ["sync"] }
+icu_properties = "2"
 icu_segmenter = "2"
 ttf-parser = "0.25"
 wuff = "0.2"

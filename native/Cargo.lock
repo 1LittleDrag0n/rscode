@@ -280,6 +280,7 @@ dependencies = [
  "icu_datetime",
  "icu_locale_core",
  "icu_normalizer",
+ "icu_properties",
  "icu_provider",
  "icu_segmenter",
  "image",
