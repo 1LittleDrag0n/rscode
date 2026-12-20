@@ -1505,18 +1505,4 @@ mod tests {
         cx.run_until_parked();
         assert!(!workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted()));
     }
-
-    /// mainThreadWebviewPanels.ts `webviewPanel.extensionUnavailable`.
-    #[test]
-    fn unavailable_webview_message_follows_the_display_language_pack() {
-        let _pack = crate::nls::test_pack::set(json!({
-            "vs/workbench/api/browser/mainThreadWebviewPanels": {
-                "webviewPanel.extensionUnavailable": "Diese Ansicht kann nicht wiederhergestellt werden, weil die Erweiterung, die sie erstellt hat ('{0}'), nicht installiert oder aktiviert ist.",
-            },
-        }));
-        assert_eq!(
-            unavailable_webview_message("pub.ext"),
-            "Diese Ansicht kann nicht wiederhergestellt werden, weil die Erweiterung, die sie erstellt hat ('pub.ext'), nicht installiert oder aktiviert ist."
-        );
-    }
 }

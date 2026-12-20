@@ -448,42 +448,4 @@ mod tests {
         rows(&mut cache, (1, 2), &rows_key(1, false, "path", root));
         assert_eq!(builds.get(), 7);
     }
-
-    /// Time per frame of the rows of 24 repositories with 60 changes each, built every frame as before and as the
-    /// cache serves them now. `cargo gc test -p app --release scm_tree::tests::bench -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "a measurement, not a check"]
-    fn bench_rows_per_frame() {
-        let groups: Vec<Vec<Resource>> = (0..24)
-            .map(|repo| {
-                let names: Vec<String> = (0..60).map(|file| format!("pkg{}/src/mod{}/file{}.rs", file % 7, file % 5, (file * 7919 + repo) % 1000)).collect();
-                resources(&names.iter().map(String::as_str).collect::<Vec<_>>())
-            })
-            .collect();
-        let root = Path::new("/r");
-        let frames = 200;
-        let collapsed = |_: &Path| false;
-        for (label, tree) in [("list", false), ("tree", true)] {
-            let time = std::time::Instant::now();
-            let mut rows = 0;
-            for _ in 0..frames {
-                for group in &groups {
-                    let built = if tree { tree_rows(root, &group.iter().map(resource_path).collect::<Vec<_>>(), true, &collapsed) } else { list_rows(group, "path") };
-                    rows += built.len();
-                }
-            }
-            let before = time.elapsed() / frames;
-            let mut cache = RowCache::default();
-            let time = std::time::Instant::now();
-            for _ in 0..frames {
-                for (index, group) in groups.iter().enumerate() {
-                    let key = rows_key(1, tree, if tree { "" } else { "path" }, if tree { root } else { Path::new("") });
-                    let cached = cache.rows((1, index as u64), &key, || if tree { tree_rows(root, &group.iter().map(resource_path).collect::<Vec<_>>(), true, &collapsed) } else { list_rows(group, "path") });
-                    rows += visible_rows(&cached, &collapsed).count();
-                }
-            }
-            let after = time.elapsed() / frames;
-            println!("{label}: {before:?} per frame built every frame, {after:?} from the cache ({rows} rows counted)");
-        }
-    }
 }

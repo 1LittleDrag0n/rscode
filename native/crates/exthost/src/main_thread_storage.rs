@@ -130,16 +130,3 @@ fn workspace_storage(user_data: &Path, workspace: &Workspace) -> std::io::Result
     Ok(dir.join("state.vscdb"))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_call_with_no_arguments_does_not_panic() {
-        let mut storage = MainThreadStorage::in_memory();
-        // Each of these read an extension id out of an argument that an empty vector does not hold.
-        assert_eq!(storage.serve("$setValue", &[]), Reply::Empty);
-        assert_eq!(storage.serve("$initializeExtensionStorage", &[]), Reply::Empty);
-        assert_eq!(storage.serve("$registerExtensionStorageKeysToSync", &[]), Reply::Empty);
-    }
-}

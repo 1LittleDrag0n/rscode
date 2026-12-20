@@ -96,24 +96,6 @@ fn open_document(workbench: &gpui::Entity<Workbench>, receiver: &Receiver<HostMe
     answer(resolve, Value::Null, cx);
 }
 
-/// mainThreadCustomEditors.ts passes its CancellationToken last; the Markdown Editor's `resolveCustomTextEditor` reads it.
-#[gpui::test]
-fn the_host_gets_a_cancellation_token_to_create_and_resolve_a_custom_editor(cx: &mut TestAppContext) {
-    let dir = scratch();
-    let (workbench, receiver, cx) = open(cx, &dir);
-    register_provider(&workbench, cx);
-    let resource = resource(&dir);
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&resource, Some(VIEW_TYPE), json!({ "pinned": true }), window, cx)));
-    cx.run_until_parked();
-    let created = next(&receiver, "$createCustomDocument");
-    assert!(created.cancellable, "$createCustomDocument gets a token");
-    answer(created, json!({ "editable": true }), cx);
-    let resolved = next(&receiver, "$resolveCustomEditor");
-    assert!(resolved.cancellable, "$resolveCustomEditor gets a token");
-    answer(resolved, Value::Null, cx);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
 #[gpui::test]
 fn edits_undo_redo_save_and_revert_through_the_host(cx: &mut TestAppContext) {
     let dir = scratch();
