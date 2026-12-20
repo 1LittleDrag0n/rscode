@@ -8,7 +8,8 @@
     "email": "rokartur@icloud.com",
     "description": "Independent developer who builds and maintains RSCode, a Rust port of Visual Studio Code.",
     "webpageUrl": {
-      "url": "https://github.com/rokartur"
+      "url": "https://github.com/rokartur",
+      "wellKnown": "https://github.com/rokartur/rscode/blob/main/.well-known/funding-manifest-urls"
     }
   },
   "projects": [
@@ -21,7 +22,8 @@
         "wellKnown": "https://rscode.app/.well-known/funding-manifest-urls"
       },
       "repositoryUrl": {
-        "url": "https://github.com/rokartur/rscode"
+        "url": "https://github.com/rokartur/rscode",
+        "wellKnown": "https://github.com/rokartur/rscode/blob/main/.well-known/funding-manifest-urls"
       },
       "licenses": ["spdx:Apache-2.0"],
       "tags": ["code-editor", "developer-tools", "ide", "rust", "vscode", "desktop"]

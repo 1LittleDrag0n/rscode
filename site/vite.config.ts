@@ -11,16 +11,17 @@ import { origin, publicPaths, sitemap } from "./src/seo.ts";
 const publicDir = brandingFiles();
 copyFileSync("install.py", `${publicDir}/install`);
 copyFileSync("install.py", `${publicDir}/install.py`);
+copyFileSync("../funding.json", `${publicDir}/funding.json`);
 writeFileSync(
   `${publicDir}/robots.txt`,
   `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`,
 );
 writeFileSync(`${publicDir}/sitemap.xml`, sitemap());
-// FLOSS/Fund proves the manifest on GitHub belongs to rscode.app (funding.json, projects[].webpageUrl.wellKnown).
+// FLOSS/Fund proves the manifest on GitHub and the one on rscode.app belong to rscode.app (funding.json, projects[].webpageUrl.wellKnown).
 mkdirSync(`${publicDir}/.well-known`, { recursive: true });
 writeFileSync(
   `${publicDir}/.well-known/funding-manifest-urls`,
-  "https://github.com/rokartur/rscode/blob/main/funding.json\n",
+  "https://rscode.app/funding.json\nhttps://github.com/rokartur/rscode/blob/main/funding.json\n",
 );
 export default defineConfig({
   publicDir,
