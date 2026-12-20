@@ -27,9 +27,9 @@
 ## Coverage
 
 <!-- coverage:start -->
-![654 of 680 items done. 416 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
+![654 of 681 items done. 416 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
 
-The [ledger](port/ledger.md) tracks 442 parts and 238 milestone tasks. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
+The [ledger](port/ledger.md) tracks 442 parts and 239 milestone tasks. 1 work item is still open: 1 for Windows. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
 
 <details><summary>26 parts with open gaps · Area and milestone details</summary>
 
@@ -79,8 +79,8 @@ Each part counts once, even when several issues describe its gaps.
 
 **Milestone tasks**
 
+- M24 Windows · 36 of 37 done
 - M23 Linux · 37 of 37 done
-- M24 Windows · 36 of 36 done
 - M21 uplift · 54 of 54 done
 - M29 uplift · 72 of 72 done
 - M33 uplift · 39 of 39 done
