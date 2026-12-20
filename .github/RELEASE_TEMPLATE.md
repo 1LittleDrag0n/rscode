@@ -13,7 +13,8 @@
 
 | Package | x64 | ARM64 |
 |---|---|---|
-| Windows installer | [x64]({{assets}}/RSCodeUserSetup-x64-{{version}}.exe) | [ARM64]({{assets}}/RSCodeUserSetup-arm64-{{version}}.exe) |
+| Windows user installer | [x64]({{assets}}/RSCodeUserSetup-x64-{{version}}.exe) | [ARM64]({{assets}}/RSCodeUserSetup-arm64-{{version}}.exe) |
+| Windows all-users installer | [x64]({{assets}}/RSCodeSystemSetup-x64-{{version}}.exe) | — |
 | Windows portable ZIP | [x64]({{assets}}/RSCode-{{version}}-win32-x64.zip) | [ARM64]({{assets}}/RSCode-{{version}}-win32-arm64.zip) |
 | macOS DMG | [Intel]({{assets}}/RSCode-{{version}}-darwin-x64.dmg) | [Apple silicon]({{assets}}/RSCode-{{version}}-darwin-arm64.dmg) |
 | macOS ZIP | [Intel]({{assets}}/RSCode-{{version}}-darwin-x64.zip) | [Apple silicon]({{assets}}/RSCode-{{version}}-darwin-arm64.zip) |
