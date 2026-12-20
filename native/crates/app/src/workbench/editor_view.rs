@@ -43,6 +43,7 @@ use serde_json::{Value, json};
 use font_info::EditorFont;
 
 use super::Workbench;
+use super::editor_groups::TabBar;
 use super::minimap_view::minimap_info;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
 use super::terminal_editor::TERMINAL_EDITOR_SCHEME;
@@ -550,6 +551,15 @@ impl Workbench {
         self.setting("workbench.experimental.modernUI") == false
     }
 
+    /// The tab bar of a row of tabs: the pinned tabs' or the others' with two bars, else the one bar.
+    pub(super) fn tab_bar(&self, upper: bool, wrapped: bool) -> TabBar {
+        match (wrapped, upper) {
+            (false, true) => TabBar::Pinned,
+            (false, false) if self.two_tab_bars() => TabBar::Unpinned,
+            _ => TabBar::All,
+        }
+    }
+
     /// multiRowEditorTabsControl.ts `two-tab-bars`: `workbench.editor.pinnedTabsOnSeparateRow` with both sticky and
     /// other tabs in the group.
     fn two_tab_bars(&self) -> bool {
@@ -689,6 +699,7 @@ impl Workbench {
         let model_id = editor.model_id;
         let upper = matches!(row, TabRow::Upper { .. });
         let wrapped = matches!(row, TabRow::Upper { wrapped: true, .. } | TabRow::Main { wrapped: true, .. });
+        let bar = self.tab_bar(upper, wrapped);
         // tabs.css: a pill's 24px content sits in the tab's transparent border-block, 4px above it, 6px in the pinned
         // tabs' own bar and 2px in the bar below it (`two-tab-bars`).
         let pill_top = (!self.connected_editor_tabs()).then(|| match row {
@@ -864,7 +875,7 @@ impl Workbench {
             })
             .children(lock)
             .children(badge)
-            .map(|tab| self.tab_drag_and_drop(tab, self.editors.id, index, cx))
+            .map(|tab| self.tab_drag_and_drop(tab, self.editors.id, bar, index, cx))
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                 // Enter or Space on the focused tab opens its editor with the focus.
                 if event.is_keyboard() {
@@ -909,12 +920,13 @@ impl Workbench {
                 };
                 tab.child(div().absolute().top(px(close_top)).right(px(close_right)).when(!(active || dirty || sticky || close_focused), |close| close.opacity(0.).group_hover(tab_group.clone(), |close| close.opacity(1.))).child(close))
             });
+        let drop_line = self.tab_drop_end_line(self.editors.id, bar, index, cx);
         let slot = || match (sticky_sizing, sizing) {
             (None, tab_scroll::TabWidth::Shrink) => div().h_full().flex_initial().min_w(px(80.)),
             _ => div().h_full().flex_none(),
         };
         if !active || pill {
-            return slot().child(tab);
+            return slot().relative().child(tab).children(drop_line);
         }
         // connectedEditorTabs.css: an active tab in the upper bar is not connected to the editor, only a 24px fill inset 2px.
         // multiEditorTabsControl.ts `--tab-border-bottom-color`: the theme's active border, the connected surface where it
@@ -931,7 +943,7 @@ impl Workbench {
                 .bg(editor_background)
                 .when_some(strokes.custom_active_border_top, |fill, color| fill.border_t_1().border_color(color))
                 .when_some(active_border, |fill, color| fill.child(div().absolute().bottom_0().left(px(4.)).right(px(4.)).h(px(1.)).bg(color)));
-            return slot().relative().child(fill).child(tab);
+            return slot().relative().child(fill).child(tab).children(drop_line);
         }
         // The fill starts in the part's top border row; its caps and shoulders are cornerRadius-medium plus the stroke.
         // connectedEditorTabs.css `--modern-ui-connected-tab-active-background`, its hover variant while hovered.
@@ -947,7 +959,7 @@ impl Workbench {
         let square_corner = first && self.compact_density();
         // connectedTabClipping.ts: a fill scrolled almost out of the bar is not drawn.
         if clip.hidden {
-            return slot().child(tab);
+            return slot().relative().child(tab).children(drop_line);
         }
         // A fill cut by the bar ends in a cap at the bar's edge, drawn over the label: at the start without its border
         // beside sticky tabs (`.connected-tab-left-clipped::before`), at the end 7px inside the bar before its shoulder
@@ -992,6 +1004,7 @@ impl Workbench {
             })
             .child(shoulder(div().right(px(clip.right + 1.) - radius)).child(strip_corner().border_l_1().rounded_bl(radius)))
             .when_some(active_border, |tab, color| tab.child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(color)))
+            .children(drop_line)
     }
 
     /// connectedEditorTabs.css: an inactive tab's `.tab-fill` is inset 2px at the sides and reaches 1px below the tab, in
