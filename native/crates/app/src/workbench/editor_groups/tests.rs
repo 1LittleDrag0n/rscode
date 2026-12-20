@@ -169,6 +169,27 @@ fn go_back_returns_to_the_previous_editor_and_location(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn recent_editor_navigation_keeps_group_and_window_stacks_separate(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("recent-scope", &["a.txt", "b.txt", "c.txt"], cx);
+    run(&workbench, "workbench.action.moveEditorToNextGroup", cx);
+    for (command, expected) in [
+        ("openPreviousRecentlyUsedEditor", Some("b.txt")),
+        ("openNextRecentlyUsedEditorInGroup", Some("b.txt")),
+        ("openNextRecentlyUsedEditor", Some("c.txt")),
+        ("openPreviousRecentlyUsedEditor", Some("b.txt")),
+        ("openPreviousRecentlyUsedEditorInGroup", Some("a.txt")),
+        ("openNextRecentlyUsedEditor", Some("a.txt")),
+        ("openNextRecentlyUsedEditorInGroup", Some("b.txt")),
+        ("focusThirdEditorGroup", None),
+        ("openPreviousRecentlyUsedEditorInGroup", None),
+    ] {
+        run(&workbench, &format!("workbench.action.{command}"), cx);
+        let active = workbench.read_with(cx, |workbench, _| workbench.editors.active_tab().map(|editor| editor.document().name()));
+        assert_eq!(active.as_deref(), expected, "{command}");
+    }
+}
+
+#[gpui::test]
 fn reopen_closed_editor_brings_back_the_last_closed_file(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("reopen", &["a.txt", "b.txt"], cx);
     run(&workbench, "workbench.action.closeActiveEditor", cx);
