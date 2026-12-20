@@ -172,6 +172,23 @@ function Page() {
             release tag that the build reads and never edits.
           </p>
         </section>
+        <section
+          id="sponsor"
+          className="mt-[38px] ml-(--indent) max-w-[620px] space-y-2 tracking-[-0.012em]"
+        >
+          <h2 className="font-medium">Sponsor RSCode</h2>
+          <p>
+            Help keep extensions working and releases fast on macOS, Linux and Windows.{" "}
+            <a href="https://github.com/sponsors/rokartur" className="underline underline-offset-3">
+              Sponsor on GitHub
+            </a>{" "}
+            or{" "}
+            <a href="/sponsors/" className="underline underline-offset-3">
+              explore company sponsorships
+            </a>
+            .
+          </p>
+        </section>
       </main>
 
       <Footer />
