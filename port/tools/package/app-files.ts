@@ -140,6 +140,9 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	// vscode-languagedetection by the language detection worker.
 	const hostPackages = ['@vscode/proxy-agent', '@vscode/ripgrep-universal', '@vscode/spdlog', 'http-proxy-agent', 'https-proxy-agent', 'kerberos', 'minimist', 'undici', 'vscode-regexpp', '@vscode/codicons', '@vscode/vscode-languagedetection'];
 	install(vscodeSrc, hostPackages, app);
+	// Extensions such as swiftlang.swift-vscode load node-pty from <appRoot>/node_modules, where VS Code ships it; the port
+	// ships its own on Bun's pseudo-terminal (port/node-pty, rscode#1256).
+	cpSync(join(root, 'port/node-pty'), join(app, 'node_modules/node-pty'), { recursive: true, filter: source => !source.endsWith('.test.ts') });
 	// The encoding guess worker (encoding_guess/worker.mjs, embedded in the binary) loads these from the app's
 	// node_modules; upstream's notices come from its build, so their licenses are appended to the shipped copy.
 	const guessPackages = ['jschardet', '@vscode/iconv-lite-umd'];
