@@ -186,6 +186,12 @@ mod terminal_contrib;
 mod terminal_find;
 mod terminal_links;
 mod terminal_suggest;
+mod editor_navigation;
+mod editor_moves;
+#[cfg(test)]
+mod command_coverage;
+#[cfg(test)]
+mod context_key_coverage;
 mod editor_quick_access;
 mod terminal_quick_access;
 mod terminal_history;
@@ -1158,6 +1164,8 @@ impl Workbench {
         workbench.register_centered_layout_actions();
         workbench.register_editor_group_actions();
         workbench.register_editor_quick_access_commands();
+        workbench.register_editor_navigation_actions();
+        workbench.register_editor_move_actions();
         workbench.register_editor_menu_commands();
         workbench.register_webview_actions();
         workbench.register_history_actions();

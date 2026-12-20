@@ -447,6 +447,10 @@ impl Workbench {
         let auxiliary = self.auxiliary_part_of_window(window).is_some();
         context.insert("isAuxiliaryWindowFocusedContext".into(), json!(auxiliary));
         context.insert("isAuxiliaryWindow".into(), json!(auxiliary));
+        // titlebarPart.ts `IsCompactTitleBarContext`: an editor window's title bar is compact with its window
+        // (auxiliaryEditorPart.ts `updateOptions({ compact })`); the main window's never is.
+        let compact = self.auxiliary_part_of_window(window).is_some_and(|part| self.is_compact_part(part));
+        context.insert("isCompactTitleBar".into(), json!(compact));
     }
 
     /// An editor window: the title bar, the part's groups and the status bar with the part's editor status

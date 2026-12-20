@@ -118,6 +118,11 @@ impl Workbench {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             Outcome::done()
         });
+        // debugEditorActions.ts `CloseExceptionWidgetAction` (Escape while `exceptionWidgetVisible`).
+        self.commands.register("editor.debug.action.closeExceptionWidget", |workbench, _, _, cx| {
+            workbench.close_exception_widget(cx);
+            Outcome::done()
+        });
         self.commands.register("editor.debug.action.toggleBreakpoint", |workbench, _, _, cx| {
             let Some(editor) = workbench.editors.active() else { return Outcome::done() };
             let mut lines: Vec<u32> = editor.selections.iter().map(|selection| selection.head.line as u32 + 1).collect();

@@ -358,6 +358,13 @@ impl OpenEditor {
         self.set_heads_past_all_injections(end);
     }
 
+    /// coreCommands.ts `LineStartCommand`/`LineEndCommand` (`cursorLineStart`/`cursorLineEnd`, macOS Ctrl+A/Ctrl+E):
+    /// each cursor to its model line's first or last column, without Home's toggle and whatever the wrapping.
+    pub fn move_to_model_line_edge(&mut self, end: bool, select: bool) {
+        self.move_cursors(select, |lines, selection, _| (if end { cursor::line_end(lines, selection.head) } else { Position::new(selection.head.line, 0) }, 0));
+        self.set_heads_past_all_injections(end);
+    }
+
     /// `cursorTop`/`cursorBottom`: the primary cursor only.
     pub fn move_to_document_edge(&mut self, end: bool, select: bool) {
         let head = if end { self.last_shown_position() } else { Position::default() };

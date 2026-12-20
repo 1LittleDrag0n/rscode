@@ -790,6 +790,11 @@ impl Workbench {
         let Some(cell) = model.cells.get(editor.focus) else { return };
         context.insert("notebookCellEditable".into(), json!(composite.is_none()));
         context.insert("notebookCellType".into(), json!(if cell.kind == MARKUP { "markup" } else { "code" }));
+        // cellContextKeys.ts `updateForExecutionState`: a code cell with a pending or running execution; a markup
+        // cell resets the key.
+        if cell.kind != MARKUP {
+            context.insert("notebookCellExecuting".into(), json!(self.host.notebooks.kernels.state(&model.uri_string(), cell.handle).is_some()));
+        }
         let editing = self.notebook_views.views.get(&editor.tab_model_id).is_some_and(|view| view.editing.contains(&cell.handle));
         context.insert("notebookCellMarkdownEditMode".into(), json!(cell.kind == MARKUP && editing));
         let (boundary, line_boundary) = match editor_focused {

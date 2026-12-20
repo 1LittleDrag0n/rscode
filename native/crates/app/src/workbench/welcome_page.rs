@@ -442,6 +442,10 @@ impl Workbench {
         context
     }
 
+    pub(super) fn welcome_page_focused(&self, window: &Window) -> bool {
+        self.welcome.focus.as_ref().is_some_and(|focus| focus.is_focused(window))
+    }
+
     fn welcome_page_active(&self) -> bool {
         self.editors.active().is_some_and(|editor| editor.document().is(WALKTHROUGH_SCHEME, Path::new(GETTING_STARTED_PATH)))
     }
@@ -1902,6 +1906,26 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("welcome-focus-outline").is_none());
+    }
+
+    /// gettingStarted.ts `inWelcomeContext`, set in the page's scoped context: `inWelcome` holds while the focus is in
+    /// the page, where Escape runs `welcome.goBack`.
+    #[gpui::test]
+    fn the_focused_getting_started_page_is_in_welcome(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let in_welcome = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.key_context(window).get("inWelcome").cloned());
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_welcome_page(false, window, cx);
+            let focus = workbench.welcome.focus.clone().expect("the page has its focus handle");
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(in_welcome(cx), Some(json!(true)));
+        workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+        cx.run_until_parked();
+        assert_eq!(in_welcome(cx), None);
     }
 
     #[gpui::test]

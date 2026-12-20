@@ -677,11 +677,18 @@ impl Workbench {
         // simpleCommentEditor.ts `ctxCommentEditorFocused`.
         let comment_editor = self.editors.active().is_some_and(|editor| editor.document().scheme == super::comments::INPUT_SCHEME);
         context.insert("commentEditorFocused".into(), json!(editor_focused && comment_editor));
+        // codeEditorWidget.ts `editorSimpleInput`: the comment reply editor is the port's one `isSimpleWidget` code
+        // editor (simpleCommentEditor.ts).
+        context.insert("editorSimpleInput".into(), json!(editor_focused && comment_editor));
         // commentThreadWidget.ts `CommentContextKeys.commentFocused`: the focus is in a thread's comments.
         context.insert("commentFocused".into(), json!(self.comments.thread_focus.is_focused(window)));
         // walkThroughPart.ts WALK_THROUGH_FOCUS: the page's content element, not one of its editors, has the focus.
         if self.playground_focused(window) {
             context.insert("interactivePlaygroundFocus".into(), json!(true));
+        }
+        // gettingStarted.ts `inWelcomeContext`, set in the page's scoped context: the Welcome page has the focus.
+        if self.welcome_page_focused(window) {
+            context.insert("inWelcome".into(), json!(true));
         }
         if editor_focused {
             // contextkeys.ts `InputFocusedContext`: the editor's textarea is an editable element.
@@ -698,7 +705,13 @@ impl Workbench {
             context.insert("quickInputAlignment".into(), json!(alignment));
         }
         // views.ts `FocusedViewContext` is '' while no view has focus, so `focusedView != ''` is false then.
-        context.insert("focusedView".into(), json!(self.focused_movable_view(window).unwrap_or_default()));
+        let focused_view = self.focused_movable_view(window);
+        context.insert("focusedView".into(), json!(focused_view.unwrap_or_default()));
+        // contextkeys.ts `PanelFocusContext`: the focus is in the panel part. A terminal editor shares the terminal
+        // view's focus but sits in the editor part.
+        let terminal_editor_focused = self.terminal_view.active_editor.is_some() && self.terminal_view.focus.is_focused(window);
+        let panel_focused = self.focused_part_but_editor(focused_view, window) == Some(Some(super::part_navigation::FocusPart::Panel));
+        context.insert("panelFocus".into(), json!(panel_focused && !terminal_editor_focused));
         context.insert("statusBarFocused".into(), json!(self.status_bar_focus.is_focused(window)));
         self.editor_groups_context(&mut context);
         self.auxiliary_window_context(window, &mut context);
@@ -784,6 +797,10 @@ impl Workbench {
             self.debug_hover_context(window, &mut context);
             context.insert("editorHoverVisible".into(), json!(self.content_hover_visible()));
             context.insert("editorHoverFocused".into(), json!(self.content_hover_focused(window)));
+            // wordHighlighter.ts `ctxHasWordHighlights`: the editor shows word highlights.
+            context.insert("hasWordHighlights".into(), json!(!editor.highlights.is_empty()));
+            // debugEditorContribution.ts `CONTEXT_EXCEPTION_WIDGET_VISIBLE`: the exception widget shows in this editor.
+            context.insert("exceptionWidgetVisible".into(), json!(self.debug_view.exception.as_ref().is_some_and(|widget| widget.model_uri == editor.document().uri_string())));
             self.suggest_context(&mut context);
             self.snippet_context(&mut context);
             self.tab_completion_context(&mut context);

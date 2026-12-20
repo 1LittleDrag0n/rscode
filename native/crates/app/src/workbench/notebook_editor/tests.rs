@@ -1289,6 +1289,33 @@ fn the_host_sees_the_code_editors_of_the_rendered_cells(cx: &mut TestAppContext)
     assert!(last.iter().all(|index| held.contains(index)) && held.len() > last.len(), "the templates the fewer rows at the end left keep their cells' models: {held:?} for {last:?}");
 }
 
+/// cellContextKeys.ts `updateForExecutionState`: `notebookCellExecuting` holds while the focused code cell has a
+/// pending or running execution, so Ctrl+Enter (`!notebookCellExecuting`) does not run it again meanwhile; a markup
+/// cell leaves the key unset.
+#[gpui::test]
+fn the_focused_code_cell_is_executing_while_its_execution_runs(cx: &mut TestAppContext) {
+    let cells = json!([
+        { "cellKind": 2, "language": "python", "source": "x", "outputs": [], "metadata": {} },
+        { "cellKind": 1, "language": "markdown", "source": "# T", "outputs": [], "metadata": {} },
+    ]);
+    let (workbench, cx, _) = workbench_with_cells(cells, cx);
+    focus_cell_list(&workbench, cx);
+    let executing = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.key_context(window).get("notebookCellExecuting").cloned());
+    assert_eq!(executing(cx), Some(json!(false)));
+    let (uri, handle) = workbench.read_with(cx, |workbench, _| {
+        let model = &workbench.host.notebooks.models[0];
+        (model.uri_string(), model.cells[0].handle)
+    });
+    workbench.update(cx, |workbench, _| assert!(workbench.host.notebooks.kernels.start_cell(&uri, handle)));
+    assert_eq!(executing(cx), Some(json!(true)));
+    run(&workbench, "list.focusDown", cx);
+    workbench.update(cx, |workbench, _| assert_eq!(workbench.active_notebook_editor().unwrap().focus, 1));
+    assert_eq!(executing(cx), None, "a markup cell");
+    workbench.update(cx, |workbench, _| workbench.host.notebooks.kernels.finish_cell(&uri, handle));
+    run(&workbench, "list.focusUp", cx);
+    assert_eq!(executing(cx), Some(json!(false)));
+}
+
 /// openDocumentLink.ts and editorGroupFinder.ts: the resolved notebook editor opens in MODAL_GROUP.
 /// The modal renders its cell list and the host sees the new active notebook editor.
 #[gpui::test]

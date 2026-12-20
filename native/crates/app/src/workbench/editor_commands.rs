@@ -102,6 +102,32 @@ impl Workbench {
             workbench.run_with_auto_closing(OpenEditor::delete_left, cx)
         });
         self.register_word_commands();
+        // coreCommands.ts `CursorLineStart`/`CursorLineEnd` (macOS Ctrl+A/Ctrl+E) and their `Select` forms.
+        let line_edges = [("cursorLineStart", false, false), ("cursorLineStartSelect", false, true), ("cursorLineEnd", true, false), ("cursorLineEndSelect", true, true)];
+        for (id, end, select) in line_edges {
+            self.commands.register(id, move |workbench, _, _, cx| workbench.run_on_active_editor(|editor| { editor.move_to_model_line_edge(end, select); None }, cx));
+        }
+        // coreCommands.ts `ScrollLineUp`/`ScrollLineDown` (Ctrl+Up/Down) and `ScrollPageUp`/`ScrollPageDown`
+        // (Alt+PageUp/PageDown): `EditorScroll` by wrapped lines or pages, the cursors where they are (`revealCursor`
+        // false), smoothly with `editor.smoothScrolling`.
+        let scrolls = [("scrollLineUp", -1., false), ("scrollLineDown", 1., false), ("scrollPageUp", -1., true), ("scrollPageDown", 1., true)];
+        for (id, sign, page) in scrolls {
+            self.commands.register(id, move |workbench, _, _, cx| {
+                if workbench.editors.active().is_none() {
+                    return Outcome::done();
+                }
+                let viewport = workbench.editors.viewport;
+                let lines = if page { viewport.page_size() as f32 } else { 1. };
+                let delta = sign * lines * viewport.line_height;
+                if workbench.scroll_smoothly(cx, |editor, viewport| {
+                    editor.set_scroll(editor.scroll.top + delta, editor.scroll.left, viewport);
+                }) {
+                    workbench.editor_scrolled(cx);
+                }
+                cx.notify();
+                Outcome::done()
+            });
+        }
         for (id, command) in INDENTING_EDITOR_COMMANDS {
             self.commands.register(id, move |workbench, _, _, cx| {
                 if workbench.edit_blocked(false, cx) {

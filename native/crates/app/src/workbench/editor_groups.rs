@@ -186,7 +186,7 @@ impl EditorGroups {
 
 /// Editors that cannot be copied into a new group (`EditorInputCapabilities.Singleton` or not serializable):
 /// a split of one of them makes an empty group.
-fn copies_into_split(scheme: &str) -> bool {
+pub(super) fn copies_into_split(scheme: &str) -> bool {
     !matches!(scheme, WEBVIEW_PANEL_SCHEME | SEARCH_EDITOR_SCHEME)
 }
 
@@ -306,6 +306,7 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        self.commands.register("workbench.action.closeAllGroups", |workbench, _, window, cx| workbench.close_all_groups(window, cx));
         self.commands.register("workbench.action.closeGroup", |workbench, _, window, cx| {
             workbench.leave_panel_group();
             workbench.close_group(workbench.editors.id, window, cx);
@@ -501,7 +502,13 @@ impl Workbench {
 
     /// editorActions.ts `CloseEditorsInOtherGroupsAction`: each group closes all its editors in turn (a save prompt
     /// waits), then `keep` has the focus again.
-    pub(super) fn close_editors_in_groups(&mut self, mut groups: Vec<u32>, keep: u32, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    pub(super) fn close_editors_in_groups(&mut self, groups: Vec<u32>, keep: u32, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.close_all_in_groups(groups, keep, true, window, cx)
+    }
+
+    /// Each group's `closeAllEditors({ excludeSticky })` in turn (a save prompt waits), from the last of `groups`;
+    /// then `keep` has the focus again.
+    fn close_all_in_groups(&mut self, mut groups: Vec<u32>, keep: u32, exclude_sticky: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(group) = groups.pop() else {
             // An emptied group may have closed (`workbench.editor.closeEmptyGroups`).
             if self.groups_in_grid_order().contains(&keep) {
@@ -510,17 +517,17 @@ impl Workbench {
             return Outcome::done();
         };
         if !self.groups_in_grid_order().contains(&group) {
-            return self.close_editors_in_groups(groups, keep, window, cx);
+            return self.close_all_in_groups(groups, keep, exclude_sticky, window, cx);
         }
         self.focus_group(group, window, cx);
-        // `closeAllEditors({ excludeSticky: true })`.
-        match self.close_editors((self.editors.sticky_count()..self.editors.editors.len()).collect(), window, cx) {
-            Outcome::Ready(_) => self.close_editors_in_groups(groups, keep, window, cx),
+        let first = if exclude_sticky { self.editors.sticky_count() } else { 0 };
+        match self.close_editors((first..self.editors.editors.len()).collect(), window, cx) {
+            Outcome::Ready(_) => self.close_all_in_groups(groups, keep, exclude_sticky, window, cx),
             Outcome::Pending(closing) => {
                 let (sender, receiver) = futures::channel::oneshot::channel();
                 cx.spawn_in(window, async move |workbench, cx| {
                     let _ = closing.await;
-                    let next = workbench.update_in(cx, |workbench, window, cx| workbench.close_editors_in_groups(groups, keep, window, cx));
+                    let next = workbench.update_in(cx, |workbench, window, cx| workbench.close_all_in_groups(groups, keep, exclude_sticky, window, cx));
                     if let Ok(Outcome::Pending(next)) = next {
                         let _ = next.await;
                     }
@@ -530,6 +537,46 @@ impl Workbench {
                 Outcome::Pending(receiver)
             }
         }
+    }
+
+    /// editorActions.ts `CloseAllEditorGroupsAction`: every group closes all its editors, sticky ones included, from
+    /// the last in grid order so the first group stays; then each group left empty is removed (the main part keeps
+    /// one).
+    fn close_all_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.leave_panel_group();
+        let groups = self.groups_in_grid_order();
+        let keep = groups[0];
+        match self.close_all_in_groups(groups, keep, false, window, cx) {
+            Outcome::Ready(_) => {
+                self.remove_empty_groups(window, cx);
+                Outcome::done()
+            }
+            Outcome::Pending(closing) => {
+                let (sender, receiver) = futures::channel::oneshot::channel();
+                cx.spawn_in(window, async move |workbench, cx| {
+                    let _ = closing.await;
+                    let _ = workbench.update_in(cx, |workbench, window, cx| workbench.remove_empty_groups(window, cx));
+                    let _ = sender.send(Ok(Value::Null));
+                })
+                .detach();
+                Outcome::Pending(receiver)
+            }
+        }
+    }
+
+    /// `removeGroup` of every empty group; the main part keeps its last one.
+    fn remove_empty_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for group in self.groups_in_grid_order() {
+            let empty = self.editors.group_tabs(group).0.is_empty();
+            let removable = match self.part_of_group(group) {
+                Some(MAIN_PART) => self.part_groups(MAIN_PART).len() > 1,
+                _ => true,
+            };
+            if empty && removable {
+                self.remove_group(group);
+            }
+        }
+        self.focus_group(self.editors.id, window, cx);
     }
 
     /// `addGroup` without an editor, beside the active group; answers the new group.
@@ -702,7 +749,7 @@ impl Workbench {
 
     /// editorCommands.ts `moveActiveEditorToGroup`: the editor leaves its group, the target shows and focuses it,
     /// and the source closes once empty when `workbench.editor.closeEmptyGroups` is on.
-    fn move_active_editor_to(&mut self, target: u32, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn move_active_editor_to(&mut self, target: u32, window: &mut Window, cx: &mut Context<Self>) {
         let source = self.editors.id;
         let Some(index) = self.editors.active_index().filter(|_| target != source) else { return };
         let editor = self.editors.take_editor(index);

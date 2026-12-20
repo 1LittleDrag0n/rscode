@@ -286,6 +286,23 @@ fn close_editors_in_other_groups_leaves_the_active_group(cx: &mut TestAppContext
     assert_eq!(groups(&workbench, cx), (vec![Vec::<String>::new()], 0));
 }
 
+/// editorActions.ts `CloseAllEditorGroupsAction` (Ctrl+K Ctrl+Shift+W): every group closes all its editors, a
+/// sticky one too (Close All Editors keeps it), and the emptied groups go but one.
+#[gpui::test]
+fn close_all_editor_groups_closes_the_sticky_editors_too(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("close-all-groups", &["a.txt", "b.txt"], cx);
+    run(&workbench, "workbench.action.pinEditor", cx);
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-\\"));
+    cx.run_until_parked();
+    assert_eq!(groups(&workbench, cx).0.len(), 2);
+    run(&workbench, "workbench.action.closeAllEditors", cx);
+    assert_eq!(groups(&workbench, cx).0, vec![vec!["b.txt".to_string()]], "Close All Editors keeps the sticky editor");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-\\"));
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-shift-w"));
+    cx.run_until_parked();
+    assert_eq!(groups(&workbench, cx), (vec![Vec::<String>::new()], 0));
+}
+
 #[gpui::test]
 fn the_grid_and_its_editors_come_back_from_workspace_storage(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("part-state", &["a.txt", "b.txt"], cx);
