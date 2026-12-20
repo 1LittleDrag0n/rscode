@@ -1316,3 +1316,71 @@ fn scm_resource_row_keeps_status_badge_aligned_for_long_file_names(cx: &mut Test
     assert!(long_badge.right() <= list.right(), "long row badge stays inside pane: badge={long_badge:?} list={list:?}");
     assert_eq!(short_badge.origin.x, long_badge.origin.x, "both status badges share the same right-aligned x coordinate");
 }
+
+/// Issue #1259: stopping the extension host resets per-session SCM focus, selection and input state so
+/// repositories re-registering from handle 0 become visible and send `ExtHostSCM.$setSelectedSourceControl`.
+#[gpui::test]
+fn extension_host_restart_resets_scm_selection_and_focus_for_reregistered_repositories(cx: &mut TestAppContext) {
+    let (workbench, receiver, cx) = workbench_in("scm-restart-reset", cx);
+    let shown = |workbench: &Workbench| workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let stored = json!({ "all": ["git:Git:file:///w/alpha", "git:Git:file:///w/beta"], "visible": [0] });
+        workbench.workspace_storage.lock().unwrap().set("scm:view:visibleRepositories", stored.to_string());
+        workbench.restore_scm_view_state();
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/alpha"), window, cx));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(1, "/w/beta"), window, cx));
+        assert!(workbench.scm.did_select_repository);
+        assert_eq!(workbench.scm.focused, Some(0));
+        assert_eq!(shown(workbench), [0]);
+    });
+    cx.executor().advance_clock(std::time::Duration::from_secs(5));
+    assert_eq!(selections(&receiver), [json!(0)]);
+
+    // Restart with the previously hidden repository registering first at handle 0: `did_select_repository` and
+    // `focused` were reset, so `visible_scm_providers()` cannot stay empty and handle 0 notifies the restarted host.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.scm_extension_host_stopping();
+        workbench.scm.model = Default::default();
+        assert!(!workbench.scm.did_select_repository);
+        assert_eq!(workbench.scm.focused, None);
+        assert_eq!(workbench.scm.active, None);
+        assert_eq!(workbench.scm.shown_input, None);
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/beta"), window, cx));
+        assert_eq!(shown(workbench), [0]);
+        assert_eq!(workbench.scm.focused, Some(0));
+    });
+    assert_eq!(selections(&receiver), [json!(0)]);
+}
+
+/// Issue #571: the Repositories pane virtualizes rows outside the viewport and keeps exact scroll height with
+/// spacers so 100+ repositories do not build every row on every frame.
+#[gpui::test]
+fn scm_repositories_pane_virtualizes_offscreen_rows(cx: &mut TestAppContext) {
+    use crate::workbench::list_scroll::ListId;
+
+    let (workbench, _receiver, cx) = workbench_in("scm-repositories-virtualized", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        for repo in 0..60u64 {
+            let root = format!("/w/nested/repo-{repo:02}");
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(repo, &root), window, cx));
+        }
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        drop(workbench.execute_command("workbench.scm.repositories.focus", Vec::new(), window, cx));
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+    };
+    draw(cx);
+    assert!(cx.debug_bounds("scm-repositories-row-0").is_some(), "top repository row is drawn");
+    assert!(cx.debug_bounds("scm-repositories-row-59").is_none(), "offscreen bottom repository row is virtualized");
+
+    workbench.update(cx, |workbench, cx| workbench.set_list_scroll(ListId::Scrollable("scm-repositories"), gpui::point(0., 1e6), cx));
+    draw(cx);
+    let list = workbench.read_with(cx, |workbench, _| workbench.scrollable_handle("scm-repositories").bounds());
+    let last = cx.debug_bounds("scm-repositories-row-59").expect("bottom repository row is drawn after scrolling");
+    assert_eq!(last.bottom(), list.bottom(), "virtualized spacers preserve exact scroll height");
+    assert!(cx.debug_bounds("scm-repositories-row-0").is_none(), "offscreen top repository row is virtualized after scrolling");
+}
