@@ -1,8 +1,25 @@
 # Port cost by tool and model
 
-From November 23 to December 16, 2026, the available logs cover 149,399 model calls in 2,027 sessions and about 19.3 billion tokens. The estimated cost at [OpenRouter list prices](https://openrouter.ai/api/v1/models) is **$10,726**. This estimate uses token rates, including long prompts and one-hour cache writes where applicable. It excludes subscription fees.
+From November 23 to December 20, 2026, the available logs cover 159,058 model calls in 2,349 sessions and about 20.3 billion tokens. The estimated cost at [OpenRouter list prices](https://openrouter.ai/api/v1/models) is **$11,251**. This estimate uses token rates, including long prompts and one-hour cache writes where applicable. It excludes subscription fees.
 
-Reading 18.1 billion cached tokens cost an estimated $3,653. At full input prices, those reads would have cost about $74,018.
+Reading 19.0 billion cached tokens cost an estimated $3,973. At full input prices, those reads would have cost about $80,427.
+
+## December 16–20
+
+From December 16 at 08:33 UTC up to December 20 at 13:21 UTC, the available logs add **$525.50** across 9,659 calls. Codex accounted for $410.47 and Antigravity for $115.03. No additional Claude Code calls appeared in the available project logs.
+
+| Tool | Model | Calls | Input | Cache read | Cache write | Output | Cost |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Codex | GPT-6.3 Astra | 4,952 | 6,761,874 | 524,049,292 | 0 | 887,720 | $299.22 |
+| Codex | GPT-6.2 Astra | 2,023 | 2,677,743 | 195,773,015 | 0 | 286,120 | $111.18 |
+| Codex | GPT-6.2 Sol | 4 | 26,154 | 70,577 | 0 | 834 | $0.07 |
+| Antigravity | Gemini 4 Neon | 1,520 | 10,391,905 | 183,709,436 | 0 | 1,680,905 | $83.95 |
+| Antigravity | Gemini 4 Hydrogen | 1,059 | 6,663,909 | 31,723,244 | 0 | 1,739,072 | $25.42 |
+| Antigravity | Gemini 4 Carbon | 5 | 42,486 | 116,858 | 0 | 32,889 | $0.85 |
+| Antigravity | Claude Opus 5.5 | 96 | 325,092 | 12,670,760 | 0 | 49,148 | $4.82 |
+| **All** | | **9,659** | **26,889,163** | **948,113,182** | **0** | **4,676,688** | **$525.50** |
+
+Of the 323 active sessions, 322 were new and one Codex session continued from the previous period. The estimate uses December 20 OpenRouter rates, with Hydrogen variants grouped at the base model rate. Totals use unrounded costs, so displayed rows may differ by a cent.
 
 ## December 12–16
 
