@@ -654,8 +654,10 @@ mod tests {
             for _ in 0..10 {
                 cx.run_until_parked();
                 for message in host.try_iter() {
+                    // The host answers `$substituteVariables` with the configuration, or the start stops at its error.
+                    let answer = if message.method == "$substituteVariables" { message.args[1].clone() } else { Value::Null };
                     if let Some(reply) = message.reply {
-                        let _ = reply.send(Ok(Value::Null));
+                        let _ = reply.send(Ok(answer));
                     }
                 }
             }

@@ -282,7 +282,8 @@ mod tests {
     use super::*;
     use crate::host_sync::HostMessage;
 
-    /// The error a start reaches past the tasks: no adapter is registered for `mock`.
+    /// The error a start reaches past the tasks, in debugService.ts `showError`'s dialog: no adapter is registered for
+    /// `mock`.
     const PAST_THE_TASKS: &str = "Configured debug type 'mock' is not supported.";
 
     fn start_with_pre_launch_task(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTestContext, Receiver<HostMessage>) {
@@ -311,8 +312,8 @@ mod tests {
         (workbench, cx, receiver)
     }
 
-    fn notifications(workbench: &Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<String> {
-        workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.message.text()).collect())
+    fn dialogs(workbench: &Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<String> {
+        workbench.read_with(cx, |workbench, _| workbench.dialogs.iter().map(|shown| shown.dialog.message.clone()).collect())
     }
 
     fn end_task(workbench: &Entity<Workbench>, cx: &mut VisualTestContext, code: i32) {
@@ -327,9 +328,9 @@ mod tests {
     #[gpui::test]
     fn the_session_starts_after_its_pre_launch_task_ends(cx: &mut TestAppContext) {
         let (workbench, cx, _host) = start_with_pre_launch_task(cx);
-        assert!(!notifications(&workbench, cx).contains(&PAST_THE_TASKS.to_owned()), "the start waits for the task");
+        assert!(!dialogs(&workbench, cx).contains(&PAST_THE_TASKS.to_owned()), "the start waits for the task");
         end_task(&workbench, cx, 0);
-        assert!(notifications(&workbench, cx).contains(&PAST_THE_TASKS.to_owned()));
+        assert!(dialogs(&workbench, cx).contains(&PAST_THE_TASKS.to_owned()));
     }
 
     #[gpui::test]
@@ -337,7 +338,7 @@ mod tests {
         let (workbench, cx, _host) = start_with_pre_launch_task(cx);
         workbench.update(cx, |workbench, _| workbench.update_setting("debug.onTaskErrors", json!("abort")));
         end_task(&workbench, cx, 3);
-        assert!(!notifications(&workbench, cx).contains(&PAST_THE_TASKS.to_owned()));
+        assert!(!dialogs(&workbench, cx).contains(&PAST_THE_TASKS.to_owned()));
         assert!(!workbench.read_with(cx, |workbench, _| workbench.debug.initializing));
     }
 }
