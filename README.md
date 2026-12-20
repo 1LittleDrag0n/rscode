@@ -252,3 +252,10 @@ native/target/release/rscode
 [Apache-2.0](LICENSE.txt): the port by Artur Rok, derived from VS Code by Microsoft, whose MIT notice [NOTICE.txt](NOTICE.txt) keeps. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.
 
 <sub>Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft.</sub>
+
+<a href="https://www.star-history.com/?repos=rokartur%2Frscode&amp;type=date&amp;legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=rokartur/rscode&amp;type=date&amp;legend=top-left&amp;theme=dark">
+    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=rokartur/rscode&amp;type=date&amp;legend=top-left">
+  </picture>
+</a>
