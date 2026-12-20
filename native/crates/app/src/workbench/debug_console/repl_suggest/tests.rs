@@ -146,3 +146,19 @@ fn the_inputs_keys_leave_the_open_file_alone(cx: &mut TestAppContext) {
     assert_eq!(console(&format!("end {word_left}"), cx).0, "one ");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// repl.ts: a snippet in the console input runs its session there, beside the one of the active editor.
+#[gpui::test]
+fn a_snippet_in_the_console_input_runs_a_session(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench(cx, json!({}));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::env::temp_dir().join(format!("code-gpui-console-snippet-keybindings-{}.json", std::process::id())));
+        drop(workbench.execute_command("editor.action.insertSnippet", vec![json!({ "snippet": "print(${1:a}, ${2:b}) $TM_FILENAME" })], window, cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("y");
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug_console.input.value.clone()), "print(x, y) replinput");
+}

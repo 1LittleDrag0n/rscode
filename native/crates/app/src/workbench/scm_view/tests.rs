@@ -637,6 +637,75 @@ fn insert_snippet_in_the_scm_input_takes_lang_id_indentation_and_line_variables(
     assert_eq!(inserted, ("a\n  x12:x:  x\n    item".to_owned(), "item".to_owned()));
 }
 
+/// snippetController2.ts in the SCM input (rscode#1170): Tab and Shift+Tab go through the placeholders of an inserted
+/// snippet and Escape leaves it; `TM_FILENAME` and the like name the input's model; without `snippet` or `name` the picker
+/// lists the `scminput` snippets and inserts the pick into the input.
+#[gpui::test]
+fn a_snippet_in_the_scm_input_runs_a_session(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-input-snippet-session", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    let user = workbench.read_with(cx, |workbench, _| workbench.settings.lock().unwrap().user_home().to_path_buf());
+    std::fs::create_dir_all(user.join("snippets")).unwrap();
+    std::fs::write(user.join("snippets/plaintext.json"), r#"{ "Plain": { "prefix": "plain", "body": "plain" } }"#).unwrap();
+    std::fs::write(user.join("snippets/scminput.json"), r#"{ "Trailer": { "prefix": "trailer", "body": "${1:key}: ${2:value}" } }"#).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user.join("keybindings.json"));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/zeta"), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench.focus_scm_input(window, cx);
+    });
+    cx.run_until_parked();
+    let insert = |args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.insertSnippet", args, window, cx)));
+        cx.run_until_parked();
+    };
+    let input = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let mode = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["inSnippetMode"] == true);
+        workbench.read_with(cx, |workbench, _| (workbench.scm.model.provider(0).unwrap().input.value.clone(), workbench.scm.input.selected_text(), mode))
+    };
+    let state = |value: &str, selected: &str, mode: bool| (value.to_owned(), selected.to_owned(), mode);
+
+    insert(vec![json!({ "snippet": "${1:type}(${2:scope}): ${3:subject}$0" })], cx);
+    assert_eq!(input(cx), state("type(scope): subject", "type", true));
+    cx.simulate_input("feat");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(input(cx), state("feat(scope): subject", "scope", true));
+    cx.simulate_input("scm");
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(input(cx), state("feat(scm): subject", "feat", true));
+    cx.simulate_keystrokes("tab tab");
+    assert_eq!(input(cx), state("feat(scm): subject", "subject", true));
+    cx.simulate_input("wrap");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(input(cx), state("feat(scm): wrap", "", false), "the final stop ends the session");
+
+    let clear = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.edit_scm_input(|input| input.set_value(String::new()), window, cx));
+    clear(cx);
+    insert(vec![json!({ "snippet": "${1:a} ${2:b}" })], cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(input(cx), state("a b", "a", false));
+
+    clear(cx);
+    insert(vec![json!({ "snippet": "$TM_FILENAME|$TM_FILENAME_BASE|$TM_DIRECTORY|$TM_FILEPATH" })], cx);
+    let (directory, path) = if cfg!(windows) { (r"git\scm0", r"git\scm0\input") } else { ("git/scm0", "git/scm0/input") };
+    assert_eq!(input(cx).0, format!("input|input|{directory}|{path}"));
+
+    clear(cx);
+    insert(vec![], cx);
+    let labels = workbench.read_with(cx, |workbench, _| {
+        let picker = workbench.quick_inputs.current().expect("the snippet picker");
+        picker.order.iter().map(|row| picker.rows[*row].item.label.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(labels, ["trailer"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(input(cx), state("key: value", "key", true));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(input(cx).1, "value");
+    std::fs::remove_dir_all(user.parent().unwrap()).unwrap();
+}
+
 /// scmViewService.ts: a click selects one repository, Cmd+click adds one in `multiple` mode, `single` mode keeps the
 /// first shown, and `toggleRepositoryVisibility` in `single` mode swaps the shown repository.
 #[gpui::test]

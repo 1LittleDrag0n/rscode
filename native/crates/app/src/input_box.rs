@@ -70,6 +70,26 @@ impl InputBox {
         self.selection = (caret, caret);
     }
 
+    /// Another replace of the edit just made, as at a second cursor: one undo takes back both, and the selection stays on
+    /// its text.
+    pub fn replace_too(&mut self, range: std::ops::Range<usize>, text: &str) {
+        let chars: Vec<char> = self.value.chars().collect();
+        self.value = chars[..range.start].iter().copied().chain(text.chars()).chain(chars[range.end..].iter().copied()).collect();
+        let length = text.chars().count();
+        let moved = |at: usize| if at >= range.end { at - range.len() + length } else { at.min(range.start + length) };
+        self.selection = (moved(self.selection.0), moved(self.selection.1));
+    }
+
+    /// `pushStackElement`: the next edit is an undo step of its own.
+    pub fn push_undo_stop(&mut self) {
+        self.typing = false;
+    }
+
+    /// How many undo steps there are.
+    pub fn undo_depth(&self) -> u32 {
+        self.undo_stack.len() as u32
+    }
+
     /// Moves the caret, or with `extend` the selection's moving end.
     pub fn move_caret(&mut self, motion: Motion, extend: bool) {
         let range = self.selected_range();

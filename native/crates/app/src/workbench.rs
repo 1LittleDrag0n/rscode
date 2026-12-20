@@ -125,6 +125,7 @@ pub mod walkthrough_part;
 mod hover;
 pub(crate) mod host_requests;
 mod input_box_view;
+mod input_snippet;
 mod keybindings_editor_view;
 mod keyboard;
 mod markdown_document;
