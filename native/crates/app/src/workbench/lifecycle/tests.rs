@@ -97,6 +97,41 @@ fn quitting_the_only_window_saves_it_as_the_last_active_window(cx: &mut TestAppC
     assert_eq!(last_active.unwrap().folder, Some(Uri::file(&dir.to_string_lossy())));
 }
 
+#[gpui::test]
+fn closing_the_last_window_saves_it_before_quitting_from_the_dock(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.hotExit": "off", "window.restoreWindows": "one" }"#);
+    use_app_state(&dir, cx);
+    let old = WindowState { folder: Some(Uri::file(&dir.join(".vscode").to_string_lossy())), ..Default::default() };
+    windows_state::save(&dir, Some(&old), &[], None);
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = true;
+        workbench.close_window(window, cx);
+    });
+    cx.run_until_parked();
+
+    assert!(cx.windows().is_empty());
+    let restored = crate::last_session_windows(&dir, false, false);
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].folder, Some(Uri::file(&dir.to_string_lossy())));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn native_quit_saves_the_last_open_window(cx: &mut TestAppContext) {
+    let (_, window, dir) = open(cx, r#"{ "window.restoreWindows": "one" }"#);
+    use_app_state(&dir, window);
+    window.update(|_, cx| watch_macos_quit(cx));
+
+    cx.quit();
+
+    let restored = crate::last_session_windows(&dir, false, false);
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].folder, Some(Uri::file(&dir.to_string_lossy())));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// windowsStateHandler.ts `toWindowState`: a window on a folder of another scheme is saved with its `folderUri`.
 #[gpui::test]
 fn quitting_a_window_of_another_scheme_saves_its_uri(cx: &mut TestAppContext) {

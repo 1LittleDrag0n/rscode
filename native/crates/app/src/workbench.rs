@@ -64,6 +64,8 @@ mod backup_tracker;
 mod banner;
 mod dialogs;
 mod lifecycle;
+#[cfg(target_os = "macos")]
+pub(crate) use lifecycle::watch_macos_quit;
 mod editor_commands;
 mod editor_menus;
 mod add_tab;

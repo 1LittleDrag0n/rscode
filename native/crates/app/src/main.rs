@@ -364,6 +364,8 @@ fn main() -> anyhow::Result<()> {
         .detach();
         cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
         cx.set_global(app);
+        #[cfg(target_os = "macos")]
+        workbench::watch_macos_quit(cx);
         for window in restored {
             open_window_or_log(restored_request(window), cx);
         }
