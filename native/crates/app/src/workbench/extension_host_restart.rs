@@ -232,6 +232,7 @@ impl Workbench {
         host.untitled_names_from_content = self.host.untitled_names_from_content;
         host.search_tabs = std::mem::take(&mut self.host.search_tabs);
         host.terminal_tabs = std::mem::take(&mut self.host.terminal_tabs);
+        host.walkthrough_tabs = std::mem::take(&mut self.host.walkthrough_tabs);
         self.host = host;
         self.send_host_changes();
         let development = self.development_without_tests();

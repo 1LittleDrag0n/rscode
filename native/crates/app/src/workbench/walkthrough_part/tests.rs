@@ -355,3 +355,25 @@ fn an_h4_is_uppercase(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("walkthrough-heading TIPS AND TRICKS").is_some());
 }
+
+/// editorWalkThrough.ts: the playground itself is a `WalkThroughInput`, no text editor input. Only its snippets are
+/// documents of the host; its tab is an `UnknownInput` without an editor id (mainThreadEditorTabs.ts `_buildTabObject`).
+#[gpui::test]
+fn the_playground_page_is_no_text_document_for_extensions(cx: &mut TestAppContext) {
+    let (_workbench, _cx, receiver) = workbench(cx);
+    let messages: Vec<HostMessage> = receiver.try_iter().collect();
+    let deltas: Vec<&Value> = messages.iter().filter(|message| message.method == "$acceptDocumentsAndEditorsDelta").map(|message| &message.args[0]).collect();
+    let schemes: Vec<&Value> = deltas.iter().flat_map(|delta| delta["addedDocuments"].as_array().into_iter().flatten()).map(|document| &document["uri"]["scheme"]).collect();
+    assert!(!schemes.is_empty() && schemes.iter().all(|scheme| *scheme == SNIPPET_SCHEME), "{schemes:?}");
+    let tab = messages
+        .iter()
+        .flat_map(|message| match message.method {
+            "$acceptEditorTabModel" => message.args[0].as_array().into_iter().flatten().flat_map(|group| group["tabs"].as_array().into_iter().flatten()).collect(),
+            "$acceptTabOperation" => vec![&message.args[0]["tabDto"]],
+            _ => Vec::new(),
+        })
+        .last()
+        .expect("the host has the playground's tab");
+    assert_eq!((&tab["label"], &tab["input"], tab.get("editorId")), (&json!("Editor Playground"), &json!({ "kind": 0 }), None));
+    assert!(tab["id"].as_str().unwrap().starts_with("0~undefined-workbench.editors.walkThroughInput-walkThrough:"), "{}", tab["id"]);
+}

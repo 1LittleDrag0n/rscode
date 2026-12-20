@@ -1427,6 +1427,7 @@ impl Workbench {
         self.drop_closed_search_editors();
         self.drop_closed_playground();
         self.sync_terminal_editors(terminal, cx);
+        self.sync_walkthrough_tabs();
         self.sync_preferences_editors(cx);
         self.load_search_editor_widget();
         self.find_editor_changed();
