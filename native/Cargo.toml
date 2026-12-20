@@ -36,6 +36,7 @@ wasmtime = { version = "48.0.12", default-features = false }
 # GPUI from gpui-fast, a Zed GPUI fork with Retained Mode (port/notes.md "GPUI on gpui-fast"); each crate used is Apache-2.0 (port/tools/ci/check-licenses).
 gpui = { git = "https://github.com/longbridge/gpui-fast", rev = "c606fa619ddeed9fb6b2635a9a3ecba31b70f99e" }
 gpui_platform = { git = "https://github.com/longbridge/gpui-fast", rev = "c606fa619ddeed9fb6b2635a9a3ecba31b70f99e" }
+gpui_sum_tree = { git = "https://github.com/longbridge/gpui-fast", rev = "c606fa619ddeed9fb6b2635a9a3ecba31b70f99e" }
 # Benchmarks: Criterion with gpui-fast's metrics (.agents/skills/gpui-bench), never with a test-support feature.
 bench_metrics = { git = "https://github.com/longbridge/gpui-fast", rev = "c606fa619ddeed9fb6b2635a9a3ecba31b70f99e", package = "gpui_bench_metrics" }
 criterion = "0.8.2"

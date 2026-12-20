@@ -274,6 +274,7 @@ dependencies = [
  "ghostty_vt",
  "gpui",
  "gpui_platform",
+ "gpui_sum_tree",
  "gtk",
  "icu_collator",
  "icu_datetime",

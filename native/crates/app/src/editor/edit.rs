@@ -947,17 +947,17 @@ impl OpenEditor {
         for &loser in &losers {
             commands[loser].edits.clear();
         }
-        let eol_len = self.document().eol.len();
-        let document = self.document();
-        let lines = &document.lines;
-        let offset = |position| document_offset(lines, eol_len, position);
+        let model = self.text_model();
+        let eol = model.document.eol;
+        let lines = &model.document.lines;
+        let offset = |position| model.offset_at(position);
         let markers: Vec<Option<([usize; 2], [bool; 2])>> =
             commands.iter().map(|command| command.tracked.map(|selection| ([offset(selection.start()), offset(selection.end())], track_selection_sticks(lines, selection)))).collect();
         // `_getInverseEditRanges`: each edit's text in the new text, the edits taken by their start in the old one.
         let mut by_start: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
         for (index, command) in commands.iter().enumerate() {
             for (minor, edit) in command.edits.iter().enumerate() {
-                by_start.push((offset(edit.start), offset(edit.end), edit.text.replace('\n', self.document().eol).encode_utf16().count(), index, minor));
+                by_start.push((offset(edit.start), offset(edit.end), edit.text.replace('\n', eol).encode_utf16().count(), index, minor));
             }
         }
         by_start.sort_by_key(|&(start, end, ..)| (start, end));
@@ -972,11 +972,10 @@ impl OpenEditor {
         // Edits at one position apply last to first, so the first one's text ends up first.
         let replaces: Vec<Replace> = commands.iter().flat_map(|command| command.edits.iter().cloned()).rev().collect();
         let before = self.selections.clone();
-        drop(document);
+        drop(model);
         let change = self.apply(replaces, before.clone(), reason)?;
-        let document = self.document();
-        let lines = &document.lines;
-        let position = |offset| document_position(lines, eol_len, offset);
+        let model = self.text_model();
+        let position = |offset| model.position_at(offset);
         let mut selections = Vec::new();
         for (index, (command, marker)) in commands.into_iter().zip(markers).enumerate() {
             if command.edits.is_empty() {
@@ -999,7 +998,7 @@ impl OpenEditor {
         for loser in losers {
             selections.remove(loser);
         }
-        drop(document);
+        drop(model);
         self.after_text_change(selections);
         self.set_after_cursor_state();
         Some(change)
@@ -1010,23 +1009,22 @@ impl OpenEditor {
         // Edits at one position apply last to first, so the first one's text ends up first (`_doApplyEdits` sorts ties by sortIndex).
         edits.reverse();
         edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
-        let eol_len = self.document().eol.len();
-        let document = self.document();
-        let lines = &document.lines;
+        let model = self.text_model();
         let tracked: &[(Selection, [bool; 2])] = match &end {
             EndSelections::Given(_) => &[],
             EndSelections::Tracked { selections, .. } => selections,
         };
-        let markers: Vec<[usize; 2]> = tracked.iter().map(|(selection, _)| [document_offset(lines, eol_len, selection.start()), document_offset(lines, eol_len, selection.end())]).collect();
+        let markers: Vec<[usize; 2]> = tracked.iter().map(|(selection, _)| [model.offset_at(selection.start()), model.offset_at(selection.end())]).collect();
         let force_moves: Vec<bool> = edits.iter().map(|edit| edit.3).collect();
         let replaces = edits.into_iter().map(|(start, end, text, _)| Replace { start, end, text: normalize_line_breaks(&text) }).collect();
-        drop(document);
+        drop(model);
         let change = self.apply(replaces, self.selections.clone(), reason)?;
+        let model = self.text_model();
         let selections = match end {
             // `Cursor.setStates` validates the computed states, so a cursor past the deleted lines lands on the last.
             EndSelections::Given(selections) => selections
                 .into_iter()
-                .map(|selection| Selection { anchor: valid_position(&self.document().lines, selection.anchor), head: valid_position(&self.document().lines, selection.head) })
+                .map(|selection| Selection { anchor: valid_position(&model.document.lines, selection.anchor), head: valid_position(&model.document.lines, selection.head) })
                 .collect(),
             EndSelections::Tracked { selections: tracked, collapse_grown_carets } => tracked
                 .iter()
@@ -1037,7 +1035,7 @@ impl OpenEditor {
                         start = accept_edit(start, start_sticks, from, to, inserted, force_move);
                         end = accept_edit(end, end_sticks, from, to, inserted, force_move);
                     }
-                    let (mut start, end) = (document_position(&self.document().lines, eol_len, start), document_position(&self.document().lines, eol_len, end));
+                    let (mut start, end) = (model.position_at(start), model.position_at(end));
                     // `readSelectionFromMarkers`: a caret whose range grew does not select the text.
                     if collapse_grown_carets && selection.is_empty() {
                         start = end;
@@ -1046,6 +1044,7 @@ impl OpenEditor {
                 })
                 .collect(),
         };
+        drop(model);
         self.after_text_change(selections);
         self.set_after_cursor_state();
         Some(change)
@@ -1243,14 +1242,15 @@ impl OpenEditor {
             model.edits.remove(0);
         }
         let eol = model.document.eol;
-        let lines = &mut model.document.lines;
+        let lines = &model.document.lines;
         let removed = text_between(lines, start, end);
+        let start_column = utf16_column(&lines[start.line], start.column);
         let change = ContentChange {
             start_line: start.line + 1,
-            start_column: utf16_column(&lines[start.line], start.column) + 1,
+            start_column: start_column + 1,
             end_line: end.line + 1,
             end_column: utf16_column(&lines[end.line], end.column) + 1,
-            range_offset: lines[..start.line].iter().map(|line| line.encode_utf16().count() + eol.len()).sum::<usize>() + utf16_column(&lines[start.line], start.column),
+            range_offset: model.utf16_offsets.line_start(start.line, eol.len()) + start_column,
             range_length: removed.replace('\n', eol).encode_utf16().count(),
             text: text.replace('\n', eol),
         };
@@ -1268,21 +1268,22 @@ impl OpenEditor {
         if let Some(session) = self.snippet_session.as_mut() {
             session.track(start, end, text);
         }
-        let mut model = self.model.borrow_mut();
+        let mut model_guard = self.model.borrow_mut();
+        let model = &mut *model_guard;
         let lines = &mut model.document.lines;
         let prefix: String = lines[start.line].chars().take(start.column).collect();
         let suffix: String = lines[end.line].chars().skip(end.column).collect();
         let start_byte = prefix.len();
         let joined = prefix + text + &suffix;
+        model.utf16_offsets.replace(start.line..end.line + 1, joined.split('\n'));
         lines.splice(start.line..=end.line, joined.split('\n').map(String::from));
-        drop(model);
+        drop(model_guard);
         self.track_text_decorations(start, end, end_of(start, text));
         let mut model = self.model.borrow_mut();
         self.word_wrap.lines_replaced(&model.document.lines, start.line, end.line, text.split('\n').count(), &self.injected_text);
         let document = &mut model.document;
         document.tokens.accept_edit(&document.lines, start.line, start_byte, &removed, text);
         model.semantic_tokens.accept_edit(&change);
-        drop(model);
         change
     }
 }
@@ -1614,6 +1615,23 @@ pub(super) mod tests {
         let change = editor.delete_left(&word_operations::NO_AUTO_CLOSING).unwrap();
         assert_eq!(text(&editor), "h\na\nbx");
         assert_eq!((change.changes[0].start_column, change.changes[0].end_column, change.changes[0].range_length), (2, 5, 3));
+    }
+
+    #[test]
+    fn utf16_offsets_follow_multiple_cursors_undo_and_eol_changes() {
+        let rows = vec!["😀x"; 300].join("\n");
+        let mut editor = editor(&rows, "\r\n");
+        editor.set_selections(vec![Selection::caret(at(1, 0)), Selection::caret(at(200, 1))]);
+        let change = editor.type_text("é\n😀").unwrap();
+        assert_eq!(change.changes.iter().map(|change| change.range_offset).collect::<Vec<_>>(), [1002, 5]);
+        assert_eq!(editor.text_model().offset_at(at(203, 0)), 1015);
+        editor.undo().unwrap();
+        assert_eq!(editor.text_model().offset_at(at(200, 1)), 1002);
+        editor.redo().unwrap();
+        assert_eq!(editor.text_model().offset_at(at(203, 0)), 1015);
+        editor.push_eol(0).unwrap();
+        assert_eq!(editor.text_model().offset_at(at(203, 0)), 812);
+        assert_eq!(editor.text_model().position_at(812), at(203, 0));
     }
 
     #[test]

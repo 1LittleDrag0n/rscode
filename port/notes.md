@@ -96,6 +96,8 @@ Done when: `port/tools/ui/pixel-check` diffs the empty, folder and file windows 
 
 ## Milestone 5: edit and save
 
+`app/src/editor/utf16_offsets.rs::Utf16Offsets` indexes UTF-16 line lengths for edit events and tracked selections. VS Code 1.151.0's `src/vs/editor/common/model/pieceTreeTextBuffer/pieceTreeBase.ts::getOffsetAt` uses subtree lengths and line counts, and Zed's `crates/rope/src/rope.rs::Rope::offset_to_offset_utf16` uses summaries in a `SumTree`. RSCode uses the existing GPUI sum tree to index chunks of line lengths while leaving the text model's line storage in place.
+
 Scope: one cursor with a selection in the active editor; the `coreCommands.ts` moves (char, word, line edge, document edge, with Shift to select), click, Shift+click, double and triple click and drag selection; typing and IME composition through GPUI's `EntityInputHandler`; Enter, Tab, Shift+Tab, the delete commands (char, word, to line start/end); Cmd+C/X/V with whole-line copy; undo/redo with the stops of `editStack.ts` and `shouldPushStackElementBetween`; Cmd+S writes the file; dirty state on the tab. The host gets `$acceptModelChanged` (with upstream `detailedReason`), `$acceptDirtyStateChanged`, `$acceptModelSaved`, selection changes and one `$acceptTabOperation` per tab change.
 
 Done when: `cargo test -p app` passes with `editor::cursor::tests`, `editor::edit::tests`, the host sync tests and `keys_and_typed_text_edit_the_focused_editor_and_reach_the_host` (keys typed into a window, Cmd+S writes the file, the editor is clean after); `VSCODE_GPUI_EXTENSIONS=~/Developer/vscode-ref/extensions cargo test -p app -- --ignored live_host` gets a new `MainThreadDiagnostics.$changeMany` from TypeScript after an edit; pixel-check of the file window unchanged.
