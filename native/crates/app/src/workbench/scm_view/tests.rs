@@ -1283,3 +1283,36 @@ fn offscreen_repository_inputs_and_action_buttons_preserve_scroll_height(cx: &mu
     assert!(cx.debug_bounds("scm-input-field-0").is_none(), "the top repository's input is virtualized");
     assert!(cx.debug_bounds("scm-action-button-0").is_none(), "the top repository's action button is virtualized");
 }
+
+/// iconlabel.css `.monaco-icon-label-container` & scm.css `.monaco-decoration-badge-content`: a long resource file name
+/// truncates with an ellipsis instead of pushing the status badge past the right edge of a narrow SCM pane.
+#[gpui::test]
+fn scm_resource_row_keeps_status_badge_aligned_for_long_file_names(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-resource-badge-alignment", cx);
+    let short_path = "/w/repo/short.rs";
+    let long_path = "/w/repo/src/nested/very_long_file_name_that_exceeds_the_narrow_source_control_pane_width_by_far.rs";
+    let resources = vec![
+        json!([1, { "scheme": "file", "path": short_path }, [null, null], "Untracked", false, false, "", null, null, null]),
+        json!([2, { "scheme": "file", "path": long_path }, [null, null], "Untracked", false, false, "", null, null, null]),
+    ];
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo"), window, cx));
+        drop(workbench.handle_scm_request("$registerGroups", &[json!(0), json!([[1, "workingTree", "Changes", {}, false]]), json!([[1, [[0, 0, resources]]]])], window, cx));
+        let untracked = crate::decorations::DecorationData::from_reply(&json!([false, "Untracked", "U", { "id": "gitDecoration.untrackedResourceForeground" }]));
+        {
+            let mut decorations = workbench.decorations.borrow_mut();
+            decorations.set(7, &crate::uri::fs_path("file", "", short_path), untracked.clone());
+            decorations.set(7, &crate::uri::fs_path("file", "", long_path), untracked);
+        }
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+
+    let list = cx.debug_bounds("scm-list").expect("the SCM list is drawn");
+    let short_badge = cx.debug_bounds("scm-resource-badge-0-1-1").expect("short filename row draws its U badge");
+    let long_badge = cx.debug_bounds("scm-resource-badge-0-1-2").expect("long filename row draws its U badge");
+    assert!(short_badge.right() <= list.right(), "short row badge stays inside pane: badge={short_badge:?} list={list:?}");
+    assert!(long_badge.right() <= list.right(), "long row badge stays inside pane: badge={long_badge:?} list={list:?}");
+    assert_eq!(short_badge.origin.x, long_badge.origin.x, "both status badges share the same right-aligned x coordinate");
+}

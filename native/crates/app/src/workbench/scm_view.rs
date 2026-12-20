@@ -1509,8 +1509,8 @@ impl Workbench {
                 workbench.show_context_menu_actions(actions, &menu_context, Bounds::new(event.position, Default::default()), menu_args.clone(), window, cx);
             }))
             .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, TWISTIE, 16., foreground))
-            .child(div().flex_1().min_w_0().ml(px(3.)).overflow_hidden().whitespace_nowrap().child(group.label.clone()))
-            .child(div().invisible().group_hover(id, |actions| actions.visible()).child(actions))
+            .child(div().flex_1().min_w_0().ml(px(3.)).truncate().child(group.label.clone()))
+            .child(div().flex_shrink_0().invisible().group_hover(id, |actions| actions.visible()).child(actions))
             .child(badge)
     }
 
@@ -1539,7 +1539,7 @@ impl Workbench {
             Some((decoration.letter?, color))
         });
         let language = self.languages.language_of(&path, "").to_string();
-        let icon = self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, &language, self.theme.kind, 13., ROW_HEIGHT, foreground)).unwrap_or_else(|| div().w(px(16.)));
+        let icon = self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, &language, self.theme.kind, 13., ROW_HEIGHT, foreground)).unwrap_or_else(|| div().w(px(16.)).flex_none());
         let key = (provider.handle, group.handle, Some(resource.handle));
         let selected = self.scm.selected == Some(key);
         let id = gpui::SharedString::from(format!("scm-resource-{}-{}-{}", provider.handle, group.handle, resource.handle));
@@ -1579,15 +1579,32 @@ impl Workbench {
                 workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
             }))
             .child(self.hover_target(gpui::SharedString::from(format!("{id}-hover")), HoverContent::Text(title), HoverOptions::mouse()))
-            .child(icon.mr(px(6.)))
+            .child(icon.flex_shrink_0().mr(px(6.)))
             // scmViewPane.ts `fileDecorations: { colors: false }`: only the letter takes the decoration's color.
-            .child(div().flex_none().whitespace_nowrap().when(resource.strike_through, |name| name.line_through()).child(name))
-            .child(div().flex_1().min_w_0().ml(px(6.)).overflow_hidden().whitespace_nowrap().text_size(px(12.)).opacity(0.7).child(folder))
-            .child(div().invisible().group_hover(id, |actions| actions.visible()).child(actions))
+            // iconlabel.css `.monaco-icon-label-container`: `flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis`.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .child(div().min_w_0().truncate().when(resource.strike_through, |name| name.line_through()).child(name))
+                    .when(!folder.is_empty(), |label| label.child(div().flex_1().min_w_0().ml(px(6.)).truncate().text_size(px(12.)).opacity(0.7).child(folder))),
+            )
+            .child(div().flex_shrink_0().invisible().group_hover(id, |actions| actions.visible()).child(actions))
             // scm.css `.monaco-icon-label::after`: a centered 16px box 5px after the label, at fontRamp.css's 11px; 1.148.0
             // `alignBadgeLastCharacter` centers only the last character there, the text before it on its left.
             .children(letter.map(|(letter, color)| {
-                let badge = div().flex_none().ml(px(5.)).flex().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).opacity(0.75).text_color(color);
+                let badge = div()
+                    .debug_selector(move || format!("scm-resource-badge-{}-{}-{}", handles.0, handles.1, handles.2))
+                    .flex_none()
+                    .ml(px(5.))
+                    .flex()
+                    .text_size(px(11.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .opacity(0.75)
+                    .text_color(color);
                 match super::file_decorations::split_badge_last_character(&letter) {
                     Some((prefix, last)) => badge.whitespace_nowrap().children((!prefix.is_empty()).then_some(prefix)).child(div().flex_none().w(px(16.)).flex().justify_center().child(last)),
                     None => badge.min_w(px(16.)).justify_center().whitespace_nowrap().child(letter),
