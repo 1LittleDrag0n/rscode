@@ -221,3 +221,26 @@ fn the_mouse_find_scroll_and_minimap_options_take_the_language_block(cx: &mut Te
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// #937: viewController.ts `_hasMulticursorModifier`: with `ctrlCmd` a click, in the text or on a line number, adds a
+/// cursor with Cmd on macOS and Ctrl elsewhere, where Super adds none.
+#[gpui::test]
+fn ctrl_cmd_adds_a_cursor_with_the_key_of_the_os(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open_plaintext(cx, "ctrl-cmd", r#"{ "editor.multiCursorModifier": "ctrlCmd" }"#);
+    let key = crate::keybindings::ctrl_cmd_key();
+    let cursors = |workbench: &Workbench| workbench.editors.active().unwrap().selections.len();
+    workbench.update(cx, |workbench, cx| {
+        workbench.click_text(0, 0., gpui::Modifiers::none(), false, 1, cx);
+        workbench.click_text(1, 0., key, false, 1, cx);
+        assert_eq!(cursors(workbench), 2, "a click in the text");
+        workbench.click_text(0, 0., gpui::Modifiers::none(), false, 1, cx);
+        workbench.gutter_line_select(1, key, false, true, cx);
+        assert_eq!(cursors(workbench), 2, "a click on a line number");
+        if crate::keybindings::OS != crate::keybindings::Os::Macintosh {
+            workbench.click_text(0, 0., gpui::Modifiers::none(), false, 1, cx);
+            workbench.click_text(1, 0., gpui::Modifiers::command(), false, 1, cx);
+            assert_eq!(cursors(workbench), 1, "Super adds no cursor");
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

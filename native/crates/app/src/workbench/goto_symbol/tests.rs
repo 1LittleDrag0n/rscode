@@ -140,8 +140,26 @@ fn goto_preference_walks_the_results_with_f12(cx: &mut TestAppContext) {
     });
 }
 
+/// Cmd on macOS, Ctrl elsewhere.
 fn cmd() -> gpui::Modifiers {
-    gpui::Modifiers { platform: true, ..Default::default() }
+    crate::keybindings::ctrl_cmd_key()
+}
+
+/// #937: clickLinkGesture.ts `createOptions` on each OS. Off macOS, GPUI's `platform` is Super, which is no modifier of
+/// the gesture.
+#[test]
+fn the_link_modifiers_follow_the_os() {
+    use crate::keybindings::Os::{Linux, Macintosh, Windows};
+    use crate::workbench::goto_definition_link::link_modifiers_on;
+    let (ctrl, meta, alt) = (gpui::Modifiers::control(), gpui::Modifiers::command(), gpui::Modifiers::alt());
+    let on = |os, multi_cursor_is_ctrl_cmd| [ctrl, meta, alt].map(|modifiers| link_modifiers_on(os, multi_cursor_is_ctrl_cmd, modifiers));
+    let (trigger, side, none) = ((true, false), (false, true), (false, false));
+    assert_eq!(on(Macintosh, false), [none, trigger, side]);
+    assert_eq!(on(Macintosh, true), [none, side, trigger]);
+    for os in [Linux, Windows] {
+        assert_eq!(on(os, false), [trigger, none, side], "{os:?}");
+        assert_eq!(on(os, true), [side, none, trigger], "{os:?}");
+    }
 }
 
 /// goToDefinitionAtPosition.ts: Cmd over a word with one definition links it with a preview of the definition's
