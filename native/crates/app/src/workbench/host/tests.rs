@@ -615,3 +615,24 @@ fn a_window_stored_with_a_dot_keeps_its_hot_exit_backups() {
     assert_eq!((state(&old), state(&new)), ("old".into(), "new".into()), "nothing is overwritten");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// rscode#161: `--remove --folder-uri <uri> --wait` waits on the window the folder left, as upstream counts the
+/// `--folder-uri` as a path to open: no empty window opens for the marker, even with `--new-window`.
+#[gpui::test]
+fn removing_a_folder_uri_with_wait_waits_on_the_window_it_left(cx: &mut TestAppContext) {
+    let (dir, _, vfs) = local_and_vfs("cli-remove-uri-wait");
+    let uri = vfs.folders[0].uri().to_string(false);
+    let file = dir.join("w.code-workspace");
+    std::fs::write(&file, json!({ "folders": [{ "path": "p" }, { "uri": uri }] }).to_string()).unwrap();
+    open_workspace(&config::workspace::Workspace::from_file(file), cx);
+    cx.run_until_parked();
+    let marker = dir.join("marker").to_string_lossy().into_owned();
+    let args = ["", "--remove", "--folder-uri", &uri, "--new-window", "--wait", "--waitMarkerFilePath", &marker].map(String::from).to_vec();
+    cx.update(|cx| super::start_open_window(args, dir.clone(), false, true, cx));
+    cx.run_until_parked();
+    let handles = workbenches(cx);
+    assert_eq!(handles.len(), 1, "no empty window opens for the marker");
+    let markers = cx.update(|cx| handles[0].read(cx).unwrap().wait_markers.clone());
+    assert_eq!(markers, [PathBuf::from(&marker)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -29,6 +29,16 @@ pub fn file_folder_to_add(path: PathBuf, name: Option<String>) -> FolderToAdd {
     (WorkspaceFolder::file(without_trailing_separator(path), String::new()), name)
 }
 
+/// The workspace's own folders that `--remove` names by path or `--folder-uri`, matched by the URI's comparison key
+/// as `remove_workspace_folders` matches them, so the confirmation names each as the workspace does
+/// (`confirmRemoveFolders`, a custom name included). A folder the workspace lacks is left out: removing it changes nothing.
+pub fn workspace_folders_to_remove(existing: &[WorkspaceFolder], paths: Vec<PathBuf>, uris: Vec<crate::uri::Uri>) -> Vec<WorkspaceFolder> {
+    let files = paths.into_iter().map(|path| file_folder_to_add(path, None).0);
+    let uris = uris.into_iter().map(|uri| WorkspaceFolder::new(uri, String::new()));
+    let keys: Vec<String> = files.chain(uris).map(|folder| folder_key(&folder)).collect();
+    existing.iter().filter(|have| keys.contains(&folder_key(have))).cloned().collect()
+}
+
 /// A folder of another scheme to add, without a trailing separator (`removeTrailingPathSeparator`, resources.ts
 /// `hasTrailingPathSeparator`): one `/` off a path longer than `/` whose `fsPath` is not a drive root.
 pub fn uri_folder_to_add(uri: crate::uri::Uri, name: Option<String>) -> FolderToAdd {
@@ -160,7 +170,7 @@ impl Workbench {
     }
 
     /// `removeFolders(folders, { force })`: removing a folder window's folder enters an empty untitled workspace.
-    fn remove_workspace_folders(&mut self, to_remove: &[WorkspaceFolder], force: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_workspace_folders(&mut self, to_remove: &[WorkspaceFolder], force: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !force && let Some(confirmed) = self.confirm_remove_folders(to_remove, window, cx) {
             let to_remove = to_remove.to_vec();
             cx.spawn_in(window, async move |workbench, cx| {

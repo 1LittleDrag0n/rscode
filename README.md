@@ -29,11 +29,11 @@
 ## Coverage
 
 <!-- coverage:start -->
-![657 of 683 items done. 417 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
+![658 of 683 items done. 418 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
 
 The [ledger](port/ledger.md) tracks 442 parts and 241 milestone tasks. 1 work item is still open: 1 for Windows. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
 
-<details><summary>25 parts with open gaps · Area and milestone details</summary>
+<details><summary>24 parts with open gaps · Area and milestone details</summary>
 
 Each part counts once, even when several issues describe its gaps.
 
@@ -51,7 +51,6 @@ Each part counts once, even when several issues describe its gaps.
 - `platform/dialogs` · 1 gap · [#394](https://github.com/rokartur/rscode/issues/394)
 - `platform/environment` · 1 gap · [#352](https://github.com/rokartur/rscode/issues/352)
 - `platform/files` · 1 gap · [#301](https://github.com/rokartur/rscode/issues/301)
-- `platform/launch` · 1 gap · [#161](https://github.com/rokartur/rscode/issues/161)
 - `platform/window` · 1 gap · [#393](https://github.com/rokartur/rscode/issues/393)
 - `platform/workspaces` · 1 gap · [#368](https://github.com/rokartur/rscode/issues/368)
 - `seam/bun-runtime` · 1 gap · [#226](https://github.com/rokartur/rscode/issues/226)
@@ -67,7 +66,7 @@ Each part counts once, even when several issues describe its gaps.
 
 - Built-in extensions: languages, themes, Git, Markdown, npm · 89 verified, 1 with gaps, 6 left out
 - Workbench features: debug, Git, terminal, search, settings, extensions view · 67 verified, 6 with gaps, 34 left out
-- Platform services: files, configuration, keybindings, windows, updates · 63 verified, 6 with gaps, 43 left out
+- Platform services: files, configuration, keybindings, windows, updates · 64 verified, 5 with gaps, 43 left out
 - Workbench services: editors, views, layout, themes, storage · 62 verified, 5 with gaps, 30 left out
 - Extension API: the calls extensions make into the editor · 57 verified, 2 with gaps, 31 left out
 - Editor features: find, folding, suggest, hover, multi-cursor · 57 verified, 0 with gaps, 3 left out
