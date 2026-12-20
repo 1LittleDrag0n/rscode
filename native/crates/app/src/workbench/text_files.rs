@@ -928,11 +928,11 @@ impl Workbench {
         watcher.on_error(self.watch_errors.clone());
         let folders = self.workspace().map(|workspace| workspace.folders.as_slice()).unwrap_or_default();
         let watched = crate::extension_host_start::workspace_watches(folders, &self.settings.lock().unwrap());
+        // On the watcher's queue: a recursive watch walks every folder below its root before it returns, seconds in a
+        // large tree and forever in a mount that does not answer (rscode#848, rscode#1079).
         for (folder, excludes) in watched {
             self.text_files.next_watch += 1;
-            if let Err(error) = watcher.watch(self.text_files.next_watch, &folder, true, &excludes) {
-                eprintln!("[File Watcher] {}: {error}", folder.display());
-            }
+            watcher.queue_watch(self.text_files.next_watch, folder, true, excludes);
         }
         self.file_changes.set_workspace_watcher(&watcher);
         self.text_files.watcher = Some(watcher);
@@ -966,16 +966,15 @@ impl Workbench {
         text_files.watched_files.retain(|path, id| {
             let keep = Some(path) == visible.as_ref();
             if !keep {
-                watcher.unwatch(*id);
+                watcher.queue_unwatch(*id);
             }
             keep
         });
         if let Some(path) = visible.filter(|path| !text_files.watched_files.contains_key(path)) {
+            // Queued behind the folders' watches, which hold the watcher until their walk ends.
             text_files.next_watch += 1;
-            match watcher.watch(text_files.next_watch, &path, false, &[]) {
-                Ok(()) => drop(text_files.watched_files.insert(path, text_files.next_watch)),
-                Err(error) => eprintln!("[File Watcher] {}: {error}", path.display()),
-            }
+            watcher.queue_watch(text_files.next_watch, path.clone(), false, Vec::new());
+            text_files.watched_files.insert(path, text_files.next_watch);
         }
     }
 
