@@ -20,7 +20,7 @@ use objc2_foundation::{NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObjec
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{BRIDGE_SCRIPT, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview, is_host_page};
+use super::{BRIDGE_SCRIPT, HOST_SCHEME, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview, is_host_page};
 
 /// The native view of a webview, which `place` shows.
 pub type View = Retained<WKWebView>;
@@ -173,11 +173,17 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     // SAFETY: `mtm` proves the main thread, where WebKit objects are made.
     let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
     let handler = SchemeHandler::new(mtm, SchemeState { resources: resources.clone(), tasks: RefCell::default(), session: OnceLock::new() });
-    // SAFETY: allow_https_scheme_handler ran, so WebKit takes a handler for https instead of raising; the configuration retains `handler`.
-    unsafe { configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("https")) };
-    // SAFETY: WKProcessPoolPrivate.h, macOS 10.13+. HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
+    // SAFETY: allow_https_scheme_handler ran, so WebKit takes a handler for https instead of raising; `HOST_SCHEME` is a
+    // custom scheme WebKit does not claim. The configuration retains `handler`.
+    unsafe {
+        configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str(HOST_SCHEME));
+        configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("https"));
+    }
+    // SAFETY: WKProcessPoolPrivate.h, macOS 10.13+. `HOST_SCHEME` is the desktop webview origin; HTTP_LOOPBACK_ONLY_RULES
+    // keep http to loopback.
     unsafe {
         let pool: *mut objc2::runtime::AnyObject = msg_send![&*configuration, processPool];
+        let _: () = msg_send![pool, _registerURLSchemeAsSecure: &*NSString::from_str(HOST_SCHEME)];
         let _: () = msg_send![pool, _registerURLSchemeAsSecure: &*NSString::from_str("http")];
     }
     // A frame goes fullscreen only with its `allow=fullscreen` (`WebviewOptions.allowFullscreen`, index.html), as in
@@ -186,7 +192,7 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     unsafe { configuration.preferences().setElementFullscreenEnabled(true) };
     // SAFETY: a getter on the configuration made above, on the main thread.
     let content = unsafe { configuration.userContentController() };
-    let origin = url::Url::parse(&url).expect("host page URL").origin();
+    let origin = url::Url::parse(&url).expect("host page URL");
     let bridge = MessageHandler::new(mtm, resources, origin);
     // SAFETY: main thread; the controller retains `bridge` and the script, and MESSAGE_HANDLER is added once per configuration.
     unsafe {
@@ -438,11 +444,11 @@ define_class!(
 
 struct MessageState {
     resources: Rc<Resources>,
-    origin: url::Origin,
+    origin: url::Url,
 }
 
 impl MessageHandler {
-    fn new(mtm: MainThreadMarker, resources: Rc<Resources>, origin: url::Origin) -> Retained<Self> {
+    fn new(mtm: MainThreadMarker, resources: Rc<Resources>, origin: url::Url) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(MessageState { resources, origin });
         // SAFETY: `init` of NSObject on the object allocated above, whose ivars are set.
         unsafe { msg_send![super(this), init] }
@@ -491,6 +497,7 @@ impl SchemeHandler {
         // SAFETY: WebKit passes a valid task, on the main thread.
         let request = unsafe { task.request() };
         let Some(url) = request.URL() else { return respond(task, (404, Vec::new(), Vec::new())) };
+        let scheme = url.scheme().map(|scheme| scheme.to_string().to_ascii_lowercase()).unwrap_or_default();
         let host = url.host().map(|host| host.to_string().to_ascii_lowercase()).unwrap_or_default();
         let path = url.path().map(|path| path.to_string()).unwrap_or_default();
         let query = url.query().map(|query| crate::uri::percent_decode(&query.to_string())).unwrap_or_default();
@@ -503,7 +510,7 @@ impl SchemeHandler {
             let Some(task) = this.ivars().tasks.borrow_mut().remove(&key) else { return };
             respond(&task, response);
         };
-        if !state.resources.serve(&host, &path, &query, range, answer) {
+        if !state.resources.serve(&scheme, &host, &path, &query, range, answer) {
             self.fetch(task, key);
         }
     }

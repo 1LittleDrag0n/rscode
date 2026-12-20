@@ -1,11 +1,11 @@
 //! platform/webview on Linux: a WebKitGTK view in a GTK offscreen window, loading upstream's host page
 //! (src/vs/workbench/contrib/webview/browser/pre/index.html) as macos.rs does. GPUI draws the view's pixels from a
 //! dynamic texture and hands it the pointer and the keys over its box, on X11 and Wayland alike: a Wayland surface cannot
-//! hold another client's (port/notes.md milestone 23, "Webviews"). WebKitGTK refuses a scheme handler on `https`, so a
-//! TLS proxy on loopback, set as the view's https proxy, stands in for the service worker: it answers
-//! `https://*.vscode-webview.vscode-cdn.net` and `https://*.vscode-resource.vscode-cdn.net` with a certificate the
-//! view's context trusts for those hosts only, and tunnels every other host. A script message handler stands in for the
-//! window `message` event, as on macOS. GTK runs on GPUI's main thread, iterated by `pump_gtk`.
+//! hold another client's (port/notes.md milestone 23, "Webviews"). A WebKitGTK custom URI scheme (`vscode-webview`)
+//! serves the host page directly. WebKitGTK refuses a scheme handler on `https`, so a TLS proxy on loopback, set as
+//! the view's https proxy, stands in for the service worker on `https://*.vscode-resource.vscode-cdn.net` with a
+//! certificate the view's context trusts for resource hosts only, and tunnels every other host. A script message handler
+//! stands in for the window `message` event, as on macOS. GTK runs on GPUI's main thread, iterated by `pump_gtk`.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -32,12 +32,12 @@ use openssl::x509::X509;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 pub use std::rc::Rc as Retained;
 use webkit2gtk::{
-    NetworkProxyMode, NetworkProxySettings, SecurityManagerExt, SettingsExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext, WebContextExt, WebInspectorExt,
-    WebViewExt, WebsiteDataManagerExt,
+    NetworkProxyMode, NetworkProxySettings, SecurityManagerExt, SettingsExt, URISchemeRequestExt, URISchemeResponse, URISchemeResponseExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserScript,
+    UserScriptInjectionTime, WebContext, WebContextExt, WebInspectorExt, WebViewExt, WebsiteDataManagerExt,
 };
 use x11::xlib;
 
-use super::{BRIDGE_SCRIPT, PAGE_KEY, HOST_SITE, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, is_host_page, is_subdomain, reason};
+use super::{BRIDGE_SCRIPT, HOST_SCHEME, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, PAGE_KEY, RESOURCE_AUTHORITY, Resources, Response, Webview, is_host_page, is_subdomain, reason};
 
 /// The view of a webview, which `place` shows.
 pub type View = Rc<Offscreen>;
@@ -138,7 +138,7 @@ fn takes_key(keystroke: &Keystroke, realized: bool) -> bool {
 #[cfg(test)]
 thread_local! {
     /// The window whose keys a webview's page takes in tests, which have no GTK and so no view.
-    static TEST_KEYBOARD_WINDOW: Cell<Option<AnyWindowHandle>> = const { Cell::new(None) };
+    static TEST_KEYBOARD_WINDOW: std::cell::Cell<Option<AnyWindowHandle>> = const { std::cell::Cell::new(None) };
 }
 
 /// Gives the keys of `window` to a webview's page in a test, as a view with the keyboard there would take them.
@@ -744,7 +744,6 @@ impl Native {
         let address = gio::InetSocketAddress::new(&gio::InetAddress::new_loopback(gio::SocketFamily::Ipv4), 0);
         let address = proxy.add_address(&address, gio::SocketType::Stream, gio::SocketProtocol::Tcp, None::<&glib::Object>).expect("a loopback port");
         let port = address.downcast::<gio::InetSocketAddress>().expect("an inet address").port();
-        let trusted = certificate.clone();
         let (proxy_token, proxy_auth) = proxy_credentials();
         let state = Rc::new(ProxyState { resources: resources.clone(), context: context.clone(), certificate, tls, port, proxy_auth });
         proxy.connect_incoming(move |_, connection, _| {
@@ -755,8 +754,24 @@ impl Native {
         let mut settings = NetworkProxySettings::new(None, &[]);
         settings.add_proxy_for_scheme("https", &format!("http://rscode:{proxy_token}@127.0.0.1:{port}"));
         context.website_data_manager().expect("a context has a data manager").set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut settings));
+        let host_resources = resources.clone();
+        context.register_uri_scheme(HOST_SCHEME, move |request| {
+            let path = request.path().map(|path| crate::uri::percent_decode(path.as_str())).unwrap_or_default();
+            let (status, headers, body) = host_resources.read_host_file(&path);
+            let length = body.len() as i64;
+            let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(body));
+            let response = URISchemeResponse::new(&stream, length);
+            response.set_status(u32::from(status), Some(reason(status)));
+            if let Some((_, content_type)) = headers.iter().find(|(key, _)| key.eq_ignore_ascii_case("content-type")) {
+                response.set_content_type(content_type);
+            }
+            request.finish_with_response(&response);
+        });
+        let security = context.security_manager().expect("a context has a security manager");
+        security.register_uri_scheme_as_secure(HOST_SCHEME);
+        security.register_uri_scheme_as_cors_enabled(HOST_SCHEME);
         // HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
-        context.security_manager().expect("a context has a security manager").register_uri_scheme_as_secure("http");
+        security.register_uri_scheme_as_secure("http");
 
         let content = UserContentManager::new();
         content.register_script_message_handler(MESSAGE_HANDLER);
@@ -765,7 +780,7 @@ impl Native {
         let web = webkit2gtk::WebView::builder().web_context(&context).user_content_manager(&content).build();
         // The host of the committed page: `uri()` names a requested page from the start of its load, while the old document
         // still runs, so only `Committed` says which document is the one posting.
-        let origin = url::Url::parse(&url).expect("host page URL").origin();
+        let origin = url::Url::parse(&url).expect("host page URL");
         let committed = Rc::new(Cell::new(false));
         web.connect_load_changed({
             let committed = committed.clone();
@@ -786,11 +801,6 @@ impl Native {
         });
         // The page background shows until the host page paints, as the transparent iframe does upstream.
         web.set_background_color(&gdk::RGBA::new(0., 0., 0., 0.));
-        // The host page's host is trusted before its first load, so the page never waits on the proxy's CONNECT for it.
-        if let Some(host) = proxied_host(&url) {
-            context.allow_tls_certificate_for_host(&trusted, &host);
-        }
-        reload_on_own_certificate(&web, context.clone(), trusted);
         load_with_http_rules(&web, &content, url);
         pump::nudge_pump();
         Native { view: Offscreen::new(web), content, proxy }
@@ -847,32 +857,6 @@ impl Native {
         self.view.web.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
         pump::nudge_pump();
     }
-}
-
-/// The host of `url` when the proxy answers it with its own certificate (the host page and resource hosts).
-fn proxied_host(url: &str) -> Option<String> {
-    let host = url::Url::parse(url).ok()?.host_str()?.to_ascii_lowercase();
-    (is_subdomain(&host, HOST_SITE) || is_subdomain(&host, RESOURCE_AUTHORITY)).then_some(host)
-}
-
-/// How many times one view reloads a page its own certificate was refused for before WebKit's error page shows.
-const TLS_RELOADS: u32 = 3;
-
-/// A page of the proxy's hosts refused for the proxy's own certificate (the trust reached a network process that is
-/// gone, or reached it after the handshake) is trusted again and reloaded, a few times, instead of showing WebKit's
-/// "Unacceptable TLS certificate". Any other certificate keeps WebKit's error.
-fn reload_on_own_certificate(view: &webkit2gtk::WebView, context: WebContext, certificate: gio::TlsCertificate) {
-    let reloads = Cell::new(0u32);
-    view.connect_load_failed_with_tls_errors(move |view, uri, refused, _| {
-        let Some(host) = proxied_host(uri) else { return false };
-        if !refused.is_same(&certificate) || reloads.get() >= TLS_RELOADS {
-            return false;
-        }
-        reloads.set(reloads.get() + 1);
-        context.allow_tls_certificate_for_host(&certificate, &host);
-        view.load_uri(uri);
-        true
-    });
 }
 
 /// Loads `url` in `view` once HTTP_LOOPBACK_ONLY_RULES are a filter of `content`; webkit2gtk-rs binds no filter store.
@@ -962,7 +946,7 @@ pub fn gpui_x_window(window: &Window) -> Option<xlib::Window> {
 fn proxy_certificate() -> (gio::TlsCertificate, SslContext) {
     static PEM: OnceLock<(String, String)> = OnceLock::new();
     let (certificate, key) = PEM.get_or_init(|| {
-        let names = vec![format!("*.{HOST_SITE}"), format!("*.{RESOURCE_AUTHORITY}")];
+        let names = vec![format!("*.{RESOURCE_AUTHORITY}")];
         let certified = rcgen::generate_simple_self_signed(names).expect("a self-signed certificate");
         (certified.cert.pem(), certified.signing_key.serialize_pem())
     });
@@ -1014,7 +998,7 @@ fn authorize_proxy_client(own_connection: bool, provided: Option<&str>, expected
     }
 }
 
-/// One proxy connection: `CONNECT host:port`, then the host page or resources over TLS, or a tunnel to another host.
+/// One proxy connection: `CONNECT host:port`, then resources over TLS, or a tunnel to another host.
 async fn serve(connection: gio::SocketConnection, state: Rc<ProxyState>) {
     let client = connection.remote_address().ok().and_then(|address| address.downcast::<gio::InetSocketAddress>().ok()).map(SocketAddr::from);
     let uid = std::fs::metadata("/proc/self").map(|metadata| metadata.uid());
@@ -1044,7 +1028,7 @@ async fn serve(connection: gio::SocketConnection, state: Rc<ProxyState>) {
     }
     let Some(target) = head.line.strip_prefix("CONNECT ").and_then(|rest| rest.split(' ').next()).map(str::to_string) else { return };
     let host = target.rsplit_once(':').map_or(target.as_str(), |(host, _)| host).to_ascii_lowercase();
-    if !is_subdomain(&host, HOST_SITE) && !is_subdomain(&host, RESOURCE_AUTHORITY) {
+    if !is_subdomain(&host, RESOURCE_AUTHORITY) {
         let Ok(upstream) = gio::SocketClient::new().connect_to_host_future(&target, 443).await else {
             let _ = output.write_all_future(b"HTTP/1.1 502 Bad Gateway\r\n\r\n", glib::Priority::DEFAULT).await;
             return;
@@ -1131,7 +1115,7 @@ async fn answer(state: &ProxyState, host: &str, head: &Head) -> Response {
     let (Some("GET"), Some(target)) = (parts.next(), parts.next()) else { return (405, Vec::new(), Vec::new()) };
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let (sender, receiver) = oneshot::channel();
-    state.resources.serve(host, &crate::uri::percent_decode(path), &crate::uri::percent_decode(query), head.range.clone(), move |response| {
+    state.resources.serve("https", host, &crate::uri::percent_decode(path), &crate::uri::percent_decode(query), head.range.clone(), move |response| {
         let _ = sender.send(response);
     });
     // The workbench dropped the read without an answer.
@@ -1157,7 +1141,7 @@ mod tests {
     use gpui::{Modifiers, MouseButton};
     use gtk::gdk;
 
-    use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxied_host, proxy_credentials, read_image, unpremultiply_bgra};
+    use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxy_credentials, read_image, unpremultiply_bgra};
 
     #[test]
     fn unpremultiply_matches_the_division_for_every_alpha_and_channel() {
@@ -1191,15 +1175,6 @@ mod tests {
         assert_eq!(out, [12, 1, 2, 255, 25, 1, 3, 128, 22, 1, 2, 255, 45, 1, 3, 128]);
         let outside = Bounds::new(point(DevicePixels(4), DevicePixels(3)), size(DevicePixels(2), DevicePixels(1)));
         assert_eq!(read_image(&image, outside, &mut out), None);
-    }
-
-    #[test]
-    fn proxied_host_names_the_hosts_the_proxy_answers_with_its_own_certificate() {
-        assert_eq!(proxied_host("https://abc123.vscode-webview.vscode-cdn.net/index.html?id=1").as_deref(), Some("abc123.vscode-webview.vscode-cdn.net"));
-        assert_eq!(proxied_host("https://File+.VSCODE-resource.vscode-cdn.net/home/a.png").as_deref(), Some("file+.vscode-resource.vscode-cdn.net"));
-        assert_eq!(proxied_host("https://example.com/index.html"), None);
-        assert_eq!(proxied_host("https://vscode-webview.vscode-cdn.net.example.com/"), None);
-        assert_eq!(proxied_host("not a url"), None);
     }
 
     fn loopback(last: u8, port: u16) -> SocketAddrV4 {

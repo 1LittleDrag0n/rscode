@@ -161,7 +161,12 @@ impl Workbench {
             }
             "$setOptions" => {
                 if let Some(panel) = self.webview_panel_mut(&handle) {
-                    panel.content_options = arg(1);
+                    let options = arg(1);
+                    // webviewElement.ts `contentOptions`: skip the reload when every content option is equal.
+                    if options == panel.content_options {
+                        return Outcome::done();
+                    }
+                    panel.content_options = options;
                     if let Some(webview) = &panel.webview {
                         webview.set_local_resource_roots(local_resource_roots(&panel.content_options));
                     }
