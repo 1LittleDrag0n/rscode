@@ -177,6 +177,8 @@ struct OffscreenState {
     painted_in: Option<gpui::EntityId>,
     /// GPUI's scale over GTK's: GTK pixels per GPUI pixel, the page's zoom.
     zoom: f64,
+    /// The size `show` last gave the view, in GTK pixels (`resize_to`).
+    size: Option<(i32, i32)>,
     /// The part of the view GPUI shows, in device pixels from the view's origin, and the texture holding it.
     shown: Bounds<DevicePixels>,
     texture: Option<(DynamicTexture, gpui::Size<DevicePixels>)>,
@@ -211,6 +213,15 @@ impl Drop for Offscreen {
             });
         }
     }
+}
+
+/// Whether a view `show` last gave the size in `given` takes `size` as a new one, which `given` then holds. Weighed
+/// against the size given rather than the one GTK reports: on a Wayland compositor without server-side decorations
+/// (Weston, for one) GTK decorates the offscreen window on the client, and `gtk_window_get_size` leaves the decorations'
+/// margins out (751x879 for 803x931). Every GPUI frame then resized the view to the size it already had, and GTK's
+/// relayout damaged the whole page: a full upload and one more GPUI frame for each frame GPUI drew, idle included.
+fn resize_to(given: &mut Option<(i32, i32)>, size: (i32, i32)) -> bool {
+    given.replace(size) != Some(size)
 }
 
 impl Offscreen {
@@ -264,7 +275,7 @@ impl Offscreen {
         let zoom = f64::from(scale) / f64::from(self.window.scale_factor());
         let gtk_size = |pixels: Pixels| ((f64::from(f32::from(pixels)) * zoom).round() as i32).max(1);
         let (width, height) = (gtk_size(frame.size.width), gtk_size(frame.size.height));
-        if self.window.size() != (width, height) {
+        if resize_to(&mut self.state.borrow_mut().size, (width, height)) {
             pump::nudge_pump();
             self.web.set_size_request(width, height);
             self.window.resize(width, height);
@@ -1248,5 +1259,15 @@ mod tests {
     fn a_release_holds_the_released_button_in_its_state() {
         assert_eq!(gdk_pointer(Pointer::Up { button: MouseButton::Left }, Modifiers::default()), GdkPointer { kind: gdk::ffi::GDK_BUTTON_RELEASE, button: 1, state: gdk::ffi::GDK_BUTTON1_MASK });
         assert_eq!(gdk_pointer(Pointer::Up { button: MouseButton::Navigate(gpui::NavigationDirection::Back) }, Modifiers::default()), GdkPointer { kind: gdk::ffi::GDK_BUTTON_RELEASE, button: 8, state: 0 });
+    }
+
+    /// GTK's report of the view's size plays no part: under client-side decorations it never matched the size given.
+    #[test]
+    fn a_view_is_resized_only_when_the_size_it_is_given_changes() {
+        let mut given = None;
+        assert!(super::resize_to(&mut given, (803, 931)), "the first size");
+        assert!(!super::resize_to(&mut given, (803, 931)), "the same size again");
+        assert!(super::resize_to(&mut given, (803, 900)));
+        assert_eq!(given, Some((803, 900)));
     }
 }
