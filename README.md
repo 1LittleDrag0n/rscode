@@ -11,6 +11,8 @@
   &nbsp;·&nbsp;
   <a href="#translation">Translation</a>
   &nbsp;·&nbsp;
+  <a href="#cost"><b>Cost</b></a>
+  &nbsp;·&nbsp;
   <a href="#build">Build</a>
 </p>
 
@@ -122,9 +124,9 @@ The [offline inventory](port/tools/translation/readme-translation.ts) compares t
 
 ## Cost
 
-Available logs for Claude Code, Codex and Antigravity cover 159,058 model calls across 2,349 sessions from November 23 to December 20, 2026. The [estimated cost by tool and model](port/results/project/cost.md) totals **$11,251** at OpenRouter list prices.
+The estimate uses [OpenRouter token prices](https://openrouter.ai/api/v1/models) for calls logged by Claude Code, Codex and Antigravity. It excludes subscriptions. Some days have incomplete logs, and early figures are rounded.
 
-![Reading 19.0 billion cached tokens cost $3,973. At the full input price the same tokens would cost $80,427.](port/assets/cost.svg)
+![Estimated cost of $11,251 across 159,058 calls in 2,349 sessions. Claude Opus 5.5 accounted for about 90%. Cache reads cost $3,973 versus $80,427 at full input prices.](port/assets/cost.svg)
 
 ## Download
 
