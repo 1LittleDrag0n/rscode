@@ -159,6 +159,10 @@ impl Registry {
         }
         if !cfg!(target_os = "macos") {
             settings.extend(windows_and_linux_settings());
+            // desktop.contribution.ts: `isMacintosh ? 'off' : 'on'`, and the macOS dump holds the 'off'.
+            if let Some(schema) = settings.get_mut("window.openWithoutArgumentsInNewWindow") {
+                schema["default"] = json!("on");
+            }
         }
         // externalTerminal.contribution.ts: the external terminal settings default to the platform's terminal.
         for (key, default) in [
@@ -679,6 +683,15 @@ mod tests {
         assert_eq!(registry.properties.contains_key("security.allowedUNCHosts"), cfg!(windows));
         assert_eq!(windows_settings()["security.restrictUNCAccess"]["default"], json!(true));
         assert_eq!(windows_settings()["security.allowedUNCHosts"]["default"], json!([]));
+    }
+
+    /// desktop.contribution.ts: `window.openWithoutArgumentsInNewWindow` defaults to `isMacintosh ? 'off' : 'on'`; on
+    /// Linux a second launch without arguments (the dock's New Window) must open a window, not focus the last one.
+    #[test]
+    fn a_second_launch_without_arguments_opens_a_window_except_on_macos() {
+        let registry = Registry::with_extensions(&[]);
+        let expected = if cfg!(target_os = "macos") { "off" } else { "on" };
+        assert_eq!(registry.properties["window.openWithoutArgumentsInNewWindow"].default, json!(expected));
     }
 
     #[test]
