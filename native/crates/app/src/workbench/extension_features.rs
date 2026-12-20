@@ -254,7 +254,8 @@ fn commands_table(contributes: &Value) -> FeatureData {
     let implicit: Vec<Value> = commands.iter().filter(|command| !in_palette.contains(&command.id.as_str())).map(|command| serde_json::json!({ "command": command.id })).collect();
     if !implicit.is_empty() {
         match entries.iter_mut().find(|(context, _)| context == "commandPalette") {
-            Some((_, palette)) => palette.as_array_mut().expect("a contributed menu is an array").extend(implicit),
+            Some((_, Value::Array(palette))) => palette.extend(implicit),
+            Some((_, palette)) => *palette = Value::Array(implicit),
             None => entries.push(("commandPalette".into(), Value::Array(implicit))),
         }
     }
@@ -535,7 +536,7 @@ const CODE_BACKGROUND: Rgba = Rgba { r: 128. / 255., g: 128. / 255., b: 128. / 2
 
 impl Workbench {
     pub(super) fn feature_markdown(&self, id: &str, markdown: &str, cx: &mut Context<Self>) -> Div {
-        let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: markdown, is_trusted: &Value::Bool(false), support_theme_icons: true });
+        let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: markdown, is_trusted: &Value::Bool(false), support_theme_icons: true, support_html: false });
         let style = MarkdownStyle { font_size: 13., line_height: 19.5, foreground: self.foreground_or("foreground"), link_foreground: self.color("textLink.foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: false, code_font: None };
         self.markdown_blocks(id, &blocks, style, "", cx)
     }
@@ -645,7 +646,7 @@ fn cell_widths(cell: &Cell, ui_font: &gpui::Font, window: &Window) -> ColumnWidt
     match cell {
         Cell::Text(text) => lines_widths(text, ui_font, 13., window),
         Cell::Markdown(markdown) => {
-            let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: markdown, is_trusted: &Value::Bool(false), support_theme_icons: true });
+            let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: markdown, is_trusted: &Value::Bool(false), support_theme_icons: true, support_html: false });
             blocks_widths(&blocks, ui_font, window)
         }
         // quick_input_view.rs `key_cap`: 2px margins, 5px padding and a 1px border around 11px text, at least 24px wide.

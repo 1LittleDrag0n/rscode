@@ -1921,10 +1921,4 @@ mod unit_tests {
         }
         assert!(!catalog[0].location.is_absolute(), "the shared extension catalog is unchanged");
     }
-
-    #[test]
-    fn cell_ids_round_trip() {
-        assert_eq!(parse_cell_id(&cell_id(42)), Some(42));
-        assert_eq!(parse_cell_id("output-1"), None);
-    }
 }

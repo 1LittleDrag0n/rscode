@@ -1,6 +1,8 @@
-**{{channel}} · RSCode {{version}} · VS Code {{upstream}}** · [Full changelog]({{compare}})
+**{{channel}} · RSCode {{version}} · VS Code {{upstream}}**
 
-{{One sentence about the biggest improvement for someone upgrading.}}
+**{{Most important change for users upgrading, especially a change to signing or security.}}** {{Explain what changed from the previous release, which downloads it affects and any action users must take.}}
+
+{{State the verified Windows signing and macOS notarization status. Explain how to check the installer and the extracted executable and how to verify the ZIP checksum.}} [Verify a Windows download](https://github.com/rokartur/rscode/blob/v{{version}}/SECURITY.md#verify-a-windows-download)
 
 ## Highlights
 
@@ -9,15 +11,46 @@
 
 ## Download
 
-- **macOS** · [Apple silicon]({{assets}}/RSCode-{{version}}-darwin-arm64.zip) · [Intel]({{assets}}/RSCode-{{version}}-darwin-x64.zip)
-- **Windows** · [x64 installer]({{assets}}/RSCodeUserSetup-x64-{{version}}.exe) · [ARM64 installer]({{assets}}/RSCodeUserSetup-arm64-{{version}}.exe)
-- **Linux** · Debian [x64]({{assets}}/RSCode-{{version}}-linux-x64.deb) / [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.deb) · RPM [x64]({{assets}}/RSCode-{{version}}-linux-x64.rpm) / [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.rpm)
+| Package | x64 | ARM64 |
+|---|---|---|
+| Windows installer | [x64]({{assets}}/RSCodeUserSetup-x64-{{version}}.exe) | [ARM64]({{assets}}/RSCodeUserSetup-arm64-{{version}}.exe) |
+| Windows portable ZIP | [x64]({{assets}}/RSCode-{{version}}-win32-x64.zip) | [ARM64]({{assets}}/RSCode-{{version}}-win32-arm64.zip) |
+| macOS DMG | [Intel]({{assets}}/RSCode-{{version}}-darwin-x64.dmg) | [Apple silicon]({{assets}}/RSCode-{{version}}-darwin-arm64.dmg) |
+| macOS ZIP | [Intel]({{assets}}/RSCode-{{version}}-darwin-x64.zip) | [Apple silicon]({{assets}}/RSCode-{{version}}-darwin-arm64.zip) |
+| Linux AppImage | [x64]({{assets}}/RSCode-{{version}}-linux-x64.AppImage) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.AppImage) |
+| Linux AppImage update metadata | [x64]({{assets}}/RSCode-{{version}}-linux-x64.AppImage.zsync) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.AppImage.zsync) |
+| Linux Debian | [x64]({{assets}}/RSCode-{{version}}-linux-x64.deb) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.deb) |
+| Linux RPM | [x64]({{assets}}/RSCode-{{version}}-linux-x64.rpm) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.rpm) |
+| Linux Flatpak | [x64]({{assets}}/RSCode-{{version}}-linux-x64.flatpak) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.flatpak) |
+| Linux Snap | [x64]({{assets}}/RSCode-{{version}}-linux-x64.snap) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.snap) |
+| Linux archive | [x64]({{assets}}/RSCode-{{version}}-linux-x64.tar.gz) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.tar.gz) |
 
-[All packages and SHA-256 checksums]({{release}}) · [Verify a Windows download](https://github.com/rokartur/rscode/blob/main/SECURITY.md#verify-a-windows-download)
+{{List platform requirements and known limitations for this build.}} [All release assets]({{release}})
 
-## Before you update
+<details>
+<summary>SHA-256 checksums</summary>
 
-{{Required actions, known limitations and signing status for this build. Remove this section if empty.}}
+| File | SHA-256 |
+|---|---|
+| `{{Exact filename for each download}}` | `{{SHA-256 from the uploaded asset}}` |
+
+</details>
+
+## Full changelog since {{previous}}
+
+[Compare all commits]({{compare}})
+
+### {{Platform}}
+
+- {{Describe each platform change and link its PR or direct commit. Repeat for each affected platform.}}
+
+### {{Feature or area}}
+
+- {{Cover all remaining changes by topic, including fixes and performance work. Link each PR or direct commit.}}
+
+### Installation, documentation and builds
+
+- {{Include packaging, tooling, documentation and release changes with their PR or commit links.}}
 
 ## Benchmark
 
@@ -30,31 +63,17 @@
 
 Median of {{runs}} runs after warm-up with `port/tools/perf/bench` on {{machine}}, {{date}}. Build `{{commit}}` opened {{workspace}} with {{cache}} cache. One-minute load {{load}}, memory pressure {{pressure}}.
 
-| Metric | RSCode {{version}} | VS Code {{upstream}} | Zed {{zed}} |
-|---|---:|---:|---:|
-| First window (s) | | | |
-| Ready (s) | | | |
-| CPU until ready (s) | | | |
-| Idle CPU (% of a core) | | | |
-| Quit (s) | | | |
-| Peak footprint (MiB) | | | |
-| Peak RSS (MiB) | | | |
-| Footprint at 90 s (MiB) | | | |
-| RSS at 90 s (MiB) | | | |
-| Extension host footprint (MiB) | | | - |
+| Metric | RSCode {{version}} | VS Code {{upstream}} | Zed {{zed}} | Winc {{winc}} | Wu {{wu}} |
+|---|---:|---:|---:|---:|---:|
+| First window (s) | | | | | |
+| Ready (s) | | | | | |
+| CPU until ready (s) | | | | | |
+| Idle CPU (% of a core) | | | | | |
+| Quit (s) | | | | | |
+| Peak footprint (MiB) | | | | | |
+| Peak RSS (MiB) | | | | | |
+| Footprint at 90 s (MiB) | | | | | |
+| RSS at 90 s (MiB) | | | | | |
+| Extension host footprint (MiB) | | | - | - | - |
 
 </details>
-
-## More changes
-
-### Editor and workbench
-
-- {{Describe a user-visible change and link the issue or PR.}}
-
-### Extensions
-
-- {{Describe the effect on extension users or authors.}}
-
-### Platform fixes
-
-- **{{Platform}}** — {{Describe the fix.}}

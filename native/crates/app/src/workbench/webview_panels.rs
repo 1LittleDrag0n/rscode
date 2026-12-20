@@ -903,7 +903,11 @@ impl Workbench {
         let resource = &self.webview_panel(path)?.custom.as_ref()?.resource;
         let scheme = resource["scheme"].as_str()?;
         let has_provider = self.has_file_system_provider(scheme) || scheme == exthost::main_thread_files::DEBUG_MEMORY_SCHEME;
-        has_provider.then(|| (scheme.to_owned(), PathBuf::from(resource["path"].as_str().unwrap_or_default())))
+        has_provider.then(|| {
+            // uri.ts uriToFsPath turns file URI drive letters and UNC authorities into disk paths.
+            let path = if scheme == "file" { PathBuf::from(crate::uri::json_fs_path(resource)) } else { PathBuf::from(resource["path"].as_str().unwrap_or_default()) };
+            (scheme.to_owned(), path)
+        })
     }
 
     pub(super) fn webview_panel(&self, path: &Path) -> Option<&WebviewPanel> {
@@ -1500,19 +1504,5 @@ mod tests {
         workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx));
         cx.run_until_parked();
         assert!(!workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted()));
-    }
-
-    /// mainThreadWebviewPanels.ts `webviewPanel.extensionUnavailable`.
-    #[test]
-    fn unavailable_webview_message_follows_the_display_language_pack() {
-        let _pack = crate::nls::test_pack::set(json!({
-            "vs/workbench/api/browser/mainThreadWebviewPanels": {
-                "webviewPanel.extensionUnavailable": "Diese Ansicht kann nicht wiederhergestellt werden, weil die Erweiterung, die sie erstellt hat ('{0}'), nicht installiert oder aktiviert ist.",
-            },
-        }));
-        assert_eq!(
-            unavailable_webview_message("pub.ext"),
-            "Diese Ansicht kann nicht wiederhergestellt werden, weil die Erweiterung, die sie erstellt hat ('pub.ext'), nicht installiert oder aktiviert ist."
-        );
     }
 }

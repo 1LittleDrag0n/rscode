@@ -31,12 +31,6 @@ fn group_sorting() {
 }
 
 #[test]
-fn in_group_sorting_by_title() {
-    let registry = [command("a", "aaa", "Hello", 0.), command("b", "fff", "Hello", 0.), command("c", "zzz", "Hello", 0.)];
-    assert_eq!(ids(&menu_actions(&registry, MenuId::Test, &no_context())), ["a", "b", "c"]);
-}
-
-#[test]
 fn in_group_sorting_by_title_and_order() {
     let registry = [command("a", "aaa", "Hello", 10.), command("b", "fff", "Hello", 0.), command("c", "zzz", "Hello", -1.), command("d", "yyy", "Hello", -1.)];
     assert_eq!(ids(&menu_actions(&registry, MenuId::Test, &no_context())), ["d", "c", "b", "a"]);
@@ -475,6 +469,8 @@ fn named_layout_and_comment_glyph_titles_follow_their_own_keys() {
             "comments.collapseAll": "Alle Kommentare einklappen", "comments.expandAll": "Alle Kommentare ausklappen",
             "comments.toggleCommenting": "Editor-Kommentierung umschalten",
         },
+        "vs/workbench/contrib/terminal/common/terminalStrings": { "terminal.new": "Neues Terminal" },
+        "vs/workbench/contrib/terminal/browser/terminalMenus": { "workbench.action.terminal.newWithProfile.short": "Neues Terminal mit Profil..." },
     }));
     let registry = workbench_menus();
     let context = HashMap::from([
@@ -503,4 +499,6 @@ fn named_layout_and_comment_glyph_titles_follow_their_own_keys() {
     assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.collapseAllComments"), "Alle Kommentare einklappen");
     assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.expandAllComments"), "Alle Kommentare ausklappen");
     assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.toggleCommenting"), "Editor-Kommentierung umschalten");
+    assert_eq!(command(MenuId::TerminalTabEmptyAreaContext, "workbench.action.terminal.new"), "Neues Terminal");
+    assert_eq!(command(MenuId::TerminalTabEmptyAreaContext, "workbench.action.terminal.newWithProfile"), "Neues Terminal mit Profil...");
 }

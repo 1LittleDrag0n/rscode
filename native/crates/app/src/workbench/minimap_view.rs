@@ -20,7 +20,7 @@ use crate::editor::minimap::{
     SliderOptions, compute_minimap_layout, contained_minimap_line_count, decoration_fills, render_lines,
 };
 use crate::editor::folding::{FoldDecoration, hidden_range};
-use crate::editor::section_headers::{FindOptions, SectionHeader, find_section_headers, fit_section_header};
+use crate::editor::section_headers::{FindOptions, SectionHeader, find_section_headers, fit_section_header, moved_section_headers};
 use crate::editor::{OpenEditor, Position, TextModel, Viewport};
 use crate::theme::relative_luminance;
 use crate::workbench::editor_options::{
@@ -555,28 +555,10 @@ impl Workbench {
         fills
     }
 
-    /// sectionHeaders.ts `SectionHeaderDetector` and `getSectionHeaderDecorationsInViewport`: the headers from a font
-    /// size above the first line to the last.
-    /// Found again for each model version, on the UI thread rather than in the worker: port/notes.md "Scheduling
-    /// differences". New tokens find them again at most once a second (`onDidChangeModelTokens`), and once all are in.
+    /// sectionHeaders.ts `getSectionHeaderDecorationsInViewport`: the headers from a font size above the first line to
+    /// the last.
     fn minimap_section_labels(&self, editor: &OpenEditor, info: &MinimapLayoutInfo, pixel_ratio: f64, layout: &MinimapLayout, options: &SectionHeaderOptions, sampling: Option<&MinimapSampling>) -> Vec<SectionLabel> {
-        let key = (editor.model_id, editor.text_model().version_id, options.show_region, options.mark_regex.clone());
-        let first_untrusted = {
-            let document = editor.document();
-            document.tokens.first_untrusted_line(&document.lines)
-        };
-        let mut cached = self.minimap.section_headers.borrow_mut();
-        let fresh = cached.as_ref().filter(|(cached_key, tokens_at, found, _)| {
-            *cached_key == key && (*tokens_at == first_untrusted || (first_untrusted.is_some() && found.elapsed() < TOKENS_CHANGED_DELAY))
-        });
-        let headers = match fresh {
-            Some((.., headers)) => headers.clone(),
-            None => {
-                let headers = Rc::new(section_headers(editor, options));
-                *cached = Some((key, first_untrusted, Instant::now(), headers.clone()));
-                headers
-            }
-        };
+        let headers = self.found_section_headers(editor, options);
         let header_lines = options.font_size * pixel_ratio / info.line_height;
         let first_line = (layout.start_line_number as f64 - header_lines).max(1.).floor() as usize;
         let mut labels: Vec<SectionLabel> = headers
@@ -590,6 +572,38 @@ impl Workbench {
             .collect();
         labels.sort_by_key(|label| label.view_line);
         labels
+    }
+
+    /// sectionHeaders.ts `SectionHeaderDetector`: the decorations of the editor's section headers. Found again 250 ms
+    /// after the editor's last edit (`computeSectionHeaders`, model_events.rs `FindSoon`), the ones found before moving
+    /// with the edits meanwhile; found at once for a model version the editor did not edit or other options. On the UI
+    /// thread rather than in the worker: port/notes.md "Scheduling differences". New tokens find them again at most
+    /// once a second (`onDidChangeModelTokens`), and once all are in.
+    pub(super) fn found_section_headers(&self, editor: &OpenEditor, options: &SectionHeaderOptions) -> Rc<Vec<SectionHeader>> {
+        let key = (editor.model_id, options.show_region, options.mark_regex.clone());
+        let version = editor.text_model().version_id;
+        let waiting = self.find_soon.model_id == Some(editor.model_id);
+        let first_untrusted = {
+            let document = editor.document();
+            document.tokens.first_untrusted_line(&document.lines)
+        };
+        let mut cached = self.minimap.section_headers.borrow_mut();
+        'headers: {
+            if let Some(found) = cached.as_mut().filter(|found| found.key == key) {
+                let tokens_seen = found.tokens_at == first_untrusted || (first_untrusted.is_some() && found.at.elapsed() < TOKENS_CHANGED_DELAY);
+                if found.shown == version && (waiting || (found.found == version && tokens_seen)) {
+                    break 'headers found.headers.clone();
+                }
+                if waiting && let Some(moved) = moved_section_headers(&found.headers, &editor.text_model(), found.shown) {
+                    found.shown = version;
+                    found.headers = Rc::new(moved);
+                    break 'headers found.headers.clone();
+                }
+            }
+            let headers = Rc::new(section_headers(editor, options));
+            *cached = Some(FoundSectionHeaders { key, found: version, shown: version, tokens_at: first_untrusted, at: Instant::now(), headers: headers.clone() });
+            headers
+        }
     }
 
     /// `MinimapOptions._getMinimapBackground`: `minimap.background`, else the token color map's default background.
@@ -698,10 +712,16 @@ impl Workbench {
     }
 }
 
-type SectionHeaderKey = (u32, u32, bool, Option<String>);
-
-/// Section headers with their key, the first line then waiting for tokens, and when they were found.
-type FoundSectionHeaders = (SectionHeaderKey, Option<usize>, Instant, Rc<Vec<SectionHeader>>);
+/// Section headers of a code editor under some options (`show_region`, `mark_regex`): found at model version
+/// `found`, moved with the edits up to version `shown`; the first line then waiting for tokens, and when they were found.
+struct FoundSectionHeaders {
+    key: (u32, bool, Option<String>),
+    found: u32,
+    shown: u32,
+    tokens_at: Option<usize>,
+    at: Instant,
+    headers: Rc<Vec<SectionHeader>>,
+}
 
 /// The `editor.minimap` section header options as editorOptions.ts `EditorMinimap.validate` reads them.
 pub(super) struct SectionHeaderOptions {

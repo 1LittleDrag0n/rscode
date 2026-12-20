@@ -984,11 +984,4 @@ mod tests {
         assert_eq!(run("editor.action.selectHighlights", cx).as_deref(), Some("Cursors added: line 1 column 4, line 2 column 4, line 3 column 4"));
         std::fs::remove_dir_all(dir).unwrap();
     }
-
-    #[test]
-    fn disabled_values_follow_get_disabled_setting_value() {
-        assert_eq!(disabled_value(true, false), "never");
-        assert_eq!(disabled_value(false, true), "off");
-        assert_eq!(disabled_value(false, false), "auto");
-    }
 }

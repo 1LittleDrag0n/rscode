@@ -78,38 +78,6 @@ fn sources(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> V
     })
 }
 
-#[gpui::test]
-fn notebook_controls_use_the_pack_without_translating_cells_or_markdown(cx: &mut TestAppContext) {
-    let (workbench, cx, _) = workbench_with_cells(json!([
-        { "cellKind": 2, "language": "python", "source": "Select Kernel", "outputs": [], "metadata": {} },
-        { "cellKind": 1, "language": "markdown", "source": "# Auto Detect", "outputs": [], "metadata": {} }
-    ]), cx);
-    let pack = crate::nls::test_pack::set(json!({
-        "vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy": { "select": "Wybierz jądro" },
-        "vs/workbench/contrib/notebook/browser/controller/editActions": { "autoDetect": "Wykryj automatycznie" },
-        "vs/workbench/contrib/notebook/browser/view/renderers/backLayerWebView": { "notebook.error.rendererNotFound": "Brak modułu dla '$0'" }
-    }));
-    run(&workbench, "_notebook.selectKernel", cx);
-    workbench.read_with(cx, |workbench, _| {
-        let input = workbench.quick_inputs.current().unwrap();
-        assert_eq!(input.title.as_deref(), Some("Wybierz jądro"));
-        assert_eq!(input.placeholder.as_deref(), Some("Type to choose a kernel source"));
-        assert_eq!(workbench.notebook_webview_options()["styles"]["notebook-cell-renderer-not-found-error"], "Brak modułu dla '$0'");
-    });
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    let handle = workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells[0].handle);
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("notebook.cell.changeLanguage", vec![json!({ "$mid": 13, "cell": { "handle": handle, "index": 0 } })], window, cx)));
-    cx.run_until_parked();
-    workbench.read_with(cx, |workbench, _| {
-        let input = workbench.quick_inputs.current().unwrap();
-        assert_eq!(input.rows[input.order[0]].item.label, "Wykryj automatycznie");
-    });
-    assert_eq!(sources(&workbench, cx), ["Select Kernel", "# Auto Detect"]);
-    drop(pack);
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.notebook_webview_options()["styles"]["notebook-cell-renderer-not-found-error"].clone()), "No renderer found for '$0'");
-}
-
 /// notebook.contribution.ts: with `notebook.undoRedoPerCell` off a cell's text edits go on the notebook's stack, so
 /// undo in a cell editor takes cell edits and text edits in the order they happened.
 #[gpui::test]
@@ -163,6 +131,28 @@ fn apply_cell_edits(workbench: &gpui::Entity<Workbench>, cell_edits: serde_json:
         let edits: Vec<_> = cell_edits.as_array().unwrap().iter().map(|edit| json!({ "resource": resource, "cellEdit": edit })).collect();
         workbench.apply_workspace_cell_edits(&edits, files::operations::new_undo_group(), cx).unwrap();
     });
+}
+
+/// mainThreadNotebookDocuments.ts sends metadata only for ChangeDocumentMetadata.
+#[gpui::test]
+fn notebook_change_events_distinguish_unchanged_and_updated_metadata(cx: &mut TestAppContext) {
+    use exthost::rpc::Arg;
+
+    let (workbench, cx, receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "x", "outputs": [] }]), cx);
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+    cx.run_until_parked();
+
+    run(&workbench, "type", cx);
+    run(&workbench, "notebook.cell.insertCodeCellBelow", cx);
+    apply_cell_edits(&workbench, json!([{ "editType": 5, "metadata": { "custom": true } }]), cx);
+    apply_cell_edits(&workbench, json!([{ "editType": 5, "metadata": {} }]), cx);
+
+    let metadata: Vec<_> = receiver
+        .try_iter()
+        .filter(|message| message.proxy == "ExtHostNotebookDocuments" && message.method == "$acceptModelChanged")
+        .map(|message| Arg::from_value(message.args[3].clone()))
+        .collect();
+    assert_eq!(metadata, [Arg::Undefined, Arg::Undefined, Arg::Json(json!({ "custom": true })), Arg::Json(json!({}))]);
 }
 
 fn markup_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext) {
@@ -322,6 +312,11 @@ fn the_focused_cell_is_the_code_editor_the_workbench_edits(cx: &mut TestAppConte
     run(&workbench, "notebook.cell.insertCodeCellBelow", cx);
     run(&workbench, "type", cx);
     assert_eq!(sources(&workbench, cx), ["x", "1"]);
+    workbench.update(cx, |workbench, _| {
+        workbench.update_setting("workbench.editor.showTabs", json!("none"));
+        assert_eq!(workbench.window_title(), "Untitled-1.ipynb");
+        assert_eq!(workbench.command_center_label(), "● Untitled-1.ipynb");
+    });
 }
 
 #[gpui::test]

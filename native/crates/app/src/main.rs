@@ -247,6 +247,8 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let launches = launch::listen(&socket);
+    #[cfg(unix)]
+    let listening = launches.is_some();
     let screenshot = flag_value("--screenshot").map(PathBuf::from);
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
     // Typed before the capture, as port/tools/reference/ref-screenshot types KEYS into the reference.
@@ -294,6 +296,7 @@ fn main() -> anyhow::Result<()> {
     perf::mark("code/didScanExtensions");
     // Artur: user extensions live in ~/.rscode/extensions, the default user data dir's extensions folder.
     let extensions_folder = flag_value("--extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
+    #[cfg(windows)]
     configure_unc_access(&user_data, &extensions_folder);
     // code/electron-main/main.ts `initServices` makes the extensions folder; the extensions watcher watches it.
     std::fs::create_dir_all(&extensions_folder)?;
@@ -329,7 +332,10 @@ fn main() -> anyhow::Result<()> {
         perf::mark("code/mainAppReady");
         workbench::accessibility::watch_assistive_apps(cx);
         #[cfg(target_os = "linux")]
-        webview::pump_gtk(cx);
+        {
+            webview::pump_gtk(cx);
+            workbench::warm_linux_monospace(cx);
+        }
         // app.ts `macOpenFiles`: AppKit sends the launch's documents before `applicationDidFinishLaunching:`; they take the
         // startup window's place and open from the task, as effects deferred from this callback never run.
         let launch_urls: Vec<Vec<String>> = std::iter::from_fn(|| urls.try_recv().ok()).collect();
@@ -378,6 +384,14 @@ fn main() -> anyhow::Result<()> {
             cx.activate(true);
         }
     });
+    // extensionHostStarter.ts `onWillShutdown`: the windows are closed; the extension hosts get their grace time to run
+    // `deactivate` and exit before the process does. A launch meanwhile starts an instance of its own (main.ts unlinks
+    // the instance lockfile on shutdown too).
+    #[cfg(unix)]
+    if listening {
+        let _ = std::fs::remove_file(&socket);
+    }
+    exthost::wait_for_exits();
     Ok(())
 }
 
@@ -433,6 +447,8 @@ pub(crate) struct CliProfile {
     pub disable_extensions: bool,
     /// Each `--disable-extension <id>` of that command line.
     pub disabled_extensions: Vec<String>,
+    /// `--disable-workspace-trust` of the command line that opens the window.
+    pub disable_workspace_trust: bool,
 }
 
 impl CliProfile {
@@ -443,7 +459,8 @@ impl CliProfile {
         let session_arguments = workbench::unattended_restart::SESSION_ARGUMENTS.iter().any(|id| parsed.flag(id));
         let disable_extensions = parsed.flag("disable-extensions");
         let disabled_extensions = parsed.strings("disable-extension").into_iter().map(str::to_owned).collect();
-        CliProfile { name, temp: args.iter().any(|arg| arg == "--profile-temp"), session_arguments, launched_from_cli, disable_extensions, disabled_extensions }
+        let disable_workspace_trust = parsed.flag("disable-workspace-trust");
+        CliProfile { name, temp: args.iter().any(|arg| arg == "--profile-temp"), session_arguments, launched_from_cli, disable_extensions, disabled_extensions, disable_workspace_trust }
     }
 
     pub fn is_forced(&self) -> bool {
@@ -459,18 +476,19 @@ fn the_disable_flags_come_from_the_window_s_own_command_line() {
     let of = |args: &[&str]| {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         let profile = CliProfile::from_args(&args, false);
-        (profile.disable_extensions, profile.disabled_extensions)
+        (profile.disable_extensions, profile.disabled_extensions, profile.disable_workspace_trust)
     };
-    assert_eq!(of(&["code", "/work"]), (false, Vec::new()), "a window opened with no flag leaves every extension enabled");
-    assert_eq!(of(&["code", "--disable-extensions", "/work"]), (true, Vec::new()));
-    assert_eq!(of(&["code", "--disable-extension", "ms-python.python", "/work"]), (false, vec!["ms-python.python".to_owned()]));
+    assert_eq!(of(&["code", "/work"]), (false, Vec::new(), false), "a window opened with no flag leaves every extension enabled");
+    assert_eq!(of(&["code", "--disable-extensions", "/work"]), (true, Vec::new(), false));
+    assert_eq!(of(&["code", "--disable-workspace-trust", "/work"]), (false, Vec::new(), true));
+    assert_eq!(of(&["code", "--disable-extension", "ms-python.python", "/work"]), (false, vec!["ms-python.python".to_owned()], false));
     assert_eq!(
         of(&["code", "--disable-extension", "ms-python.python", "--disable-extension", "vscode.git", "/work"]),
-        (false, vec!["ms-python.python".to_owned(), "vscode.git".to_owned()]),
+        (false, vec!["ms-python.python".to_owned(), "vscode.git".to_owned()], false),
         "every `--disable-extension` of the command line is kept"
     );
     // A later flag-less window does not inherit the first launch's flags: its own command line is what it reads.
-    assert_eq!(of(&["code"]), (false, Vec::new()));
+    assert_eq!(of(&["code"]), (false, Vec::new(), false));
 }
 
 /// `open_window` from a window's command: a failure is logged, the other windows stay.
@@ -560,7 +578,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     }
     let workspace_trust = workspace_trust::WorkspaceTrust::new(shared_storage.clone(), workspace_trust::Startup {
         // workspaceTrust.ts isWorkspaceTrustEnabled: only an explicit false turns the setting off.
-        enabled: !args.iter().any(|arg| arg == "--disable-workspace-trust") && setting("security.workspace.trust.enabled") != Some(json!(false)),
+        enabled: !(cli_profile.disable_workspace_trust || args.iter().any(|arg| arg == "--disable-workspace-trust")) && setting("security.workspace.trust.enabled") != Some(json!(false)),
         workspace: workspace.as_ref(),
         empty_window_trusted: setting("security.workspace.trust.emptyWindow") == Some(json!(true)),
         workspace_storage: &mut storage.workspace.lock().unwrap(),
@@ -615,7 +633,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
-    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::product::linux_desktop_name(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations, ..Default::default() };
+    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations, ..Default::default() };
     perf::mark("code/willOpenNewWindow");
     perf::mark("code/willCreateCodeWindow");
     let window = {
@@ -646,7 +664,10 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.extension_host_debug = host_debug.clone();
                 workbench.proposed_api = proposed_api.clone();
                 workbench.cli_profile = cli_profile.clone();
-                workbench.load_keybindings(keybindings::default_keybindings(&extensions), keybindings_file.clone());
+                let defaults = keybindings::default_keybindings(&extensions);
+                // QuickAccess already built the core menu. Complete it before binding the profile's keybindings URI.
+                command_palette::append_extensions(&mut workbench.quick_access.menu, &extensions);
+                workbench.load_keybindings(defaults, keybindings_file.clone());
                 // The watchers' errors prompt on a later turn (workspace_watcher.rs `watch_errors`), after
                 // `restore_workspace_state` below.
                 workbench.watch_settings_files(window, cx);
@@ -656,7 +677,6 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.start_keybindings_watcher(cx);
                 workbench.start_system_wide_keybindings(cx);
                 workbench.register_update_actions(window, cx);
-                workbench.set_command_palette_menu(command_palette::menu(&extensions));
                 workbench.menus.extend(menus::extension_menus(&extensions));
                 workbench.command_icons = menus::command_icons(&extensions);
                 workbench.submenu_icons = menus::submenu_icons(&extensions);
@@ -799,7 +819,7 @@ fn a_panic_is_written_to_the_main_log() {
     std::panic::set_hook(previous);
     let text = std::fs::read_to_string(&main_log).unwrap();
     std::fs::remove_dir_all(main_log.parent().unwrap()).unwrap();
-    assert!(text.contains("[error] thread 'panicking' panicked at crates/app/src/main.rs:"), "{text}");
+    assert!(text.contains(concat!("[error] thread 'panicking' panicked at ", file!(), ":")), "{text}");
     assert!(text.contains("index out of bounds"), "{text}");
 }
 
@@ -906,17 +926,49 @@ fn icon_theme_follows_workbench_icon_theme() {
     std::fs::remove_dir_all(&user_home).unwrap();
 }
 
+/// Before the first window only the default profile's settings can override these startup defaults.
+/// Use the same JSONC parser as Settings::load_user without building a separate registry and context keys.
+fn startup_settings(user_data: &Path) -> config::model::ConfigurationModel {
+    let Ok(content) = std::fs::read_to_string(user_data.join("User/settings.json")) else { return Default::default() };
+    config::model::parse_content(&content, None, &Default::default()).model
+}
+
+#[test]
+fn startup_settings_match_the_default_profile() {
+    let root = std::env::temp_dir().join(format!("rscode-startup-settings-{}", std::process::id()));
+    let user = root.join("User");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&user).unwrap();
+    for content in [
+        None,
+        Some(r#"{ /* JSONC */ "window.restoreWindows": "preserve", "window.restoreFullscreen": true, "application.shellEnvironmentResolutionTimeout": 1.5, }"#),
+        Some(r#"{ "window.restoreWindows": 42, "window.restoreFullscreen": "true", "application.shellEnvironmentResolutionTimeout": null }"#),
+        Some(r#"{ "[rust]": { "window.restoreWindows": "none", "window.restoreFullscreen": true, "application.shellEnvironmentResolutionTimeout": 2 } }"#),
+    ] {
+        if let Some(content) = content {
+            std::fs::write(user.join("settings.json"), content).unwrap();
+        }
+        let startup = startup_settings(&root);
+        let full = Settings::load(Registry::with_extensions(&[]), user.clone(), None);
+        for (key, default) in [("window.restoreWindows", json!("all")), ("window.restoreFullscreen", json!(false)), ("application.shellEnvironmentResolutionTimeout", json!(10))] {
+            assert_eq!(startup.get_value(Some(key)).or(Some(default)), full.get_value(Some(key), &Overrides::default()), "{key} in {content:?}");
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// windowsMainService.ts `getPathsToOpen` at startup: the last session's windows open for a start without paths, and
 /// next to the command line's paths or the documents Finder hands the app with `window.restoreWindows` `preserve`.
 fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool) -> Vec<windows_state::WindowState> {
-    let user_settings = Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None);
-    let setting = user_settings.get_value(Some("window.restoreWindows"), &Overrides::default()).and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_else(|| "all".into());
+    let user_settings = startup_settings(user_data);
+    let setting = user_settings.get_value(Some("window.restoreWindows"));
+    let setting = setting.as_ref().and_then(|value| value.as_str()).unwrap_or("all");
     if (cli_paths || opens_documents) && setting != "preserve" {
         return Vec::new();
     }
-    let restore_fullscreen = user_settings.get_value(Some("window.restoreFullscreen"), &Overrides::default()) == Some(json!(true));
+    let restore_fullscreen = user_settings.get_value(Some("window.restoreFullscreen")) == Some(json!(true));
     let (last_active, opened) = windows_state::load(user_data);
-    let mut windows = windows_state::to_restore(&setting, last_active, opened);
+    let mut windows = windows_state::to_restore(setting, last_active, opened);
     // windowsStateHandler.ts `getNewWindowState`: fullscreen comes back only with `window.restoreFullscreen`.
     for ui in windows.iter_mut().filter_map(|window| window.ui.as_mut()).filter(|ui| ui.mode == windows_state::FULLSCREEN && !restore_fullscreen) {
         ui.mode = windows_state::NORMAL;
@@ -990,6 +1042,7 @@ fn open_shared_storage(shared_data: Option<PathBuf>) -> anyhow::Result<storage::
 }
 
 /// app.ts "UNC Host Allowlist" from the user's settings, and main.ts `allowWindowsUNCPath` of the extensions folder.
+#[cfg(windows)]
 fn configure_unc_access(user_data: &Path, extensions_folder: &Path) {
     let user_settings = Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None);
     let setting = |key: &str| user_settings.get_value(Some(key), &Overrides::default());
@@ -1008,8 +1061,7 @@ fn configure_unc_access(user_data: &Path, extensions_folder: &Path) {
 #[cfg(unix)]
 fn apply_shell_env(force_disable: bool, user_data: &Path) -> Option<String> {
     let env: std::collections::HashMap<String, String> = std::env::vars_os().filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?))).collect();
-    let user_settings = Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None);
-    let timeout = shell_env::resolution_timeout(user_settings.get_value(Some("application.shellEnvironmentResolutionTimeout"), &Overrides::default()));
+    let timeout = shell_env::resolution_timeout(startup_settings(user_data).get_value(Some("application.shellEnvironmentResolutionTimeout")));
     match shell_env::resolve_shell_env(&env, force_disable, timeout) {
         Some(Ok(resolved)) => {
             for (key, value) in resolved {

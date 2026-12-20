@@ -35,6 +35,9 @@ const DETAIL_ROW_HEIGHT: f32 = 44.;
 /// quickInputList.ts `QuickInputItemDelegate.getHeight` of a `QuickPickSeparatorElement`.
 const HEADER_HEIGHT: f32 = 30.;
 const RADIUS: f32 = 8.;
+/// Whether `Window::paint_backdrop_blur` blurs: only GPUI's Metal renderer reads what is behind. Elsewhere it paints the
+/// tint alone, and at `frosted_glass_opacity` the text under a widget showed sharp through its own.
+const BLURS_BACKDROP: bool = cfg!(target_os = "macos");
 /// quickInputController.ts, in StorageScope.APPLICATION.
 const VIEWSTATE_STORAGE_KEY: &str = "workbench.quickInput.viewState";
 
@@ -442,7 +445,8 @@ impl Workbench {
     }
 
     /// The `::before` layer of frostedGlass.css: the surface color at `frosted_glass_opacity` over a 12px blur of what
-    /// is behind it, inside a 1px border with `radius` corners. Without glass the solid surface color.
+    /// is behind it, inside a 1px border with `radius` corners. Without glass, or where GPUI cannot blur, the solid
+    /// surface color.
     pub(super) fn frosted_glass(&self, surface: &str, radius: f32) -> impl IntoElement {
         // Inside the 1px border, so the corners follow the padding box.
         self.frosted_glass_fill(surface, radius - 1.)
@@ -451,7 +455,7 @@ impl Workbench {
     /// The frosted glass filling its parent, with `radius` corners.
     pub(super) fn frosted_glass_fill(&self, surface: &str, radius: f32) -> impl IntoElement {
         let mut color = self.color(surface);
-        let glass = self.frosted_glass_enabled();
+        let glass = BLURS_BACKDROP && self.frosted_glass_enabled();
         if glass {
             color.a *= self.frosted_glass_opacity();
         }
@@ -1266,14 +1270,25 @@ fn item_height(row: &Row) -> f32 {
 
 /// `$(name)` or `$(name~spin)` at the start of `chars`: the codicon name and the chars it spans.
 pub(super) fn icon_at(chars: &[char]) -> Option<(String, usize)> {
+    let (name, _, length) = icon_spec_at(chars)?;
+    Some((name, length))
+}
+
+/// `$(name)` or `$(name~modifier)` at the start of `chars`: the codicon name, whether it spins (`~spin`),
+/// and the chars it spans (themables.ts `ThemeIcon`).
+pub(super) fn icon_spec_at(chars: &[char]) -> Option<(String, bool, usize)> {
     if chars.len() < 4 || chars[0] != '$' || chars[1] != '(' {
         return None;
     }
     let close = chars.iter().position(|c| *c == ')')?;
     let inner: String = chars[2..close].iter().collect();
-    let name = inner.split('~').next().unwrap_or_default();
-    let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    valid.then(|| (name.to_owned(), close + 1))
+    let (name, modifier) = match inner.split_once('~') {
+        Some((name, modifier)) => (name, Some(modifier)),
+        None => (inner.as_str(), None),
+    };
+    let valid_name = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    let valid_modifier = modifier.is_none_or(|modifier| !modifier.is_empty() && modifier.chars().all(|c| c.is_ascii_alphabetic()));
+    (valid_name && valid_modifier).then(|| (name.to_owned(), modifier == Some("spin"), close + 1))
 }
 
 /// Chromium's `prefers-reduced-transparency: reduce`: the macOS Reduce Transparency setting, read on each call.

@@ -450,6 +450,23 @@ fn a_row_hover_draws_the_quick_input_without_notifying_the_workbench(cx: &mut Te
 }
 
 #[test]
+fn icon_spec_at_parses_spin_modifier() {
+    let parse = |text: &str| {
+        let chars: Vec<char> = text.chars().collect();
+        super::icon_spec_at(&chars)
+    };
+    assert_eq!(parse("$(sync~spin)"), Some(("sync".into(), true, 12)));
+    assert_eq!(parse("$(loading~spin) text"), Some(("loading".into(), true, 15)));
+    assert_eq!(parse("$(sync)"), Some(("sync".into(), false, 7)));
+    assert_eq!(parse("$(sync~disabled)"), Some(("sync".into(), false, 16)));
+    assert_eq!(parse("$(sync~SPIN)"), Some(("sync".into(), false, 12)));
+    assert_eq!(parse("$(sync~)"), None);
+    assert_eq!(parse("$(sync~123)"), None);
+    let chars: Vec<char> = "$(sync~spin)".chars().collect();
+    assert_eq!(super::icon_at(&chars), Some(("sync".into(), 12)));
+}
+
+#[test]
 fn quick_pick_accessible_name_preserves_translated_and_user_supplied_text() {
     use crate::quick_input::{Entry, Item, Kind, QuickInput};
     let mut input = QuickInput::new(0, Kind::QuickPick);
@@ -462,4 +479,30 @@ fn quick_pick_accessible_name_preserves_translated_and_user_supplied_text() {
     input.show();
     let row = input.rows.first().expect("the visible picker has a row");
     assert_eq!(super::quick_pick_aria_label(row), "file  Otwórz, Copy Path, folder/{0}.txt");
+}
+
+/// Frosted glass that GPUI cannot blur let the editor's text show sharp through the command palette's.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_quick_input_is_opaque_where_its_backdrop_is_not_blurred(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), "/nonexistent/keybindings.json".into());
+        workbench
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-p"));
+    cx.run_until_parked();
+    let (surface, bounds) = workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.frosted_glass_enabled());
+        (gpui::Hsla::from(workbench.color("quickInput.background")), workbench.quick_inputs.bounds.get())
+    });
+    cx.update(|window, _| {
+        let center = bounds.center().scale(window.scale_factor());
+        let painted = window.painted_quads().into_iter().filter(|quad| quad.bounds.contains(&center)).any(|quad| quad.background == surface.into());
+        assert!(surface.a == 1. && painted, "{surface:?}");
+    });
 }

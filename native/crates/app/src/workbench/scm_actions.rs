@@ -164,9 +164,12 @@ impl Workbench {
                 Outcome::done()
             });
         }
-        self.commands.register("scm.openInTerminal", |workbench, args, _, _| workbench.open_scm_root_in_external_terminal(&args));
+        self.commands.register("scm.openInTerminal", |workbench, args, _, cx| workbench.open_scm_root_in_external_terminal(&args, cx));
         self.commands.register("scm.openInIntegratedTerminal", |workbench, args, window, cx| {
             if let Some(root) = workbench.scm_root_of(&args) {
+                if let Err(error) = files::unc::check_unc_access(&root) {
+                    return Outcome::error(error.to_string());
+                }
                 workbench.create_terminal_in(root, window, cx);
             }
             Outcome::done()
@@ -369,16 +372,17 @@ impl Workbench {
         provider.root_uri["path"].is_string().then(|| PathBuf::from(crate::uri::json_fs_path(&provider.root_uri)))
     }
 
-    /// `scm.openInTerminal`, then externalTerminalService.ts `MacExternalTerminalService.spawnTerminal`:
-    /// `open -a <terminal.external.osxExec> <root>`.
-    fn open_scm_root_in_external_terminal(&self, args: &[Value]) -> Outcome {
+    /// `scm.openInTerminal`, then externalTerminalService.ts `spawnTerminal` with the root as cwd.
+    fn open_scm_root_in_external_terminal(&self, args: &[Value], cx: &mut Context<Self>) -> Outcome {
         let Some(root) = self.scm_root_of(args) else { return Outcome::done() };
-        let setting = self.setting("terminal.external.osxExec");
-        let terminal = setting.as_str().filter(|app| !app.is_empty()).unwrap_or("Terminal.app");
-        match std::process::Command::new("/usr/bin/open").arg("-a").arg(terminal).arg(&root).current_dir(&root).spawn() {
-            Ok(_) => Outcome::done(),
-            Err(error) => Outcome::error(format!("Opening {} in {terminal}: {error}", root.display())),
-        }
+        let launch = self.launch_external_terminal(Some(root.clone()), cx);
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        cx.spawn(async move |_, _| {
+            let result = launch.await.map(|()| Value::Null).map_err(|error| crate::commands::error_value(&format!("Opening {} in an external terminal: {error}", root.display())));
+            let _ = sender.send(result);
+        })
+        .detach();
+        Outcome::Pending(receiver)
     }
 
     /// The context keys of the view's title (`view`, `ContextKeys` of scmViewPane.ts) and its `config.` reads.
@@ -421,8 +425,8 @@ impl Workbench {
         self.more_actions_button("scm-title-more", SCM_CHANGES_VIEW, MenuId::ScmTitle, context, args, foreground, cx)
     }
 
-    /// A toolbar's "More Actions..." button of `view`: the menu's actions outside `navigation`, submenus inline
-    /// between separators.
+    /// A toolbar's "More Actions..." button of `view`: the menu's actions outside `navigation`, keeping submenus
+    /// nested.
     pub(super) fn more_actions_button(&self, id: &'static str, view: &'static str, menu: MenuId, context: crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (click_context, click_args) = (context.clone(), args.clone());
         self.icon("ellipsis", 22., 16., foreground)
@@ -447,7 +451,7 @@ impl Workbench {
     }
 
     fn show_more_actions(&mut self, view: &str, menu: MenuId, context: &crate::contextkey::KeyContext, position: gpui::Point<gpui::Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        let actions = flatten_submenus(self.menu_actions_outside(menu, "navigation", context));
+        let actions = self.menu_actions_outside(menu, "navigation", context);
         let actions = self.view_secondary_actions(view, actions);
         self.show_context_menu_actions(actions, context, Bounds::new(position, Default::default()), args, window, cx);
     }
@@ -690,28 +694,6 @@ fn history_item_arg(history_item: &HistoryItem) -> Value {
         "timestamp": history_item.timestamp,
         "references": references,
     })
-}
-
-/// Submenus as their actions between separators; a nested submenu (View & Sort's Repositories) stays one.
-fn flatten_submenus(actions: Vec<MenuAction>) -> Vec<MenuAction> {
-    let mut flat: Vec<MenuAction> = Vec::new();
-    for action in actions {
-        match action {
-            MenuAction::Submenu { actions, .. } => {
-                if flat.last().is_some_and(|last| *last != MenuAction::Separator) {
-                    flat.push(MenuAction::Separator);
-                }
-                flat.extend(actions);
-                flat.push(MenuAction::Separator);
-            }
-            MenuAction::Separator if flat.last().is_none_or(|last| *last == MenuAction::Separator) => {}
-            action => flat.push(action),
-        }
-    }
-    if flat.last() == Some(&MenuAction::Separator) {
-        flat.pop();
-    }
-    flat
 }
 
 /// The menu items of scmViewPane.ts, scm.contribution.ts and scmHistoryViewPane.ts: menu, command or submenu, title,

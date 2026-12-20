@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::editor_status::label_item;
+use super::input_box_view::InputId;
 use super::snippet_completions::snippet_language;
 use super::snippet_controller::SnippetInsert;
 use crate::commands::Outcome;
@@ -26,6 +27,8 @@ const SURROUND_WITH: &str = "refactor.surround";
 /// What accepting a pick of `pickSnippet` does.
 pub struct SnippetPicker {
     snippets: Vec<Snippet>,
+    /// The input the pick goes into, instead of the active editor.
+    input: Option<(InputId, &'static str)>,
 }
 
 /// The file name input of "New Global Snippets file..." and "New Snippets file for '...'".
@@ -51,7 +54,7 @@ impl Workbench {
         self.commands.register("editor.action.surroundWithSnippet", |workbench, _, window, cx| {
             let snippets = workbench.surroundable_snippets(true);
             if !snippets.is_empty() {
-                workbench.pick_snippet(snippets, window, cx);
+                workbench.pick_snippet(snippets, None, window, cx);
             }
             Outcome::done()
         });
@@ -68,31 +71,107 @@ impl Workbench {
     /// `InsertSnippetAction.runEditorCommand`: `snippet` inserts the text, `name` the language's snippet of that name,
     /// else the picker of the language at the cursor (or `langId`).
     fn insert_snippet_action(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.active() else { return };
-        if let Some(body) = args["snippet"].as_str() {
-            let snippet = Snippet { body: body.to_owned(), snippet_source: SnippetSource::User, snippet_identifier: String::new(), ..empty_snippet() };
-            self.insert_picked_snippet(&snippet, cx);
+        // A focused input that is a code editor with its own `SnippetController2` upstream takes the snippet at its
+        // caret, not the active editor.
+        let input = self.focused_input(window).and_then(snippet_input);
+        if input.is_none() && self.editors.active().is_none() {
             return;
         }
-        let language = match args["langId"].as_str() {
-            Some(language) if !self.languages.is_registered(language) => return,
-            Some(language) => language.to_owned(),
+        let snippet = match args["snippet"].as_str() {
+            Some(body) => Snippet { body: body.to_owned(), snippet_source: SnippetSource::User, snippet_identifier: String::new(), ..empty_snippet() },
             None => {
-                let head = editor.selection().head;
-                snippet_language(editor, head.line, head.column, &self.languages)
+                let language = match args["langId"].as_str() {
+                    Some(language) if !self.languages.is_registered(language) => return,
+                    Some(language) => language.to_owned(),
+                    None => match input {
+                        Some((_, language)) => language.to_owned(),
+                        None => {
+                            let Some(editor) = self.editors.active() else { return };
+                            let head = editor.selection().head;
+                            snippet_language(editor, head.line, head.column, &self.languages)
+                        }
+                    },
+                };
+                let Some(name) = args["name"].as_str() else {
+                    // The inputs' models are not files.
+                    let path = if input.is_none() { self.editors.active().and_then(editor_path) } else { None };
+                    let options = SnippetGetOptions { include_disabled_snippets: true, include_no_prefix_snippets: true, ..SnippetGetOptions::default() };
+                    let snippets = self.get_snippets(Some(&language), path.as_deref(), options);
+                    self.pick_snippet(snippets, input, window, cx);
+                    return;
+                };
+                let options = SnippetGetOptions { include_no_prefix_snippets: true, ..SnippetGetOptions::default() };
+                let Some(snippet) = self.get_snippets(Some(&language), None, options).into_iter().find(|snippet| snippet.name == name) else { return };
+                snippet
             }
         };
-        let path = editor_path(editor);
-        if let Some(name) = args["name"].as_str() {
-            let options = SnippetGetOptions { include_no_prefix_snippets: true, ..SnippetGetOptions::default() };
-            if let Some(snippet) = self.get_snippets(Some(&language), None, options).into_iter().find(|snippet| snippet.name == name) {
-                self.insert_picked_snippet(&snippet, cx);
-            }
-            return;
+        match input {
+            Some((id, language)) => self.insert_snippet_into_input(id, language, &snippet, window, cx),
+            None => self.insert_picked_snippet(&snippet, cx),
         }
-        let options = SnippetGetOptions { include_disabled_snippets: true, include_no_prefix_snippets: true, ..SnippetGetOptions::default() };
-        let snippets = self.get_snippets(Some(&language), path.as_deref(), options);
-        self.pick_snippet(snippets, window, cx);
+    }
+
+    /// `SnippetController2.insert` in a `snippet_input`: the snippet at the input's selection, its lines indented as
+    /// the insert line in the input model's indentation (`adjustWhitespace`), with the line, word and file variables of
+    /// `ModelBasedVariableResolver`, `CLIPBOARD` and the selected text resolved, and a session on its placeholders.
+    fn insert_snippet_into_input(&mut self, id: InputId, language: &str, snippet: &Snippet, window: &mut Window, cx: &mut Context<Self>) {
+        let clipboard = snippet.needs_clipboard().then(|| cx.read_from_clipboard().and_then(|item| item.text())).flatten();
+        let Some(input) = self.input_box(id) else { return };
+        let chars: Vec<char> = input.value.chars().collect();
+        let range = input.selected_range();
+        let (start, end) = (range.start.min(chars.len()), range.end.min(chars.len()));
+        let caret = input.selection.1.min(chars.len());
+        // The line holding char `offset`: its index and its char range in the value.
+        let line_at = |offset: usize| {
+            let line_start = chars[..offset].iter().rposition(|&c| c == '\n').map_or(0, |newline| newline + 1);
+            let line_end = chars[offset..].iter().position(|&c| c == '\n').map_or(chars.len(), |newline| offset + newline);
+            (chars[..offset].iter().filter(|&&c| c == '\n').count(), line_start..line_end)
+        };
+        let text = |range: std::ops::Range<usize>| chars[range].iter().collect::<String>();
+        let selected = text(start..end);
+        let (caret_line, caret_range) = line_at(caret);
+        let current_line = text(caret_range);
+        let (_, start_range) = line_at(start);
+        let start_line = text(start_range.clone());
+        let word_definition = crate::editor::word_definition(&self.languages, language);
+        let current_word = crate::editor::smart_select::pattern_word_at(word_definition, &start_line, start - start_range.start).map(|word| text(start_range.start + word.start..start_range.start + word.end));
+        let line_indent: String = chars[start_range.start..start].iter().take_while(|c| **c == ' ' || **c == '\t').collect();
+        let indentation = self.snippet_input_indentation(id);
+        let file = self.snippet_input_path(id);
+        let file_text = |part: Option<&std::ffi::OsStr>| part.map(|part| part.to_string_lossy().into_owned());
+        let expanded = crate::editor::expand_snippet(&snippet.code_snippet(), &line_indent, true, indentation, |name| match name {
+            "CLIPBOARD" => clipboard.clone(),
+            "SELECTION" | "TM_SELECTED_TEXT" => Some(selected.clone()).filter(|text| !text.is_empty()),
+            "TM_CURRENT_LINE" => Some(current_line.clone()),
+            "TM_CURRENT_WORD" => current_word.clone(),
+            "TM_LINE_INDEX" => Some(caret_line.to_string()),
+            "TM_LINE_NUMBER" => Some((caret_line + 1).to_string()),
+            "TM_FILENAME" => file_text(file.as_ref()?.file_name()),
+            "TM_FILENAME_BASE" => file_text(file.as_ref()?.file_stem()),
+            "TM_DIRECTORY" => file_text(file.as_ref()?.parent().map(Path::as_os_str)),
+            "TM_FILEPATH" => file_text(Some(file.as_ref()?.as_os_str())),
+            _ => None,
+        });
+        self.insert_expanded_snippet(id, &expanded, window, cx);
+        if !snippet.snippet_identifier.is_empty() {
+            self.update_snippet_usage(&snippet.snippet_identifier);
+        }
+    }
+
+    /// The options of an input's model. The debug console's is not kept; repl.ts creates it with the default ones.
+    pub(super) fn snippet_input_indentation(&self, id: InputId) -> crate::editor::Indentation {
+        let model = if id == InputId::ScmInput { self.shown_scm_input_model() } else { None };
+        model.map_or(crate::editor::Indentation { tab_size: 4, indent_size: None, insert_spaces: true }, |model| model.document().indentation)
+    }
+
+    /// The `fsPath` of an input's model: the URI the source control registered, or repl.ts's `debug:replinput`.
+    fn snippet_input_path(&self, id: InputId) -> Option<PathBuf> {
+        if id == InputId::DebugConsole {
+            return Some(PathBuf::from("replinput"));
+        }
+        let document = self.shown_scm_input_model()?.document();
+        let path = crate::editor::split_query(&document.scheme, &document.path).0;
+        Some(PathBuf::from(crate::uri::fs_path(&document.scheme, "", &path.to_string_lossy())))
     }
 
     /// `getSurroundableSnippets`: the snippets of the language at the cursor that use the selection.
@@ -120,7 +199,7 @@ impl Workbench {
 
     /// `pickSnippet`: the snippets by source with a separator per source, extension snippets with the eye button
     /// that hides or shows them in IntelliSense.
-    fn pick_snippet(&mut self, mut snippets: Vec<Snippet>, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_snippet(&mut self, mut snippets: Vec<Snippet>, target: Option<(InputId, &'static str)>, window: &mut Window, cx: &mut Context<Self>) {
         snippets.sort_by_key(|snippet| snippet.snippet_source);
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/snippetPicker#pick.placeholder"), "Select a snippet").into_owned());
@@ -132,7 +211,7 @@ impl Workbench {
             input.validation_message = Some(crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/snippetPicker#pick.noSnippetAvailable"), "No snippet available").into_owned());
         }
         input.set_items(items);
-        let id = self.quick_inputs.add(input, Owner::Snippets(SnippetPicker { snippets }));
+        let id = self.quick_inputs.add(input, Owner::Snippets(SnippetPicker { snippets, input: target }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }
@@ -183,10 +262,18 @@ impl Workbench {
             Event::Accept(_) => {
                 let picked = self.quick_inputs.get(id).and_then(|input| input.active_handles().first().copied());
                 let snippet = picked.and_then(|handle| picker.snippets.get(handle as usize).cloned());
+                let target = picker.input;
                 self.hide_quick_input_by_id(id, window, cx);
-                if let Some(snippet) = snippet {
-                    window.focus(&self.editor_focus, cx);
-                    self.insert_picked_snippet(&snippet, cx);
+                match (snippet, target) {
+                    (Some(snippet), Some((input, language))) => {
+                        window.focus(&self.input_focus(input).clone(), cx);
+                        self.insert_snippet_into_input(input, language, &snippet, window, cx);
+                    }
+                    (Some(snippet), None) => {
+                        window.focus(&self.editor_focus, cx);
+                        self.insert_picked_snippet(&snippet, cx);
+                    }
+                    (None, _) => {}
                 }
             }
             Event::Hide => self.quick_inputs.remove(id),
@@ -472,6 +559,16 @@ fn capped(snippets: &[Snippet], overflow: Value, action: impl Fn(&Snippet) -> Va
         actions.push(action(snippet));
     }
     actions
+}
+
+/// The inputs that are code editors with their own `SnippetController2` upstream, and their model's language:
+/// scmInput.ts's `scminput` model, and repl.ts's input model, created without a language.
+pub(super) fn snippet_input(id: InputId) -> Option<(InputId, &'static str)> {
+    match id {
+        InputId::ScmInput => Some((id, "scminput")),
+        InputId::DebugConsole => Some((id, crate::languages::PLAINTEXT)),
+        _ => None,
+    }
 }
 
 fn editor_path(editor: &crate::editor::OpenEditor) -> Option<String> {

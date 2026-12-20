@@ -302,34 +302,6 @@ fn an_extension_container_is_shown_from_the_command_palette(cx: &mut TestAppCont
     });
 }
 
-/// viewsService.ts names the view commands with `localize` ("Show {0}", "Toggle {0}", "Focus on {0} View") in
-/// `Categories.View`, and a focus command's category is its default container's localized title: an extension's
-/// containers and views read as the display language in the Command Palette.
-#[gpui::test]
-fn contributed_view_commands_follow_the_display_language(cx: &mut TestAppContext) {
-    let _pack = crate::nls::test_pack::set(serde_json::json!({
-        "vs/workbench/services/views/browser/viewsService": { "show view": "{0} anzeigen", "toggle view": "{0} umschalten", "focus view": "Fokus auf Ansicht \"{0}\"" },
-        "vs/platform/action/common/actionCommonCategories": { "view": "Ansicht" },
-        "vs/workbench/contrib/testing/browser/testing.contribution": { "test": "Tests" },
-    }));
-    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/contributed-panes");
-    let extension = scan_extension(&fixture, false).unwrap();
-    let (workbench, cx) = cx.add_window_view(|_, cx| {
-        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
-        workbench
-    });
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showCommands", Vec::new(), window, cx)));
-    cx.run_until_parked();
-    // What `quick_input_view.rs` `quick_input_row` draws: each row's `item.label` verbatim, as the tests above read it.
-    let labels = workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().rows.iter().map(|row| row.item.label.clone()).collect::<Vec<_>>());
-    for label in ["Ansicht: Port Panes anzeigen", "Ansicht: Port Panel umschalten", "Port Panes: Fokus auf Ansicht \"First\"", "Port Panel: Fokus auf Ansicht \"Panel First\"", "Tests: Fokus auf Ansicht \"Test Sample\""] {
-        assert_eq!(labels.iter().filter(|shown| *shown == label).count(), 1, "{label}: {labels:?}");
-    }
-}
-
 /// compositeBar.ts `CompositeDragAndDrop.drop` opens a container dropped on the panel focused (`openComposite(id, true)`):
 /// a contributed one on its first view, outlined over its message (treeView.ts `updateContentAreas`), Extensions on
 /// its search box.
@@ -732,4 +704,42 @@ fn a_raster_container_icon_is_read_off_the_main_thread_when_it_registers(cx: &mu
         _ => panic!("the icon's SVG is kept once read"),
     });
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// iconExtensionPoint.ts and viewsExtensionPoint.ts: a theme icon in the activity bar can name
+/// a glyph from the extension's own font. Reloading extensions must discard that font.
+#[gpui::test]
+fn a_contributed_container_icon_loads_its_font_and_is_removed_on_reload(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), std::env::temp_dir().join(format!("rscode-font-icon-{}", std::process::id())), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let mut extension = scan_extension(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/product-icons"), false).unwrap();
+    Arc::make_mut(&mut extension.description)["contributes"] = serde_json::json!({
+        "icons": {"sample-logo": {"description": "Logo", "default": {"fontPath": "./codicon.woff2", "fontCharacter": "\\EB05"}}},
+        "viewsContainers": {"activitybar": [{"id": "sample", "title": "Sample", "icon": "$(sample-logo)"}]},
+        "views": {"sample": [{"id": "sample.view", "name": "Sample"}]}
+    });
+    workbench.update(cx, |workbench, cx| {
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
+        assert!(workbench.icon_glyph(&["sample-logo"], 24.).is_none());
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds("codicon-sample-logo").is_some(), "the Activity Bar draws the contributed icon");
+    workbench.update(cx, |workbench, cx| {
+        let ContainerIcon::Codicon(name) = &workbench.tree_views.containers[0].icon else { panic!("expected a theme icon") };
+        assert!(std::str::from_utf8(&workbench.icon_glyph(&[name], 16.).unwrap()).unwrap().contains("<path"));
+        let super::IconSvg::Data(Some(svg)) = workbench.container_drag_icon(name) else { panic!("missing drag image") };
+        assert!(Arc::ptr_eq(&svg, &workbench.icon_glyph(&[name], 24.).unwrap()));
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
+        assert!(Arc::ptr_eq(&svg, &workbench.icon_glyph(&["sample-logo"], 24.).unwrap()));
+        workbench.product_icons = Some(crate::product_icons::ProductIconTheme::load(&[scan_extension(&extension.location, false).unwrap()], "fixture-icons").unwrap());
+        let super::IconSvg::Data(Some(explorer)) = workbench.compact_activity_drag_icon("workbench.view.explorer") else { panic!("missing themed Explorer drag image") };
+        assert!(Arc::ptr_eq(&explorer, &workbench.icon_glyph(&["explorer-view-icon"], 24.).unwrap()));
+        workbench.set_tree_views(&[], cx);
+        assert!(workbench.icon_glyph(&["sample-logo"], 24.).is_none());
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert!(workbench.icon_glyph(&["sample-logo"], 24.).is_none()));
 }

@@ -132,10 +132,18 @@ fn default_drop_edits(paths: &[PathBuf], folders: &[PathBuf]) -> Vec<PasteEdit> 
     let mut edits = Vec::new();
     let relative: Option<Vec<String>> = paths.iter().map(|path| relative_path(path, folders)).collect();
     if let Some(relative) = relative {
-        edits.push(path_edit(if plural { "Insert Relative Paths" } else { "Insert Relative Path" }, "uri.path.relative", relative.join(" ")));
+        let (relative_key, relative_title) = match plural {
+            true => ("vs/editor/contrib/dropOrPasteInto/browser/defaultProviders#defaultDropProvider.uriList.relativePaths", "Insert Relative Paths"),
+            false => ("vs/editor/contrib/dropOrPasteInto/browser/defaultProviders#defaultDropProvider.uriList.relativePath", "Insert Relative Path"),
+        };
+        edits.push(path_edit(&crate::nls::localize_key(Some(relative_key), relative_title), "uri.path.relative", relative.join(" ")));
     }
     let absolute: Vec<String> = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
-    edits.push(path_edit(if plural { "Insert Paths" } else { "Insert Path" }, "uri.path.absolute", absolute.join(" ")));
+    let (absolute_key, absolute_title) = match plural {
+        true => ("vs/editor/contrib/dropOrPasteInto/browser/defaultProviders#defaultDropProvider.uriList.paths", "Insert Paths"),
+        false => ("vs/editor/contrib/dropOrPasteInto/browser/defaultProviders#defaultDropProvider.uriList.path", "Insert Path"),
+    };
+    edits.push(path_edit(&crate::nls::localize_key(Some(absolute_key), absolute_title), "uri.path.absolute", absolute.join(" ")));
     edits
 }
 
