@@ -300,12 +300,25 @@ impl Workbench {
             .bg(if connected { self.tab_strip_background() } else { self.pill_tab_strip_background() })
             .when(connected, |strip| strip.pt(px(CONNECTED_PADDING)).pl(px(CONNECTED_PADDING)))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |workbench, event: &gpui::MouseDownEvent, window, cx| workbench.show_tabs_bar_context_menu(group, event.position, window, cx)))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(move |workbench, event: &gpui::MouseUpEvent, window, cx| workbench.double_click_tabs_container(group, event, window, cx)))
             // multiEditorTabsControl.ts: files dropped on the bar's empty space go after its last tab.
             .on_drop(cx.listener(move |workbench, paths: &gpui::ExternalPaths, window, cx| workbench.drop_external_paths_on_tabs(paths.paths().to_vec(), group, end, window, cx)))
             .children(bottom_line)
             .children(rows);
         // connectedEditorTabs.css `.wrapping > .editor-toolbars`: one wrapped row high, 1px above the strip's bottom.
-        let actions = actions.map(|actions| actions.absolute().right_0().bottom(px(if connected { 1. } else { 0. })).h(px(WRAPPED_TAB_ROW_HEIGHT)));
+        // actionViewItems.ts stops an action's double click, so it does not reach the tabs container.
+        let actions = actions.map(|actions| {
+            actions
+                .absolute()
+                .right_0()
+                .bottom(px(if connected { 1. } else { 0. }))
+                .h(px(WRAPPED_TAB_ROW_HEIGHT))
+                .on_mouse_up(gpui::MouseButton::Left, |event: &gpui::MouseUpEvent, _, cx| {
+                    if event.click_count == 2 {
+                        cx.stop_propagation();
+                    }
+                })
+        });
         let (strip, actions) = self.measure_tab_strip(strip, actions, height);
         self.clip_to_part_corners(strip.children(actions))
     }

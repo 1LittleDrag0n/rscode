@@ -864,6 +864,8 @@ impl Workbench {
                 let Some(index) = workbench.tab_index(model_id) else { return };
                 workbench.editors.activate(index);
                 if event.click_count() == 2 {
+                    // multiEditorTabsControl.ts: the tab stops its double click, which the tabs container takes for a new editor.
+                    cx.stop_propagation();
                     workbench.editors.pin(index);
                 }
                 workbench.editors_changed(cx);
