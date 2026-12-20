@@ -893,6 +893,12 @@ impl TextModel {
         self.host_reference = Some(opened);
         self.host_reference_length = self.document.lines.iter().map(String::len).sum::<usize>() + self.document.lines.len().saturating_sub(1) * self.document.eol.len();
     }
+
+    /// The replaces made since `version`, as (start, end, new end), or `None` when the log no longer reaches back.
+    pub(crate) fn edits_since(&self, version: u32) -> Option<impl Iterator<Item = (Position, Position, Position)> + '_> {
+        let logged = version == self.version_id || self.edits.first().is_some_and(|(first, ..)| *first <= version);
+        logged.then(|| self.edits.iter().filter(move |(edit_version, ..)| *edit_version >= version).map(|&(_, start, end, new_end, _)| (start, end, new_end)))
+    }
 }
 
 impl OpenEditor {
