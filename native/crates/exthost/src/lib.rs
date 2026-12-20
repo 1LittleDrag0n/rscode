@@ -135,15 +135,35 @@ pub enum Runtime {
     Node,
 }
 
+/// Where a bundled runtime may live, in priority order. On macOS `Contents/Resources` comes before the
+/// executable's own folder: `Contents/MacOS/bun` makes LaunchServices give the extension host its own app
+/// registration and a second Dock icon. The second candidate reads bundles made before this change.
+fn bundled_runtime_paths(exe: &Path, file: &str) -> Vec<PathBuf> {
+    let dir = exe.parent();
+    let mut paths = Vec::new();
+    if cfg!(target_os = "macos")
+        && exe.ends_with("Contents/MacOS/rscode")
+        && let Some(contents) = dir.and_then(Path::parent)
+    {
+        paths.push(contents.join("Resources").join(file));
+    }
+    if let Some(dir) = dir {
+        paths.push(dir.join(file));
+    }
+    paths
+}
+
 impl Runtime {
-    /// The runtime next to the running executable (RSCode.app ships bun in Contents/MacOS), else the one on PATH.
+    /// The bundled runtime, else the one on PATH. A macOS bundle ships bun in Contents/Resources: a Mach-O in
+    /// Contents/MacOS is registered by LaunchServices as a second GUI app of the bundle, which paints a second,
+    /// bouncing Dock icon for the extension host. Older bundles keep it beside rscode and are still accepted.
     pub fn executable(self) -> PathBuf {
         let name = match self {
             Runtime::Bun => "bun",
             Runtime::Node => "node",
         };
         let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-        let bundled = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(file))).filter(|path| path.is_file());
+        let bundled = std::env::current_exe().ok().and_then(|exe| bundled_runtime_paths(&exe, &file).into_iter().find(|path| path.is_file()));
         bundled.unwrap_or_else(|| PathBuf::from(name))
     }
 
@@ -955,6 +975,23 @@ mod tests {
         let error = bun_version_error(exe).expect("no such executable");
         assert!(error.contains("1.4.5"), "{error}");
         assert!(error.contains("bun-that-does-not-exist-42"), "{error}");
+    }
+
+    /// A Mach-O in Contents/MacOS makes LaunchServices register bun as a second GUI app of the bundle and paint
+    /// a second, bouncing Dock icon. The runtime must be found in Contents/Resources first; an older bundle that
+    /// still keeps bun beside rscode must keep working.
+    #[test]
+    fn a_bundled_runtime_is_found_in_resources_before_macos() {
+        let exe = Path::new("/Applications/RSCode.app/Contents/MacOS/rscode");
+        let paths = bundled_runtime_paths(exe, "bun");
+        if cfg!(target_os = "macos") {
+            assert_eq!(paths, vec![
+                PathBuf::from("/Applications/RSCode.app/Contents/Resources/bun"),
+                PathBuf::from("/Applications/RSCode.app/Contents/MacOS/bun"),
+            ]);
+        } else {
+            assert_eq!(paths, vec![PathBuf::from("/Applications/RSCode.app/Contents/MacOS/bun")]);
+        }
     }
 
     /// The host inherits the app's working directory; a `.env` there must not reach process.env (Bun loads it by
