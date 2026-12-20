@@ -164,6 +164,7 @@ mod notebook_outline;
 mod notebook_status_bar;
 mod notebooks;
 pub(crate) use notebooks::notebook_cells;
+pub(crate) use backup_tracker::{backup_folders_in_use, empty_window_backup_folder};
 mod notifications_view;
 mod panel;
 mod part_grid;
