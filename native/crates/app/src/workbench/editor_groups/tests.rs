@@ -9,6 +9,7 @@ use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
+use crate::workbench::part_navigation::FocusPart;
 
 pub(in crate::workbench) fn workbench_with<'a>(name: &str, files: &[&str], cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -153,6 +154,117 @@ fn editor_layouts_add_and_merge_groups(cx: &mut TestAppContext) {
     assert_eq!(groups(&workbench, cx).1, 3);
     run(&workbench, "workbench.action.editorLayoutSingle", cx);
     assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string()]], 0));
+}
+
+/// editorActions.ts `AbstractCreateEditorGroupAction`: New Editor Group to the Left, to the Right, Above and Below add
+/// an empty group on that side of the active one, activate it and, from the editor part, focus it.
+#[gpui::test]
+fn new_group_commands_add_an_empty_active_group_beside_the_active_one(cx: &mut TestAppContext) {
+    use crate::editor_grid::Direction;
+    let (_dir, workbench, cx) = workbench_with("new-group", &["a.txt"], cx);
+    let (file, empty) = (vec!["a.txt".to_string()], Vec::<String>::new());
+    let sides = [("Right", Direction::Left, 1), ("Left", Direction::Right, 0), ("Below", Direction::Up, 1), ("Above", Direction::Down, 0)];
+    for (name, back, index) in sides {
+        let source = workbench.read_with(cx, |workbench, _| workbench.editors.id);
+        run(&workbench, &format!("workbench.action.newGroup{name}"), cx);
+        let mut expected = vec![file.clone()];
+        expected.insert(index, empty.clone());
+        assert_eq!(groups(&workbench, cx), (expected, index), "newGroup{name}");
+        let (neighbour, focused) = workbench.update_in(cx, |workbench, window, cx| (workbench.group_in_direction(back), workbench.focused_part(window, cx)));
+        assert_eq!(neighbour, Some(source), "newGroup{name} puts the group on that side of the active one");
+        assert_eq!(focused, Some(FocusPart::Editor), "newGroup{name} focuses the group");
+        run(&workbench, "workbench.action.editorLayoutSingle", cx);
+        assert_eq!(groups(&workbench, cx), (vec![file.clone()], 0));
+    }
+}
+
+/// The new group is active but leaves the focus outside the editor part where it is: a list or tree keeps it, to
+/// pick what opens in the new group.
+#[gpui::test]
+fn a_new_group_leaves_the_focus_in_a_view(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("new-group-view", &["a.txt"], cx);
+    run(&workbench, "workbench.actions.view.problems", cx);
+    let focused = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.focused_part(window, cx));
+    assert_eq!(focused(cx), Some(FocusPart::Panel));
+    run(&workbench, "workbench.action.newGroupRight", cx);
+    assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string()], vec![]], 1));
+    assert_eq!(focused(cx), Some(FocusPart::Panel));
+}
+
+/// What a command answers at once.
+fn answer(workbench: &gpui::Entity<Workbench>, command: &str, args: Vec<serde_json::Value>, cx: &mut VisualTestContext) -> Result<serde_json::Value, serde_json::Value> {
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, args, window, cx));
+    cx.run_until_parked();
+    let crate::commands::Outcome::Ready(answer) = outcome else { panic!("{command} answers at once") };
+    answer
+}
+
+/// An `EditorGroupLayout` without its sizes.
+fn layout_shape(layout: &serde_json::Value) -> serde_json::Value {
+    fn shapes(groups: &serde_json::Value) -> serde_json::Value {
+        groups.as_array().unwrap().iter().map(|group| if group["groups"].is_array() { json!({ "groups": shapes(&group["groups"]) }) } else { json!({}) }).collect()
+    }
+    json!({ "orientation": layout["orientation"], "groups": shapes(&layout["groups"]) })
+}
+
+/// editorCommands.ts `registerEditorGroupsLayoutCommands`: `vscode.getEditorLayout` answers editorPart.ts `getLayout`,
+/// the sizes of the grid, and `vscode.setEditorLayout` takes them back as shares. An extension sizes the group it
+/// opened for its panel this way.
+#[gpui::test]
+fn an_extension_resizes_the_group_it_opened_through_the_editor_layout(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("layout-api", &["a.txt"], cx);
+    let sizes = |cx: &mut VisualTestContext| {
+        let layout = answer(&workbench, "vscode.getEditorLayout", vec![], cx).unwrap();
+        (layout["orientation"].clone(), layout["groups"].as_array().unwrap().iter().map(|group| group["size"].as_f64().unwrap()).collect::<Vec<_>>())
+    };
+    let (orientation, one) = sizes(cx);
+    assert_eq!((orientation, one.len()), (json!(1), 1), "a group alone is a column of one row, as upstream's grid starts");
+    run(&workbench, "workbench.action.newGroupBelow", cx);
+    let (orientation, rows) = sizes(cx);
+    assert_eq!(orientation, json!(1));
+    let [top, bottom] = rows[..] else { panic!("two rows: {rows:?}") };
+    assert!(top > 0. && bottom > 0., "{rows:?}");
+    let height = top + bottom;
+    let layout = json!({ "orientation": 1, "groups": [{ "size": height * 0.75 }, { "size": height * 0.25 }] });
+    assert_eq!(answer(&workbench, "vscode.setEditorLayout", vec![layout], cx), Ok(serde_json::Value::Null));
+    let (_, rows) = sizes(cx);
+    assert!((rows[0] - height * 0.75).abs() < 1. && (rows[1] - height * 0.25).abs() < 1., "{rows:?} of {height}");
+    assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string()], vec![]], 1), "the groups and the active one stay");
+}
+
+/// `layoutEditorGroups` and `vscode.setEditorLayout` are editorPart.ts `applyLayout`. Without an orientation a grid in
+/// two dimensions keeps its own and a row or a column turns into the other (`toGridViewOrientation`).
+#[gpui::test]
+fn the_editor_layout_commands_apply_a_layout(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("layout-apply", &["a.txt"], cx);
+    for command in ["layoutEditorGroups", "vscode.setEditorLayout"] {
+        let shape = |cx: &mut VisualTestContext| layout_shape(&answer(&workbench, "vscode.getEditorLayout", vec![], cx).unwrap());
+        assert_eq!(answer(&workbench, command, vec![json!("2x2")], cx), Ok(serde_json::Value::Null), "{command} ignores anything but an object");
+        assert!(answer(&workbench, command, vec![json!({})], cx).is_err(), "{command} fails on an object without groups, as `countGroups` throws");
+        assert_eq!(groups(&workbench, cx).0.len(), 1);
+        let grid = json!({ "orientation": 0, "groups": [{}, { "groups": [{}, {}] }] });
+        answer(&workbench, command, vec![grid.clone()], cx).unwrap();
+        assert_eq!((groups(&workbench, cx).0.len(), shape(cx)), (3, grid), "{command}");
+        answer(&workbench, command, vec![json!({ "groups": [{}, {}] })], cx).unwrap();
+        assert_eq!(shape(cx), json!({ "orientation": 0, "groups": [{}, {}] }), "{command} keeps the orientation of a grid in two dimensions");
+        answer(&workbench, command, vec![json!({ "groups": [{}, {}] })], cx).unwrap();
+        assert_eq!(shape(cx), json!({ "orientation": 1, "groups": [{}, {}] }), "{command} turns two columns into two rows");
+        run(&workbench, "workbench.action.editorLayoutSingle", cx);
+    }
+}
+
+/// editorPart.ts `applyLayout` gives the active group the focus back only when the editor part had it
+/// (`shouldRestoreFocus`): a layout applied while a view has the focus leaves it there.
+#[gpui::test]
+fn applying_a_layout_leaves_the_focus_in_a_view(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("layout-focus", &["a.txt"], cx);
+    let focused = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.focused_part(window, cx));
+    run(&workbench, "workbench.action.editorLayoutTwoColumns", cx);
+    assert_eq!((groups(&workbench, cx).0.len(), focused(cx)), (2, Some(FocusPart::Editor)));
+    run(&workbench, "workbench.actions.view.problems", cx);
+    assert_eq!(focused(cx), Some(FocusPart::Panel));
+    run(&workbench, "workbench.action.editorLayoutThreeColumns", cx);
+    assert_eq!((groups(&workbench, cx).0.len(), focused(cx)), (3, Some(FocusPart::Panel)));
 }
 
 #[gpui::test]
