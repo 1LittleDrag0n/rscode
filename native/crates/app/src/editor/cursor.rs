@@ -227,8 +227,8 @@ pub fn translate(lines: &[String], hidden: &[Range<usize>], position: Position, 
 /// `CursorColumns.visibleColumnFromColumn`: over graphemes, a tab to the next tab stop, a full-width char or emoji
 /// two columns.
 pub fn visible_column_from_column(line: &str, column: usize, tab_size: usize) -> usize {
-    let text: String = line.chars().take(column).collect();
-    grapheme_columns(&text).into_iter().fold(0, |visible, (_, c)| next_visible_column(c, visible, tab_size))
+    let end = line.char_indices().nth(column).map_or(line.len(), |(byte, _)| byte);
+    grapheme_columns(&line[..end]).fold(0, |visible, (_, c)| next_visible_column(c, visible, tab_size))
 }
 
 /// `CursorColumns.columnFromVisibleColumn`: the grapheme edge nearest `visible`, the earlier one on a tie.
@@ -244,13 +244,17 @@ pub fn column_from_visible(line: &str, visible: usize, tab_size: usize) -> usize
         }
         (before_visible, before_column) = (after_visible, after_column);
     }
-    line.chars().count()
+    before_column
 }
 
 /// The graphemes of `line` as (char column after it, its first code point).
-fn grapheme_columns(line: &str) -> Vec<(usize, char)> {
-    let breaks: Vec<usize> = icu_segmenter::GraphemeClusterSegmenter::new().segment_str(line).collect();
-    breaks.windows(2).map(|pair| (line[..pair[1]].chars().count(), line[pair[0]..].chars().next().expect("a grapheme has a char"))).collect()
+fn grapheme_columns(line: &str) -> impl Iterator<Item = (usize, char)> {
+    icu_segmenter::GraphemeClusterSegmenter::new().segment_str(line).skip(1).scan((0, 0), move |(start, column), end| {
+        let mut chars = line[*start..end].chars();
+        let first = chars.next().expect("a grapheme has a char");
+        (*start, *column) = (end, *column + 1 + chars.count());
+        Some((*column, first))
+    })
 }
 
 /// `CursorColumns._nextVisibleColumn`.
