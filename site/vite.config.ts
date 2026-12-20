@@ -1,4 +1,4 @@
-import { copyFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
@@ -16,6 +16,12 @@ writeFileSync(
   `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`,
 );
 writeFileSync(`${publicDir}/sitemap.xml`, sitemap());
+// FLOSS/Fund proves the manifest on GitHub belongs to rscode.app (funding.json, projects[].webpageUrl.wellKnown).
+mkdirSync(`${publicDir}/.well-known`, { recursive: true });
+writeFileSync(
+  `${publicDir}/.well-known/funding-manifest-urls`,
+  "https://github.com/rokartur/rscode/blob/main/funding.json\n",
+);
 export default defineConfig({
   publicDir,
   plugins: [
