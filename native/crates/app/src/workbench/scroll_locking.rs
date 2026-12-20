@@ -46,7 +46,7 @@ impl Workbench {
             id: ENTRY_ID.into(),
             name: text.clone(),
             text,
-            tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/scrollLocking/browser/scrollLocking#mouseLockScrollingEnabled"), "Lock Scrolling Enabled").into_owned()),
+            tooltip: Some(serde_json::Value::String(crate::nls::localize_key(Some("vs/workbench/contrib/scrollLocking/browser/scrollLocking#mouseLockScrollingEnabled"), "Lock Scrolling Enabled").into_owned())),
             command: Some(json!(TOGGLE)),
             color: None,
             background_color: None,
@@ -147,7 +147,7 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| {
             drop(workbench.execute_command("workbench.action.toggleLockedScrolling", Vec::new(), window, cx));
             let entry = workbench.status_entries.iter().find(|entry| entry.entry_id == "status.scrollLockingEnabled").unwrap();
-            assert_eq!((entry.name.as_str(), entry.text.as_str(), entry.tooltip.as_deref()), ("Scrollen gesperrt", "Scrollen gesperrt", Some("Scroll-Sperre aktiviert")));
+            assert_eq!((entry.name.as_str(), entry.text.as_str(), entry.tooltip.as_ref().and_then(serde_json::Value::as_str)), ("Scrollen gesperrt", "Scrollen gesperrt", Some("Scroll-Sperre aktiviert")));
         });
     }
 

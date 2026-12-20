@@ -769,7 +769,7 @@ impl Workbench {
                     id: format!("status.scm.{index}"),
                     name: crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/activity#status.scm"), "Source Control").into_owned(),
                     text: command["title"].as_str().unwrap_or_default().to_string(),
-                    tooltip: Some(tooltip),
+                    tooltip: Some(Value::String(tooltip)),
                     // activity.ts `command.id ? command : undefined`: Git empties the id while a sync runs.
                     command: command["id"].as_str().filter(|id| !id.is_empty()).map(|id| json!({ "id": id, "arguments": command["arguments"] })),
                     color: None,

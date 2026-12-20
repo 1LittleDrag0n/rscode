@@ -502,7 +502,7 @@ pub(super) fn dedicated_entry(status: &Status) -> StatusEntry {
         id: status.id.clone(),
         name: localize_args("vs/workbench/contrib/languageStatus/browser/languageStatus#name.pattern", "{0} (Language Status)", &[&status.name]),
         text: compute_text(&status.short_label, status.busy),
-        tooltip,
+        tooltip: tooltip.map(serde_json::Value::String),
         command: status.command.as_ref().map(|command| json!({ "id": command["id"], "arguments": command["arguments"] })),
         color: None,
         background_color: None,
@@ -645,7 +645,7 @@ mod localized_tests {
         let entry = dedicated_entry(&status);
         assert_eq!(entry.name, "Sprachstatus (Lint {0})");
         assert_eq!(entry.text, "L");
-        assert_eq!(entry.tooltip.as_deref(), Some("Configure..."));
+        assert_eq!(entry.tooltip.as_ref().and_then(serde_json::Value::as_str), Some("Configure..."));
         let plain = Status::from_dto(&json!({ "label": "Rust" }));
         let custom = Status::from_dto(&json!({ "label": "JS", "accessibilityInfo": { "label": "JavaScript {0}" } }));
         let view = LanguageStatusView { combined: vec![status, plain, custom], dedicated: vec![] };
