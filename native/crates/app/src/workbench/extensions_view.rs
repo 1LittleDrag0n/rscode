@@ -259,6 +259,7 @@ pub const NO_STORES: &str = "No stores are enabled.";
 /// One store's share of a gallery view: the pages it answered, the results and total it reported, or its failure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StorePaging {
+    pub snapshot: Option<exthost::stores::PageSnapshot>,
     pub store: String,
     pub pages_loaded: usize,
     pub total: usize,
@@ -267,7 +268,7 @@ pub struct StorePaging {
 
 impl StorePaging {
     fn new(store: String) -> StorePaging {
-        StorePaging { store, pages_loaded: 0, total: 0, error: None }
+        StorePaging { store, snapshot: None, pages_loaded: 0, total: 0, error: None }
     }
 
     /// A store reports its total before it drops the results the port cannot use, so the pages asked, not the rows
@@ -473,7 +474,7 @@ impl Workbench {
     }
 
     /// The installed extensions `keep` accepts, as `local_extensions` models them.
-    fn local_extensions_where(&self, keep: impl Fn(&ScannedExtension) -> bool) -> Vec<Extension> {
+    pub(super) fn local_extensions_where(&self, keep: impl Fn(&ScannedExtension) -> bool) -> Vec<Extension> {
         let viewlet = &self.extensions_viewlet;
         let virtual_workspace = self.virtual_workspace_configuration();
         let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development, viewlet.bisect.as_ref(), virtual_workspace.as_ref());
@@ -535,7 +536,7 @@ impl Workbench {
     }
 
     /// A gallery result as the view shows it: the installed copy's state when it is installed.
-    fn gallery_extension(&self, gallery: &GalleryExtension, local: &[Extension]) -> Extension {
+    pub(super) fn gallery_extension(&self, gallery: &GalleryExtension, local: &[Extension]) -> Extension {
         let lower = gallery.id.to_lowercase();
         if let Some(installed) = local.iter().find(|extension| extension.identifier().id.eq_ignore_ascii_case(&gallery.id)) {
             return Extension { gallery: Some(gallery.clone()), ..installed.clone() };
@@ -720,7 +721,9 @@ impl Workbench {
         for (command, version_kind) in downloads {
             self.commands.register(command, move |workbench, args, window, cx| {
                 let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#id required"), "Extension id required.")) };
-                workbench.download_vsix(id.to_owned(), version_kind, window, cx);
+                let menu_store = workbench.extensions_viewlet.menu_store.take().filter(|(menu_id, _)| menu_id.eq_ignore_ascii_case(id)).map(|(_, store)| store);
+                let store = args.get(2).and_then(Value::as_str).map(str::to_owned).or(menu_store).or_else(|| workbench.find_extension(id)?.store().map(str::to_owned));
+                workbench.download_vsix(id.to_owned(), store, version_kind, window, cx);
                 Outcome::done()
             });
         }
@@ -1096,9 +1099,10 @@ impl Workbench {
         let order = merge_order(&options);
         pane.loading = true;
         let pane_query = pane.query.clone();
+        let snapshots: Vec<_> = pane.stores.iter().filter_map(|s| Some((s.store.clone(), s.snapshot.clone()?))).collect();
         let first = pages.iter().all(|(_, page)| *page == 1) && pane.gallery.is_none();
         let request = self.extensions_viewlet.start_request(index);
-        let fetch = cx.background_executor().spawn(async move { stores.search_pages(&pages, &options).into_iter().zip(pages).collect::<Vec<_>>() });
+        let fetch = cx.background_executor().spawn(async move { stores.search_pages_with_snapshots(&pages, &options, &snapshots).into_iter().zip(pages).collect::<Vec<_>>() });
         cx.spawn(async move |workbench, cx| {
             let answers = fetch.await;
             let _ = workbench.update(cx, |workbench, cx| {
@@ -1110,6 +1114,7 @@ impl Workbench {
                     let Some(paging) = pane.stores.iter_mut().find(|paging| paging.store == answer.store) else { continue };
                     match answer.result {
                         Ok((extensions, total)) => {
+                            paging.snapshot = answer.snapshot;
                             paging.pages_loaded = page;
                             paging.total = total;
                             paging.error = None;

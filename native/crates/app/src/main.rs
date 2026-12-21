@@ -886,6 +886,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     workbench.set_tree_views(&extensions, cx);
     extension_point_messages::report(&extensions);
     workbench.host.set_running_extensions(&extensions);
+    workbench.set_running_rscode_extensions(&extensions);
     workbench.extensions = extensions.clone();
     workbench.start_tasks();
     if let Some(folder) = &export_default_keybindings {

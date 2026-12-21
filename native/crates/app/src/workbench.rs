@@ -315,6 +315,7 @@ mod workspace_editing;
 mod workspace_trust_editor;
 mod workspace_trust_view;
 mod workspace_watcher;
+mod rscode_wasm;
 mod zed_code;
 
 use std::cell::Cell;
@@ -666,6 +667,7 @@ pub struct Workbench {
     /// The panes of moved views, built with `&mut self` before a container draws them.
     moved_view_panes: std::cell::RefCell<Vec<view_panes::ViewPane>>,
     pub workspace_trust: crate::workspace_trust::WorkspaceTrust,
+    rscode_wasm: Vec<rscode_wasm::Running>,
     pub(crate) zed_code: zed_code::ZedCode,
     /// fileCommands.ts `globalResourceToCompare`, set by Select for Compare (`resourceSelectedForCompare`).
     resource_to_compare: Option<crate::diff_editor::Side>,
@@ -1089,6 +1091,7 @@ impl Workbench {
             generated_panes: HashMap::new(),
             moved_view_panes: Default::default(),
             workspace_trust: Default::default(),
+            rscode_wasm: Vec::new(),
             zed_code: Default::default(),
             resource_to_compare: None,
             clipboard_compare_count: 0,
