@@ -231,6 +231,12 @@ fn percent_decode(text: &str) -> String {
 
 /// An independently pinned loopback registry serving the first-party theme.
 pub fn serve_theme_registry(id: &str) -> (String, String) {
+    let (url, pin, _) = counted_theme_registry(id, "1.0.0");
+    (url, pin)
+}
+
+/// Count index and package requests even when their responses are discarded.
+pub fn counted_theme_registry(id: &str, version: &str) -> (String, String, Arc<std::sync::atomic::AtomicUsize>) {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use ed25519_dalek::{Signer, SigningKey};
     use sha2::{Digest, Sha256};
@@ -248,6 +254,9 @@ pub fn serve_theme_registry(id: &str) -> (String, String) {
         .into_iter()
         .map(|name| (format!("extension/{name}"), std::fs::read(root.join(name)).unwrap()))
         .collect();
+    let mut manifest: Value = serde_json::from_slice(&files[0].1).unwrap();
+    manifest["version"] = json!(version);
+    files[0].1 = serde_json::to_vec(&manifest).unwrap();
     for entry in std::fs::read_dir(root.join("themes")).unwrap().flatten() {
         let path = entry.path();
         if path.extension().is_some_and(|ext| ext == "json") {
@@ -260,13 +269,16 @@ pub fn serve_theme_registry(id: &str) -> (String, String) {
     let payload = json!({
         "schemaVersion": 1, "registryId": id, "revision": 1, "expiresAt": "2099-01-01T00:00:00Z",
         "extensions": [{"id":"rscode.theme", "displayName":"RSCode Themes", "categories":["Themes"], "description":"Graphite",
-            "versions":[{"version":"1.0.0","packageType":"vsix","engines":{"rscode":">=1.151.0.1"},
+            "versions":[{"version":version,"packageType":"vsix","engines":{"rscode":">=1.151.0.1"},
                 "targetPlatform":"universal","preRelease":false,"url":format!("{base}/theme.vsix"),
                 "signature":signature(&vsix),"sha256":hash(&vsix),"readme":"Graphite","changelog":"First release"}]}]
     }).to_string();
     let index = json!({"payload":STANDARD.encode(&payload),"keyId":hash(public.as_bytes()),"signature":signature(payload.as_bytes())}).to_string();
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = requests.clone();
     std::thread::spawn(move || {
         for socket in listener.incoming().flatten() {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut reader = BufReader::new(socket);
             let mut request = String::new();
             while !request.ends_with("\r\n\r\n") {
@@ -280,5 +292,5 @@ pub fn serve_theme_registry(id: &str) -> (String, String) {
             stream.write_all(body).unwrap();
         }
     });
-    (format!("{base}/index.json"), pin)
+    (format!("{base}/index.json"), pin, requests)
 }

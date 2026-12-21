@@ -644,3 +644,143 @@ fn signed_theme_requires_separate_store_and_publisher_consent(cx: &mut gpui::Tes
     cx.run_until_parked();
     assert_eq!(installs(&fixture.messages), [("rscode.theme".into(), "themes".into())]);
 }
+
+#[gpui::test]
+fn static_registry_updates_wait_for_startup_but_a_manual_check_does_not(cx: &mut gpui::TestAppContext) {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let (url, pin, requests) = exthost::stores::test_support::counted_theme_registry("themes", "1.0.0");
+    let stores = json!([
+        {"id":"open-vsx","url":gallery()},
+        {"id":"zed-community","enabled":false},
+        {"id":"themes","type":"static","url":url,"publicKey":pin}
+    ]);
+    let (fixture, workbench, cx) = workbench_on_stores("theme-startup", stores, cx);
+    workbench.update(cx, |workbench, cx| {
+        let user = exthost::extension_management::UserExtensions::new(fixture.dir.join("extensions"), &crate::VERSION);
+        let source = workbench.stores.get("themes").unwrap().publisher_authority().unwrap();
+        let installed = vec![
+            exthost::scan::ScannedExtension { id: "redhat.toml".into(), location: fixture.dir.join("toml"), description: json!({"name":"toml","publisher":"redhat","version":"99.0.0","store":"open-vsx"}).into() },
+            exthost::scan::ScannedExtension { id: "rscode.theme".into(), location: fixture.dir.join("theme"), description: json!({"name":"theme","publisher":"rscode","version":"1.0.0","store":"themes","registrySource":source}).into() },
+        ];
+        workbench.set_installed_extensions(installed, user, Vec::new(), cx);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(90));
+    cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.gallery.contains_key("redhat.toml")));
+    workbench.update(cx, |workbench, cx| workbench.check_for_updates(cx));
+    cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.gallery["rscode.theme"].store.clone()), "themes");
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::Relaxed), 2);
+}
+
+#[gpui::test]
+fn workspace_recommendations_do_not_fetch_the_index_during_startup(cx: &mut gpui::TestAppContext) {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let (url, pin, requests) = exthost::stores::test_support::counted_theme_registry("themes", "1.0.0");
+    let stores = json!([
+        {"id":"open-vsx","enabled":false},
+        {"id":"zed-community","enabled":false},
+        {"id":"themes","type":"static","url":url,"publicKey":pin}
+    ]);
+    let (fixture, workbench, cx) = workbench_on_stores("theme-recommendations", stores, cx);
+    std::fs::create_dir_all(fixture.dir.join(".vscode")).unwrap();
+    std::fs::write(fixture.dir.join(".vscode/extensions.json"), r#"{"recommendations":["rscode.theme"]}"#).unwrap();
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().workspace = Some(config::workspace::Workspace::folder(fixture.dir.clone()));
+        workbench.schedule_workspace_recommendations_prompt(cx);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
+    cx.executor().advance_clock(super::super::extensions_view::REGISTRY_DELAY);
+    cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+    assert!(installs(&fixture.messages).is_empty());
+}
+
+#[gpui::test]
+fn a_local_theme_keeps_store_priority_and_updates_from_its_details(cx: &mut gpui::TestAppContext) {
+    use exthost::extension_management::{Job, UserExtensions};
+    use std::sync::atomic::Ordering;
+
+    let (url, pin, requests) = exthost::stores::test_support::counted_theme_registry("themes", "2.0.0");
+    let other = serve_gallery(vec![("rscode.theme".into(), gallery_entry("rscode.theme", &[], &[]))]);
+    let stores = json!([
+        {"id":"open-vsx","enabled":false},
+        {"id":"zed-community","enabled":false},
+        {"id":"themes","type":"static","url":url,"publicKey":pin},
+        {"id":"mirror","type":"vscode","url":other}
+    ]);
+    let (fixture, workbench, cx) = workbench_on_stores("theme-priority", stores, cx);
+    let user = UserExtensions::new(fixture.dir.join("extensions"), &crate::VERSION);
+    let theme = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../extensions/rscode-theme");
+    assert_eq!(user.install_folder(&theme).unwrap().description["version"], "1.0.0");
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value("extensions.autoUpdate", Some(&json!(false)), config::service::Target::User, None, &[]).unwrap();
+        workbench.set_installed_extensions(Vec::new(), user.clone_for_profile(), Vec::new(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.gallery.is_empty()));
+    cx.executor().advance_clock(super::super::extensions_view::REGISTRY_DELAY);
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let extension = workbench.find_extension("rscode.theme").unwrap();
+        let gallery = extension.gallery.as_ref().unwrap();
+        assert_eq!(gallery.store, "themes");
+        workbench.trust_publishers(&[(gallery.publisher_trust_key(), gallery.publisher_display_name.clone())]);
+        let button = workbench.extension_buttons(&extension, true).into_iter().find(|button| button.command == "extensions.update").unwrap();
+        assert_eq!(button.label, "Update to v2.0.0");
+        drop(workbench.execute_command(button.command, button.args, window, cx));
+    });
+    cx.run_until_parked();
+    let (path, gallery) = fixture.messages.try_iter().find_map(|message| match message.extensions {
+        Some((Job::InstallGallery(path, gallery), _)) => Some((path, gallery)),
+        _ => None,
+    }).expect("the update reaches the extension host");
+    let updated = user.install_gallery(&path, &gallery).unwrap();
+    assert_eq!(updated.description["version"], "2.0.0");
+    assert_eq!(updated.description["store"], "themes");
+}
+
+#[gpui::test]
+fn an_eager_extension_does_not_probe_a_static_store_for_missing_dependencies_at_startup(cx: &mut gpui::TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let (url, pin, requests) = exthost::stores::test_support::counted_theme_registry("themes", "1.0.0");
+    let stores = json!([
+        {"id":"open-vsx","enabled":false},
+        {"id":"zed-community","enabled":false},
+        {"id":"themes","type":"static","url":url,"publicKey":pin}
+    ]);
+    let (fixture, workbench, cx) = workbench_on_stores("theme-dependency", stores, cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.extensions.push(exthost::scan::ScannedExtension {
+            id: "example.eager".into(),
+            location: fixture.dir.clone(),
+            description: json!({"name":"eager","publisher":"example","version":"1.0.0"}).into(),
+        });
+        let error = exthost::session::ForwardedRequest {
+            req: exthost::session::OBSERVED_REQ,
+            proxy: "MainThreadExtensionService",
+            method: "$onExtensionActivationError".into(),
+            args: vec![json!({"value":"example.eager"}), json!({"message":"missing"}), json!({"dependency":"rscode.theme"})],
+        };
+        drop(workbench.handle_observed_request(&error, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
+    cx.executor().advance_clock(super::super::extensions_view::REGISTRY_DELAY);
+    cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().any(|item| item.message.raw.contains("RSCode Themes"))));
+}

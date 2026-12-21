@@ -144,14 +144,18 @@ impl Workbench {
         }
         cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(PROMPT_DELAY).await;
-            let _ = workbench.update(cx, |workbench, cx| {
+            let Ok(delay) = workbench.update(cx, |workbench, cx| {
                 if product {
                     workbench.prompt_product_recommendations(workbench.product_recommendations(), cx);
                 }
-                if workspace {
-                    workbench.prompt_workspace_recommendations(cx);
+                workbench.registry_startup_delay(cx)
+            }) else { return };
+            if workspace {
+                if !delay.is_zero() {
+                    cx.background_executor().timer(delay).await;
                 }
-            });
+                let _ = workbench.update(cx, |workbench, cx| workbench.prompt_workspace_recommendations(cx));
+            }
         })
         .detach();
     }
