@@ -1220,12 +1220,13 @@ impl Workbench {
         }
         toolbar = toolbar.child(self.inline_actions(menu, None, &context, vec![Self::provider_arg(provider)], foreground, cx));
         // `connectPrimaryMenu`: the actions outside the primary group are the toolbar's "...".
-        let primary = if menu == MenuId::ScmTitle { "navigation" } else { "inline" };
-        let secondary = crate::menus::menu_group_actions(&self.menus, menu, &*context, |group| group != primary);
+        let primary = super::menu_hide::primary_group(menu);
+        let secondary = self.with_hidden_toolbar_actions(menu, &context, crate::menus::menu_group_actions(&self.menus, menu, &*context, |group| group != primary));
         if !secondary.is_empty() {
             let more = self.icon("toolbar-more", 22., 16., foreground);
             let args = vec![Self::provider_arg(provider)];
             let more = more.id(gpui::SharedString::from(format!("scm-repository-more-{menu:?}-{handle}"))).debug_selector(move || format!("scm-repository-more-{menu:?}-{handle}"));
+            let more = self.toolbar_context_menu(menu, None, &context, more, cx);
             toolbar = toolbar.child(
                 more.rounded(px(4.))
                     .cursor_pointer()
@@ -1658,11 +1659,8 @@ impl Workbench {
     /// navigation): a command's icon, else its title.
     /// In a title, `bar` names the view whose action bar (actionbar.ts) the buttons are items of.
     pub(in crate::workbench) fn inline_actions(&self, menu: MenuId, bar: Option<&'static str>, context: &crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Div {
-        let primary = if matches!(menu, MenuId::ScmTitle | MenuId::ScmSourceControlTitle | MenuId::ViewTitle) { "navigation" } else { "inline" };
-        let mut items: Vec<&crate::menus::MenuItem> = self.menus.iter().filter(|item| item.menu == menu && item.group == primary && item.when.as_ref().is_none_or(|when| when.evaluate(context))).collect();
-        items.sort_by(|a, b| a.order.total_cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
         let mut buttons = div().flex().items_center();
-        for item in items {
+        for item in self.toolbar_primary_items(menu, context).into_iter().filter(|item| !self.is_menu_item_hidden(item)) {
             let (id, button) = match &item.entry {
                 crate::menus::Entry::Command { id, .. } => (id.clone(), self.command_button(id, item.title.clone(), args.clone(), foreground, cx)),
                 crate::menus::Entry::Submenu { submenu, .. } => {
@@ -1670,6 +1668,7 @@ impl Workbench {
                     (format!("{submenu:?}"), button)
                 }
             };
+            let button = self.toolbar_context_menu(menu, Some(item), context, button, cx);
             buttons = buttons.child(match bar {
                 Some(bar) => self.action_bar_item(bar, &id, button, cx),
                 None => button,

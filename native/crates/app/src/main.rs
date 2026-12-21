@@ -879,6 +879,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     workbench.menus.extend(menus::extension_menus(&extensions));
     workbench.command_icons = menus::command_icons(&extensions);
     workbench.submenu_icons = menus::submenu_icons(&extensions);
+    workbench.submenu_ids = menus::submenu_ids(&extensions);
     workbench.status_entries = main_thread_status_bar::static_entries(&extensions);
     workbench.file_icons = file_icons;
     workbench.product_icons = product_icons::settings_product_icons(&extensions, &settings.lock().unwrap());

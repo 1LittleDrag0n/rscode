@@ -1395,6 +1395,11 @@ pub fn command_icons(extensions: &[ScannedExtension]) -> std::collections::HashM
     icons
 }
 
+/// `MenuId.for('api:<id>')` of each contributed submenu.
+pub fn submenu_ids(extensions: &[ScannedExtension]) -> std::collections::HashMap<MenuId, String> {
+    contributed_submenus(extensions).into_iter().map(|(id, submenu, ..)| (submenu, format!("api:{id}"))).collect()
+}
+
 /// menusExtensionPoint.ts: a contributed submenu's `icon`, which its menu items show in toolbars.
 pub fn submenu_icons(extensions: &[ScannedExtension]) -> std::collections::HashMap<MenuId, CommandIcon> {
     contributed_submenus(extensions).into_iter().filter_map(|(_, submenu, _, icon)| Some((submenu, icon?))).collect()
@@ -1574,8 +1579,13 @@ pub fn menu_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Context) 
 
 /// `menu_actions` of the groups `keep` takes, as `getActionBarActions` splits a toolbar's buttons from its `...`.
 pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Context, keep: impl Fn(&str) -> bool) -> Vec<MenuAction> {
+    menu_item_actions(registry, menu, context, |item| keep(&item.group))
+}
+
+/// `menu_actions` of the items `keep` takes, their submenus whole.
+pub fn menu_item_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Context, keep: impl Fn(&MenuItem) -> bool) -> Vec<MenuAction> {
     let holds = |expr: &Option<Expr>| expr.as_ref().is_none_or(|expr| expr.evaluate(context));
-    let mut items: Vec<&MenuItem> = registry.iter().filter(|item| item.menu == menu && keep(&item.group) && holds(&item.when)).collect();
+    let mut items: Vec<&MenuItem> = registry.iter().filter(|item| item.menu == menu && keep(item) && holds(&item.when)).collect();
     items.sort_by(|a, b| compare_menu_items(a, b));
     let mut actions = Vec::new();
     let mut group: Option<&str> = None;

@@ -767,7 +767,7 @@ impl Workbench {
 
 /// storage.ts `onDidChangeValue` of `StorageScope.PROFILE` in the other windows: a window whose profile storage is the
 /// same file takes the written value and draws its bars again.
-fn follow_profile_storage_write(storage: &Arc<Mutex<Storage>>, key: &'static str, value: String, cx: &mut App) {
+pub(super) fn follow_profile_storage_write(storage: &Arc<Mutex<Storage>>, key: &'static str, value: String, cx: &mut App) {
     let Some(path) = storage.lock().unwrap().path().map(Path::to_path_buf) else { return };
     for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
         let _ = handle.update(cx, |workbench, _, cx| {
@@ -778,6 +778,9 @@ fn follow_profile_storage_write(storage: &Arc<Mutex<Storage>>, key: &'static str
             if other.path() == Some(path.as_path()) {
                 other.take_written(key, value.clone());
                 drop(other);
+                if key == super::menu_hide::HIDDEN_COMMANDS_KEY {
+                    workbench.load_hidden_commands();
+                }
                 cx.notify();
             }
         });
