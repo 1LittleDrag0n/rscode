@@ -2195,7 +2195,6 @@ impl Workbench {
             .min_w_0()
             .h_full()
             .relative()
-            .cursor_text()
             .when(border_left, |pane| pane.border_l_1().border_color(border))
             .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| entity.update(cx, |workbench, cx| workbench.paint_terminal_pane(id, bounds, window, cx))).size_full())
             .child(self.terminal_scrollbar(id, cx))
