@@ -231,7 +231,16 @@ impl Workbench {
             self.lifecycle.title = title;
         }
         let edited = self.editors.all_editors().any(|editor| editor.is_dirty());
-        let represented = self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone());
+        let represented = self.editors.active().and_then(|editor| {
+            let document = editor.document();
+            match document.scheme.as_str() {
+                "file" => Some(document.path.clone()),
+                crate::notebook::NOTEBOOK_EDITOR_SCHEME | crate::notebook::CELL_SCHEME => {
+                    self.active_notebook_resource().filter(|(scheme, _)| scheme == "file").map(|(_, path)| path)
+                }
+                _ => None,
+            }
+        });
         if self.lifecycle.document_edited == edited && self.lifecycle.represented_filename == represented {
             return;
         }
