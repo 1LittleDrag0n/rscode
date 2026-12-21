@@ -2469,7 +2469,7 @@ impl Workbench {
             Some(_) => (self.color("statusBar.foreground"), self.color("statusBar.background")),
             None => (self.color("statusBar.noFolderForeground"), self.color("statusBar.noFolderBackground")),
         };
-        let matches_shell = self.status_bar_matches_shell(background, window.is_window_active());
+        let matches_shell = self.status_bar_matches_shell(background);
         let duration = std::time::Duration::from_millis(150);
         let (background, moving) = transition::follow(&self.status_bar_background, transition::rgba_values(background), duration, transition::ease_out, !self.is_motion_reduced());
         let background = transition::values_rgba(background);
@@ -2538,10 +2538,9 @@ impl Workbench {
         Some(EdgeCorners { inline, block_end, radii: (f32::max(4., frame - inline), f32::max(4., frame - block_end)) })
     }
 
-    /// statusbarPart.ts `isPaintedWithShellBackground`: the bar, made opaque over the shell, is the shell's color; compact
-    /// density has no gap above the bar to merge with.
-    fn status_bar_matches_shell(&self, background: Rgba, active: bool) -> bool {
-        let shell = self.shell_background(active);
+    /// Use the active shell for statusbarPart.ts `isPaintedWithShellBackground` so focus never changes the inset.
+    fn status_bar_matches_shell(&self, background: Rgba) -> bool {
+        let shell = self.shell_background(true);
         let bytes = |color: Rgba| [color.r, color.g, color.b].map(|channel| (channel * 255.).round() as u8);
         !self.compact_density() && bytes(crate::theme::make_opaque(background, shell)) == bytes(shell)
     }
