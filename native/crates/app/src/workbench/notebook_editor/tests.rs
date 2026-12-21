@@ -1175,8 +1175,10 @@ fn the_cell_toolbar_commands(cx: &mut TestAppContext) {
     run_on_cell(&workbench, "notebook.cell.cut", 0, cx);
     assert_eq!(sources(&workbench, cx), ["c", "# T", "c"]);
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("a\nb"));
+    let eol = if cfg!(windows) { "\r\n" } else { "\n" };
+    let joined = format!("c{eol}# T");
     run_on_cell(&workbench, "notebook.cell.joinBelow", 0, cx);
-    assert_eq!(sources(&workbench, cx), ["c\n# T", "c"]);
+    assert_eq!(sources(&workbench, cx), [joined.as_str(), "c"]);
     // From the toolbar the cell editor has no cursor: the split point is the start.
     run_on_cell(&workbench, "notebook.cell.split", 0, cx);
     assert_eq!(sources(&workbench, cx), ["", "c\n# T", "c"]);

@@ -261,8 +261,8 @@ impl EntityInputHandler for Workbench {
 
     /// `_updateCharacterBounds`: where the chars of `range` draw, so the IME's candidate window opens below them.
     fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, window: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
-        if self.focused_input(window).is_some() {
-            return None;
+        if let Some(id) = self.focused_input(window) {
+            return self.input_bounds_for_range(id, range);
         }
         let editor = self.editors.active()?;
         let metrics = self.editor_metrics(editor, window);
