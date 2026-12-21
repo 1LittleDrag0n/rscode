@@ -746,10 +746,7 @@ impl Workbench {
             self.execute_command(id, Vec::new(), window, cx);
             return;
         }
-        match self.panel.views.iter().find(|view| view.id == id) {
-            Some(view) => (view.open)(self, window, cx),
-            None => self.show_view_container(id, cx),
-        }
+        self.open_container_tab(id, window, cx);
     }
 
     /// The bar's active item (`model.activeItem`) while its part shows.
