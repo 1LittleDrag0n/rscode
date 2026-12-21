@@ -122,6 +122,10 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
         icons
     });
     assert_eq!(icons, [(Some(dir.join("a")), true), (Some(dir.join("c")), true)]);
+
+    std::fs::remove_file(&file).unwrap();
+    let error = workbench.update_in(cx, |workbench, window, cx| workbench.add_workspace_folders(vec![file_folder_to_add(dir.join("b"), None)], None, window, cx)).unwrap_err();
+    assert!(error.contains(file.to_str().unwrap()), "the failed workspace file, not the selected folder: {error}");
 }
 
 /// fileCommands.ts REMOVE_ROOT_FOLDER_COMMAND_ID with a folder's URI, then configurationService.ts `doUpdateFolders`:
