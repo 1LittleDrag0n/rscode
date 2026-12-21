@@ -737,6 +737,9 @@ impl Workbench {
             self.set_user_keybindings(crate::keybindings::user_keybindings(&file));
         }
         self.set_command_palette_menu(crate::command_palette::menu(&running));
+        // The rebuild above drops the items `profiles_changed` adds on top of the core and extension
+        // contributions: the Profiles menus, each profile's palette item and the settings import item.
+        self.profiles_changed(cx);
         match crate::theme::color_themes(&running) {
             Ok(themes) => self.color_themes = themes,
             Err(error) => eprintln!("[extensions] reading color themes: {error:#}"),
