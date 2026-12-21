@@ -330,7 +330,7 @@ use config::service::Settings;
 use config::workspace::Workspace;
 use storage::Storage;
 
-use gpui::{ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FocusHandle, FontFeatures, FontWeight, MouseButton, MouseDownEvent, Rgba, Stateful, Task, Window, canvas, div, point, prelude::*, px, rgb, svg, transparent_black};
+use gpui::{ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FocusHandle, FontFeatures, FontWeight, MouseButton, MouseDownEvent, MouseUpEvent, Rgba, Stateful, Task, Window, canvas, div, point, prelude::*, px, rgb, svg, transparent_black};
 use serde_json::Value;
 
 use crate::commands::Commands;
@@ -2353,6 +2353,10 @@ impl Workbench {
                         }
                         workbench.show_explorer_context_menu(Some(&target), event.position, window, cx);
                     }))
+                    .on_mouse_up(MouseButton::Middle, {
+                        let path = path.clone();
+                        cx.listener(move |workbench, _: &MouseUpEvent, window, cx| workbench.explorer_row_middle_clicked(&path, is_dir, window, cx))
+                    })
                     .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                         let modifiers = event.modifiers();
                         let mode = workbench.list_click_mode();
