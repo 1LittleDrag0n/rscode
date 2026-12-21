@@ -315,6 +315,7 @@ mod workspace_editing;
 mod workspace_trust_editor;
 mod workspace_trust_view;
 mod workspace_watcher;
+mod zed_code;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -665,6 +666,7 @@ pub struct Workbench {
     /// The panes of moved views, built with `&mut self` before a container draws them.
     moved_view_panes: std::cell::RefCell<Vec<view_panes::ViewPane>>,
     pub workspace_trust: crate::workspace_trust::WorkspaceTrust,
+    pub(crate) zed_code: zed_code::ZedCode,
     /// fileCommands.ts `globalResourceToCompare`, set by Select for Compare (`resourceSelectedForCompare`).
     resource_to_compare: Option<crate::diff_editor::Side>,
     /// fileActions.ts `CompareWithClipboardAction.SCHEME_COUNTER`.
@@ -1087,6 +1089,7 @@ impl Workbench {
             generated_panes: HashMap::new(),
             moved_view_panes: Default::default(),
             workspace_trust: Default::default(),
+            zed_code: Default::default(),
             resource_to_compare: None,
             clipboard_compare_count: 0,
             shared_storage: Arc::new(Mutex::new(Storage::in_memory())),
@@ -1217,6 +1220,7 @@ impl Workbench {
         workbench.register_definition_link_commands();
         workbench.register_document_highlight_commands();
         workbench.register_document_symbol_commands();
+        workbench.register_zed_extension_commands();
         workbench.register_references_peek_commands();
         workbench.register_hierarchy_commands();
         workbench.register_define_keybinding_command();

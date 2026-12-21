@@ -122,6 +122,26 @@ The Extensions view searches every enabled store at once (`extensions_view.rs::l
 
 Trusted publishers (`extensions.trustedPublishers`) are keyed by `GalleryExtension::publisher_trust_key`: a product or policy store's key is upstream's bare publisher; a store the user added prefixes the store's host (`<host[:port]>/<publisher>`, `Store::publisher_authority`), so a publisher name on one added store is never trusted on another. The trust dialog names that host (`split_trust_key`).
 
+## Zed extensions
+
+Add a compatible registry through Extensions: Manage Stores... → Add Store... or in the application setting `extensions.stores`. Open VSX remains the only default. A Zed registry serves built packages with `extension.toml` at the archive root. The installer accepts up to 512 MiB of unpacked file data. A source repository by itself cannot supply the compiled grammars and extension code.
+
+```json
+{
+  "extensions.stores": [
+    { "id": "my-zed", "name": "My Zed", "type": "zed", "url": "https://extensions.example.org", "verify": "none" }
+  ]
+}
+```
+
+Replace the example URL with a registry you trust and have permission to use. Zed packages are unsigned. Add Store asks before saving the exception. A manual entry must explicitly set `verify` to `none`. Search with `@store:my-zed`, or install by identifier with `--install-extension zed.toml`. Updates follow the saved store id. Disabling the store stops its updates and keeps installed packages.
+
+`exthost/src/stores/zed.rs::ZedStore` queries the registry and downloads a gzip tar archive. `exthost/src/extension_management.rs::UserExtensions::install_gallery` checks the id and version and extracts to a temporary directory. `exthost/src/zed_manifest.rs::scan` converts declarative contributions to the same descriptions consumed by the workbench. Themes, file icons, snippets and language configurations work in Restricted Mode. A Zed tree-sitter grammar fills in when no TextMate grammar is registered and provides document symbols from its outline query. Embedded-language injections are unsupported. AI contributions and context servers are omitted.
+
+The WASM host in `native/crates/zed_extensions` implements Zed extension APIs through 0.8.0. In trusted workspaces `app/src/workbench/zed_code.rs::Workbench::zed_target` supplies the component for a command. The built-in `port/extensions/zed-support` uses the VS Code language client and registers debug adapter factories. Trusting a workspace lets these extensions download and launch native programs. The WASM runtime does not sandbox those programs.
+
+For tests install the fixture target with `cd native && rustup target add wasm32-wasip2`. From the repository root run `port/tools/checks/cargo-test -p exthost zed`, `port/tools/checks/cargo-test -p zed_extensions`, `port/tools/checks/cargo-test -p app zed` and `bun test port/extensions/zed-support`. After building the extension host run `port/tools/checks/cargo-test -p app --ignored the_bridge`.
+
 ## Built-in extensions
 
 The built-ins are upstream's `extensions/` folder, run as they are. `exthost/src/scan.rs::scan_builtin_extensions` takes every child folder with a `package.json`, in name order, except two lists: `REMOVED_BUILTINS` (sign-in, AI and tunnels, which the port does not ship) and `TEST_BUILTINS` (upstream's product leaves them out too). `scan_dev_system_extensions` adds the extensions product.json downloads (js-debug and its companions), which `port/tools/build/fetch-builtin-extensions` puts in place.

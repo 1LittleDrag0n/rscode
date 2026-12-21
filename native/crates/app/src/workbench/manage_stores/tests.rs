@@ -472,3 +472,29 @@ fn install_specific_version_installs_from_the_store_of_its_row(cx: &mut gpui::Te
     cx.run_until_parked();
     assert_eq!(installs(&fixture.messages), [("redhat.toml".to_owned(), "mirror".to_owned())]);
 }
+
+#[gpui::test]
+fn adding_a_zed_registry_merges_search_and_installs_from_the_filtered_row(cx: &mut gpui::TestAppContext) {
+    use exthost::stores::test_support::{serve_zed, zed_package, zed_row};
+
+    let (url, _) = serve_zed(vec![zed_row("toml", "1.1.0", &["grammars"], None)], vec![(("toml".into(), "1.1.0".into()), zed_package("toml", "1.1.0"))]);
+    let (fixture, workbench, cx) = workbench_on_stores("zed-registry", json!([{ "id": "open-vsx", "url": gallery() }]), cx);
+    let (_, warning, _) = add_store(&workbench, cx, &url, "Zed Extensions");
+    assert!(warning.unwrap().contains("without a signature check"));
+    let settings = stores_setting(&workbench, cx);
+    let added = settings.as_array().unwrap().iter().find(|store| store["type"] == "zed").unwrap();
+    assert_eq!(added["verify"], "none");
+    search(&workbench, cx, "toml");
+    assert_eq!(rows(&workbench, cx), [("redhat.toml".into(), "Red Hat · Open VSX".into()), ("zed.toml".into(), "zed-extensions · Zed Extensions".into())]);
+    search(&workbench, cx, "@store:\"Zed Extensions\" toml");
+    assert_eq!(rows(&workbench, cx), [("zed.toml".into(), "zed-extensions · Zed Extensions".into())]);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("extensions.install", vec![json!("zed.toml"), json!(false), added["id"].clone()], window, cx)));
+    cx.run_until_parked();
+    assert!(installs(&fixture.messages).is_empty());
+    workbench.update(cx, |workbench, cx| {
+        assert!(workbench.dialogs.first().unwrap().dialog.message.contains("zed-extensions"));
+        workbench.close_custom_dialog(0, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(installs(&fixture.messages), [("zed.toml".into(), added["id"].as_str().unwrap().to_owned())]);
+}
