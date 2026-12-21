@@ -407,10 +407,12 @@ impl OpenEditor {
         let selection = self.selection();
         let (start, end) = (selection.start(), selection.end());
         let document = self.document();
-        let text = &document.lines[start.line];
-        let word_pattern = document.word_pattern.as_deref().unwrap_or(&super::in_place_replace::DEFAULT_WORD_REGEXP);
-        let word = super::smart_select::pattern_word_at(word_pattern, text, start.column).filter(|word| start.line == end.line && word.start <= start.column && end.column <= word.end);
-        let word = word.map(|range| text.chars().skip(range.start).take(range.len()).collect::<String>());
+        // A highlight command can run after another pane edits the shared model, before this cursor follows the edit.
+        let word = document.lines.get(start.line).and_then(|text| {
+            let pattern = document.word_pattern.as_deref().unwrap_or(&super::in_place_replace::DEFAULT_WORD_REGEXP);
+            let range = super::smart_select::pattern_word_at(pattern, text, start.column).filter(|word| start.line == end.line && word.start <= start.column && end.column <= word.end)?;
+            Some(text.chars().skip(range.start).take(range.len()).collect::<String>())
+        });
         drop(document);
         let Some(word) = word else {
             self.highlights = Vec::new();
