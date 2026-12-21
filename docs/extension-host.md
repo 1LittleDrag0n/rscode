@@ -55,6 +55,8 @@ A method of a proxy `route` claims whole and that has no arm answers `Unknown me
 - Requests: `app/src/host_sync.rs::call` returns a receiver for the answer. `app/src/host_sync.rs::call_cancellable` cancels the request in the host when the receiver is dropped.
 - Activation: `app/src/host_sync.rs::activate_by_event` sends one `$activateByEvent` per event and shares its answer.
 
+On the way back, `app/src/main_thread.rs::WorkbenchMainThread::flush` queues each `onCommand:` activation result behind the host's earlier `$registerCommand` calls. The window processes both in order in `app/src/workbench/extension_host_restart.rs::serve_host_requests`. This lets `app/src/commands.rs::Workbench::execute_command` find a handler registered during activation, as in upstream `commandService.ts`. If the host restarts meanwhile, the pending invocation cannot run a replacement handler.
+
 Everything goes into one queue. The session thread sends the queue in order, and it sends what is queued before it sends a reply to the host (`exthost/src/session.rs::flush_main_thread`).
 
 **Invariant:** one queue, one order. The host must see "document opened" before a request about that document, and an edit before the reply that depends on it. A second channel to the host breaks this.
