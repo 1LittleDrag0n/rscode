@@ -557,6 +557,53 @@ fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContex
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The extension host sends the repository root and the resources as `URI.file` components: on Windows the path is
+/// `/c:/...` with forward slashes, not the model's `C:\...`, so the active editor's repository and resource are matched
+/// by their fsPath (`scmService.getRepository`, activity.ts `SCMActiveResourceContextKeyController`).
+#[gpui::test]
+fn the_active_resource_matches_file_uris_as_the_extension_host_sends_them(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-active-resource-uri", cx);
+    let dir = std::env::temp_dir().join(format!("code-gpui-scm-active-resource-uri-repo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let uri = |path: &Path| crate::uri::Uri::file(&path.to_string_lossy()).to_json();
+    let mut args = register(4, "");
+    args[4] = uri(&dir);
+    request(&workbench, cx, "$registerSourceControl", args);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    cx.run_until_parked();
+    let keys = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let context = workbench.key_context(window);
+            (context.get("scmActiveResourceHasChanges").cloned(), context.get("scmActiveResourceRepository").cloned())
+        })
+    };
+    assert_eq!(keys(cx), (Some(json!(false)), Some(json!("scm4"))));
+    let raw = json!([1, uri(&dir.join("a.txt")), [null, null], "Modified", false, false, "", null, null, null]);
+    request(&workbench, cx, "$registerGroups", vec![json!(4), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
+    assert_eq!(keys(cx), (Some(json!(true)), Some(json!("scm4"))));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A non-file model keeps its URI's query in its path (`uri_parts`), so `a.txt?ref` is the resource `a.txt` with the
+/// query `ref`: the file name check before `uri_parts` must not leave it out.
+#[gpui::test]
+fn the_active_resource_matches_a_non_file_uri_with_a_query(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-active-resource-query", cx);
+    let mut args = register(5, "");
+    args[4] = json!({ "scheme": "scm-test", "path": "/repo" });
+    request(&workbench, cx, "$registerSourceControl", args);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_text_file("scm-test", std::path::PathBuf::from("/repo/a.txt?ref"), true, window, cx));
+    cx.run_until_parked();
+    let raw = json!([1, { "scheme": "scm-test", "path": "/repo/a.txt", "query": "ref" }, [null, null], "Modified", false, false, "", null, null, null]);
+    request(&workbench, cx, "$registerGroups", vec![json!(5), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
+    let keys = workbench.update_in(cx, |workbench, window, _| {
+        let context = workbench.key_context(window);
+        (context.get("scmActiveResourceHasChanges").cloned(), context.get("scmActiveResourceRepository").cloned())
+    });
+    assert_eq!(keys, (Some(json!(true)), Some(json!("scm5"))));
+}
+
 /// git 1.148.0 package.json: "Opening the Git repository..." while `git.openingLocation`, and Open Merge Editor in the
 /// Command Palette on a file with merge conflicts.
 #[test]

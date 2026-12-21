@@ -741,14 +741,16 @@ impl Workbench {
         self.scm.reveal_selected.set(true);
     }
 
-    /// `scmService.getRepository`: the deepest repository root holding the resource.
+    /// `scmService.getRepository`: the deepest repository root holding the resource. The root is the extension host's
+    /// `UriComponents`, compared as the model's path (`uri_parts`): on Windows a `file` root's path is `/c:/...`.
     fn scm_repository_of(&self, scheme: &str, path: &std::path::Path) -> Option<&Provider> {
         self.scm
             .model
             .providers
             .iter()
-            .filter(|provider| provider.root_uri["scheme"] == json!(scheme) && provider.root_uri["path"].as_str().is_some_and(|root| path.starts_with(root)))
-            .max_by_key(|provider| provider.root_uri["path"].as_str().map_or(0, str::len))
+            .filter_map(|provider| uri_parts(&provider.root_uri).ok().filter(|(root_scheme, root)| *root_scheme == scheme && path.starts_with(root)).map(|(_, root)| (provider, root)))
+            .max_by_key(|(_, root)| root.as_os_str().len())
+            .map(|(provider, _)| provider)
     }
 
     /// activity.ts `SCMActiveResourceContextKeyController`: the active editor's repository and whether one of its
@@ -756,7 +758,14 @@ impl Workbench {
     fn scm_active_resource_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(document) = self.editors.pane_editor().map(|editor| editor.document()) else { return };
         let Some(provider) = self.scm_repository_of(&document.scheme, &document.path) else { return };
-        let is_resource = |resource: &Resource| resource.uri["scheme"] == json!(document.scheme) && resource.uri["path"].as_str().is_some_and(|path| document.path == std::path::Path::new(path));
+        // `key_context` is a hot path (docs/performance.md): only a resource with the editor's file name pays for
+        // `uri_parts`, which turns a Windows `/c:/...` path into the model's `C:\...`. A non-file model's name keeps
+        // its URI's `?query` and `#fragment` (`uri_parts`), so the URI's last segment only has to start it.
+        let name = document.path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        let is_resource = |resource: &Resource| {
+            resource.uri["path"].as_str().and_then(|path| path.rsplit('/').next()).is_some_and(|segment| name.starts_with(segment))
+                && uri_parts(&resource.uri).is_ok_and(|(scheme, path)| scheme == document.scheme && path == document.path)
+        };
         let has_changes = provider.groups.iter().any(|group| group.resources.iter().any(is_resource));
         context.insert("scmActiveResourceHasChanges".into(), json!(has_changes));
         // mainThreadSCM.ts `MainThreadSCMProvider.id`, not the extension's `id`.
