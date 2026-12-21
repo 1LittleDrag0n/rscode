@@ -38,6 +38,15 @@ GitHub recorded over 27,000 downloads of [RSCode 1.151.0.4 packages](https://git
 
 [Contact me on LinkedIn](https://linkedin.com/in/rokartur/en) to discuss a sponsorship or share your company URL and logo.
 
+### CodeRabbit Review Sponsor
+
+<a href="https://www.coderabbit.ai/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="port/assets/coderabbit-reverse-white.svg">
+    <img src="port/assets/coderabbit-primary-black.svg" alt="CodeRabbit" width="220">
+  </picture>
+</a>
+
 ## Coverage
 
 <!-- coverage:start -->
