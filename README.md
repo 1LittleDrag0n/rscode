@@ -22,8 +22,6 @@
   Use your VS Code settings, shortcuts and extensions on macOS, Linux and Windows.
 </p>
 
-<p align="center"><a href="https://rustyard.store/apps/rscode/"><img src="https://rustyard.store/badge.svg" alt="Listed on Rustyard"></a></p>
-
 ## Benchmark
 
 [Compare RSCode with VS Code and Zed in the latest release notes](https://github.com/rokartur/rscode/releases/latest).
