@@ -82,7 +82,7 @@ fn the_command_line_reads_the_stores_of_the_settings_and_the_policies() {
     let settings = serde_json::json!({ "extensions.stores": [{ "id": "mine", "type": "vscode", "url": "https://mine.example" }] });
     let no_policy = config::model::ConfigurationModel::default();
     let stores = super::stores_of(&settings, &registry, &no_policy);
-    assert_eq!((ids(&stores), stores.lock()), (vec!["open-vsx".to_owned(), "mine".to_owned()], None));
+    assert_eq!((ids(&stores), stores.lock()), (vec!["open-vsx".to_owned(), "zed-community".to_owned(), "mine".to_owned()], None));
 
     let mut policy = config::model::ConfigurationModel::default();
     policy.set_value("extensions.stores", serde_json::json!([{ "id": "company", "type": "vscode", "url": "https://company.example" }]));

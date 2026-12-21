@@ -15,6 +15,11 @@ use crate::request::{Request, Response, request};
 use crate::targz::Package;
 use crate::zed_manifest;
 
+mod catalog;
+
+/// The public source index. Its reviewed snapshot ships with the editor.
+pub(super) const CATALOG_URL: &str = "https://github.com/zed-industries/extensions";
+
 /// The prefix of a Zed extension's id.
 pub const ID_PREFIX: &str = "zed.";
 /// The newest `extension.toml` schema the host reads (zed: `extension::schema_version_range`).
@@ -45,6 +50,9 @@ impl ZedStore {
 
     /// The `data` rows of a registry answer.
     fn rows(&self, path_and_query: &str) -> anyhow::Result<Vec<Value>> {
+        if self.url == CATALOG_URL {
+            return catalog::rows(path_and_query);
+        }
         let answer = self.get(&format!("{}{path_and_query}", self.url))?.as_json()?;
         match answer["data"].as_array() {
             Some(rows) => Ok(rows.clone()),
@@ -180,6 +188,9 @@ impl ZedStore {
     /// with `extension.toml`.
     pub fn download(&self, extension: &GalleryExtension, folder: &Path) -> anyhow::Result<PathBuf> {
         let location = download_location(extension, folder)?;
+        if self.url == CATALOG_URL {
+            return catalog::download(self, extension, &location);
+        }
         if std::fs::read(&location).is_ok_and(|bytes| is_package(&bytes)) {
             return Ok(location);
         }
@@ -209,7 +220,7 @@ fn is_package(bytes: &[u8]) -> bool {
 }
 
 /// The registry id of `zed.<id>`.
-fn zed_id(id: &str) -> Option<&str> {
+pub(super) fn zed_id(id: &str) -> Option<&str> {
     let (prefix, name) = id.split_once('.')?;
     (prefix.eq_ignore_ascii_case(zed_manifest::PUBLISHER) && zed_manifest::is_id(name)).then_some(name)
 }

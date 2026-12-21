@@ -142,7 +142,7 @@ impl Store {
     /// The authority a trust key names the store's publishers under: none for a managed store; the host and port of a
     /// store the user added, so that one publisher name on two galleries is two publishers.
     pub fn publisher_authority(&self) -> Option<String> {
-        if self.is_managed() {
+        if self.is_managed() && !(self.kind == StoreKind::Zed && self.url == zed::CATALOG_URL) {
             return None;
         }
         url_authority(&self.url).map(|(_, authority)| authority.to_ascii_lowercase())
@@ -524,13 +524,17 @@ impl Stores {
     /// `installable_extension` in `store`, else in the first enabled store that has the extension.
     pub fn installable_extension(&self, id: &str, version: Option<&str>, pre_release: bool, store: Option<&str>) -> anyhow::Result<GalleryExtension> {
         let mut last_error = None;
+        let skip_zed = store.is_none() && zed::zed_id(id).is_none();
         for store in self.stores_for(id, store)? {
+            if skip_zed && store.kind == StoreKind::Zed {
+                continue;
+            }
             match store.client(&self.product_version).installable(id, version, pre_release) {
                 Ok(extension) => return Ok(extension),
                 Err(error) => last_error = Some(error),
             }
         }
-        Err(last_error.expect("one store was asked"))
+        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("The extension '{id}' cannot be installed because it was not found.")))
     }
 
     /// `getAllDepsAndPackExtensions` in `store`, else in the first enabled store: what an install brings along.
@@ -709,6 +713,10 @@ fn changed_store(product: &Store, entry: &Value) -> (Store, Option<String>) {
             if store.url != product.url {
                 store.origin = Origin::User;
             }
+        }
+        // An exception for a pinned source catalog must never carry over to another endpoint or protocol.
+        if product.url == zed::CATALOG_URL && (store.url != product.url || store.kind != product.kind) {
+            store.verify = store.kind.default_verify();
         }
         if let Some(name) = text(entry, "name")? {
             store.name = name.into();

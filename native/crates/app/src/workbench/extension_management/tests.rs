@@ -248,7 +248,7 @@ fn the_stores_follow_the_setting(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, cx| {
         let ids = |workbench: &Workbench| workbench.stores.enabled().map(|store| store.id.clone()).collect::<Vec<_>>();
         workbench.stores = workbench.configured_stores();
-        assert_eq!(ids(workbench), ["open-vsx"]);
+        assert_eq!(ids(workbench), ["open-vsx", "zed-community"]);
         let update = GalleryExtension { id: "a.yaml".into(), store: "open-vsx".into(), ..GalleryExtension::default() };
         workbench.extensions_viewlet.gallery.insert(update.id.clone(), update);
         let stores = json!([
@@ -259,8 +259,8 @@ fn the_stores_follow_the_setting(cx: &mut TestAppContext) {
         let before = workbench.model_creation_options();
         let change = workbench.settings.lock().unwrap().update_value(exthost::stores::SETTING, Some(&stores), config::service::Target::User, None, &[]).unwrap();
         workbench.configuration_changed(&change, before, cx);
-        assert_eq!(ids(workbench), ["mirror"]);
-        assert_eq!(workbench.stores.all().len(), 2);
+        assert_eq!(ids(workbench), ["zed-community", "mirror"]);
+        assert_eq!(workbench.stores.all().len(), 3);
         assert!(workbench.extensions_viewlet.gallery.is_empty());
 
         let before = workbench.model_creation_options();
@@ -316,10 +316,13 @@ fn a_zed_package_s_settings_and_debuggers_register() {
     exthost::zed_manifest::test_support::write_package(&folder);
     let zed = exthost::scan::scan_extension(&folder, false).unwrap();
     let first = json!({ "contributes": { "configuration": { "properties": { "taplo.settings": { "type": "object" } } } } });
-    let registry = Registry::with_extensions(&[("someone.taplo", &first), (zed.id.as_str(), &zed.description)]);
+    // Other windows report scan diagnostics under zed.toml in the process-wide message log.
+    // Give this registration its own key so only its configuration diagnostics are observed.
+    let registration = "zed.settings-test";
+    let registry = Registry::with_extensions(&[("someone.taplo", &first), (registration, &zed.description)]);
     assert!(registry.property("taplo.binary.path").is_some_and(|property| property.schema["type"] == "string" && property.restricted));
     assert!(registry.property("rdbg.binary.path").is_some());
-    let messages = crate::workbench::extension_features::extension_messages("zed.toml", &registry);
+    let messages = crate::workbench::extension_features::extension_messages(registration, &registry);
     assert_eq!(messages, [(crate::notifications::Severity::Warning, "Cannot register 'taplo.settings'. This property is already registered.".to_owned())]);
     let debuggers = config::debuggers::debuggers(&[(zed.id.as_str(), &zed.description)]);
     assert_eq!(debuggers.iter().map(|debugger| (debugger.debug_type.as_str(), debugger.label())).collect::<Vec<_>>(), [("rdbg", "rdbg")]);

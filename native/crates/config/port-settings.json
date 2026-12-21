@@ -29,8 +29,8 @@
       },
       "required": ["id"]
     },
-    "default": [{ "id": "open-vsx", "name": "Open VSX", "type": "vscode", "url": "https://open-vsx.org/vscode/gallery" }],
-    "markdownDescription": "RSCode: the extension stores, searched together and asked for an extension in this order. An installed extension updates only from the store it came from. The product's stores are listed by default: an entry with one's `id` changes only the fields it names, and `\"enabled\": false` turns it off. Any other entry adds a store and needs a `type` and a `url`. **Extensions: Manage Stores...** enables, adds and removes stores.",
+    "default": [{ "id": "open-vsx", "name": "Open VSX", "type": "vscode", "url": "https://open-vsx.org/vscode/gallery" }, { "id": "zed-community", "name": "Zed Community", "type": "zed", "url": "https://github.com/zed-industries/extensions", "verify": "none" }],
+    "markdownDescription": "RSCode: the extension stores, searched together and asked for an extension in this order. An installed extension updates only from the store it came from. The product's stores are listed by default: an entry with one's `id` changes only the fields it names, and `\"enabled\": false` turns it off. Any other entry adds a store and needs a `type` and a `url`. Use **Move Up** and **Move Down** in **Extensions: Manage Stores...** to set priority. The first enabled store with the requested extension wins. Product stores omitted from this list come first.",
     "scope": 1,
     "policy": {
       "name": "ExtensionStores",
