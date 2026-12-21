@@ -1950,6 +1950,20 @@ impl EditorGroup {
         }
     }
 
+    /// Records `index` in `group_id` as the next most recently active editor without changing focus.
+    pub fn mark_editor_recent(&mut self, group_id: u32, index: usize) {
+        self.activation_order += 1;
+        let order = self.activation_order;
+        let editors = match self.other_groups.iter_mut().find(|group| group.id == group_id) {
+            Some(group) => &mut group.editors,
+            None if self.id == group_id => &mut self.editors,
+            None => return,
+        };
+        if let Some(editor) = editors.get_mut(index) {
+            editor.last_active = order;
+        }
+    }
+
     fn mark_recent(&mut self, index: usize) {
         self.activation_order += 1;
         self.editors[index].last_active = self.activation_order;
