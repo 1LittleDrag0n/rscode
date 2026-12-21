@@ -358,6 +358,30 @@ fn the_editor_actions_toggle_restores_the_hidden_location(cx: &mut TestAppContex
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// titlebarpart.css `.has-center`: the left and right areas start from the same width and grow alike, so in a wide
+/// window the command center's toolbar (the navigation buttons, the center and its 6px end) is centered in the bar.
+/// The room the right area keeps for the window controls must not count toward its share.
+#[gpui::test]
+fn the_command_center_is_centered_in_a_wide_window(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-title-bar-centered-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (_workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    for width in [1920., 2560.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        cx.run_until_parked();
+        let center = cx.debug_bounds("command-center-center").expect("the command center is drawn");
+        let back = cx.debug_bounds("workbench.action.navigateBack").expect("the back button is drawn");
+        let middle = (f32::from(back.left()) + f32::from(center.right()) + 6.) / 2.;
+        assert!((middle - width / 2.).abs() <= 0.5, "width {width}: back {back:?} center {center:?}, toolbar middle {middle}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// titlebarpart.css `.has-center`: in a narrow window the command center shrinks between the menu bar and the
 /// actions instead of overlapping the last menus, as it did when the center was absolutely centered.
 #[gpui::test]

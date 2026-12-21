@@ -1790,8 +1790,6 @@ impl Workbench {
             .flex_grow(1.)
             .flex_basis(px(0.))
             .pt(px(7.5 - lift))
-            // On Windows and in a frameless Linux window the toolbar ends at the window controls.
-            .pr(px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. }))
             .opacity(opacity)
             .flex()
             .justify_end()
@@ -1805,7 +1803,11 @@ impl Workbench {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(!compact, |actions| actions.children(self.update_title_bar_entry(update_bar, !auxiliary, cx)))
                     .child(title_bar_toolbar(actions_bar, div().flex().gap(px(4.)).children(actions), cx)),
-            );
+            )
+            // On Windows and in a frameless Linux window the toolbar ends at the window controls. A child, not
+            // padding: with the 0 flex basis a padding is the area's floor, so the right area would take that much
+            // more than the left and push the center off the middle (titlebarpart.css gives both 20%).
+            .child(div().flex_none().w(px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. })));
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
         div()
