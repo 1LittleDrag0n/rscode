@@ -104,7 +104,7 @@ impl Workbench {
 
     /// debugToolBar.ts `yDefault`: layout.ts `mainContainerOffset.top`, below the banner and the title bar.
     fn debug_toolbar_y_default(&self) -> f32 {
-        self.banner_height() + self.title_bar_height(false)
+        self.banner_height() + self.title_bar_height(false) + self.label_space()
     }
 
     /// debugToolBar.ts `yRange`: from the top to the bottom of the title bar and the editor tabs.

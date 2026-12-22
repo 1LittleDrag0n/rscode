@@ -128,6 +128,7 @@ mod testing;
 mod testing_coverage;
 mod tf_idf;
 mod theme;
+mod theme_decorations;
 mod timeline;
 #[cfg(target_os = "macos")]
 mod touch_bar;

@@ -1717,3 +1717,12 @@ This adds a protocol to M31. Open VSX via upstream extensionGalleryService.ts an
 Upstream extensionsWorkbenchService.ts eventuallyCheckForUpdates checks all installed extensions immediately. A static store would download its whole signed index on launch and again for workspace recommendations. RSCode gives automatic lookups that can reach a static store a two-minute startup delay (app/src/workbench/extensions_view.rs::Workbench::registry_startup_delay). Keep source order for a local VSIX by deferring its whole lookup. Recheck the current configuration when the timer fires. Product tips need no network. A user search or manual update can query immediately.
 
 The command examples follow upstream extHostCommands.ts registerCommand. Zed's extension components provide a Wasmtime isolation reference. The RSCode interface has its own version and permissions.
+
+## Theme decorations
+
+Fork addition, no upstream counterpart: a color theme can name a decorations file in its contribution (`contributes.themes[].decorations`), which VS Code ignores. `app/src/theme_decorations.rs::read` reads it with the theme and `app/src/workbench/theme_decorations.rs` draws it: a wallpaper, framed and labeled parts, scanlines, a grid, a vignette, grain behind the editor's text, square corners and a UI font. `extensions/yorha-theme` is the theme that uses it. A theme without the key draws as before. `workbench.themeDecorations.*` (`config/port-settings.json`) turns each decoration off.
+
+- The parts keep opaque fills. The wallpaper's lines are a mostly transparent image drawn again over each part, so nothing that paints `editor.background` had to change. GPUI blurs a backdrop on macOS only, so that second image is blurred already.
+- The overlay is its own cached view, so a frame that draws a part again does not build it again.
+- GPUI changes: `Window::set_square_corners` and `TextSystem::set_system_ui_font` in `native/vendor/gpui-fast`.
+- An editor window and a webview take the theme's colors, not its decorations.

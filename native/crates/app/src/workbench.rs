@@ -11,6 +11,7 @@ mod part_navigation;
 mod activity_bar_menu;
 mod breakpoint_widget;
 mod inline_breakpoints;
+mod theme_decorations;
 mod coverage_decorations;
 mod bulk_text_edits;
 mod configuration;
@@ -643,6 +644,10 @@ pub struct Workbench {
     pub(super) appearance_editor: appearance_customization::AppearanceEditor,
     part_grid: part_grid::PartGrid,
     part_views: HashMap<part_view::CachedPart, gpui::Entity<part_view::PartView>>,
+    /// The theme's decorations as the settings leave them, their overlay, and whether the window and the text system have them.
+    theme_decorations: Option<std::rc::Rc<crate::theme_decorations::Decorations>>,
+    decoration_overlay: Option<gpui::Entity<theme_decorations::DecorationOverlay>>,
+    decorations_applied: bool,
     /// What each part last drew of the active editor (`part_view::notify_active_editor_parts`).
     parts_drawn: HashMap<part_view::CachedPart, part_view::EditorChrome>,
     /// What `Workbench::render` reads first, notified to draw the Workbench again without its part views
@@ -768,6 +773,7 @@ impl Render for Workbench {
         self.sync_update_settings(cx);
         self.welcome_page_frame(window, cx);
         self.follow_customize_layout(window, cx);
+        self.apply_decorations(window, cx);
         let viewport = window.viewport_size();
         let window_border = self.theme.color("window.activeBorder");
         // The reference lays the grid out at the full window size and shifts it inside the 1px window border.
@@ -778,7 +784,11 @@ impl Render for Workbench {
         let main_group = self.part_active_group(editor_groups::MAIN_PART).expect("the main part has a group");
         let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, cx));
         let native_menu_bar = self.native_menu_bar(window, cx);
-        let title_bar = self.shows_custom_title_bar(window).then(|| self.part_view(part_view::CachedPart::TitleBar, cx));
+        // A framed title bar stands in from the window's sides, as the cards under it.
+        let title_bar_inset = if self.frames_parts() { layout::CARD_MARGIN + self.frame_gap() } else { 0. };
+        let title_bar = self
+            .shows_custom_title_bar(window)
+            .then(|| div().w_full().flex_none().flex().px(px(title_bar_inset)).child(self.part_view(part_view::CachedPart::TitleBar, cx)));
         let grid = div()
             .absolute()
             .left(px(inset))
@@ -817,6 +827,7 @@ impl Render for Workbench {
             .text_size(px(13.))
             .capture_key_up(cx.listener(|workbench, event: &gpui::KeyUpEvent, _, cx| workbench.key_up(event, cx)))
             .on_key_down(cx.listener(Self::tab_key_down))
+            .children(self.wallpaper())
             .child(grid)
             // Linux, a frameless window: its edges resize it, under the overlays.
             .children(title_bar_style::resize_edges(window))
@@ -855,6 +866,7 @@ impl Render for Workbench {
                 }
             }))
             .child(self.aria_live_region())
+            .children(self.decoration_overlay(cx))
             .capture_any_mouse_down(cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| {
                 workbench.cancel_keybinding_repeat();
                 workbench.cancel_terminal_selection_on_press(event.button);
@@ -1076,6 +1088,9 @@ impl Workbench {
             appearance_editor: Default::default(),
             part_grid: part_grid::PartGrid::default(),
             part_views: HashMap::new(),
+            theme_decorations: None,
+            decoration_overlay: None,
+            decorations_applied: false,
             parts_drawn: HashMap::new(),
             root_ping: cx.new(|_| ()),
             parts_rendered: Default::default(),

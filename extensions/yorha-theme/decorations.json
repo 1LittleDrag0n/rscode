@@ -1,0 +1,25 @@
+{
+  "wallpaper": "images/wallpaper.png",
+  "paneWallpaper": "images/wallpaper-pane.png",
+  "vignette": "images/vignette.png",
+  "grain": "images/grain.png",
+  "scanlines": "#5A461E0F",
+  "grid": "#6B5A2E0A",
+  "beam": "#6B5A2E33",
+  "paneFrame": "#6B5A2E",
+  "paneLabelForeground": "#5C4C24",
+  "paneLabelBackground": "#CBC5B2",
+  "paneLabels": {
+    "titleBar": "Nav",
+    "sideBar": "Library",
+    "editor": "Main",
+    "panel": "Terminal",
+    "auxiliaryBar": "Sidebar"
+  },
+  "squareCorners": true,
+  "uiFont": [
+    "JetBrains Mono",
+    "JetBrainsMono Nerd Font",
+    "JetBrainsMono NF"
+  ]
+}

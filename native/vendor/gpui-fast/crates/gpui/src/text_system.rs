@@ -316,6 +316,7 @@ pub struct TextSystem {
     raster_bounds: RwLock<FxHashMap<RenderGlyphParams, Bounds<DevicePixels>>>,
     wrapper_pool: Mutex<FxHashMap<FontIdWithSize, Vec<CharWidthCache>>>,
     pub(crate) fallback_font_stack: SmallVec<[Font; 2]>,
+    pub(crate) system_ui_font: RwLock<Option<SharedString>>,
     font_generation: Arc<AtomicUsize>,
     missing_glyph_reporter: Arc<MissingGlyphReporter>,
     missing_glyph_receiver: Mutex<Option<MissingGlyphReceiver>>,
@@ -352,6 +353,7 @@ impl TextSystem {
                 font("DejaVu Sans"),
                 font("Arial"), // macOS, Windows
             ],
+            system_ui_font: RwLock::default(),
             font_generation: Arc::default(),
             missing_glyph_reporter: Arc::new(MissingGlyphReporter {
                 generation: missing_glyph_generation.clone(),
@@ -386,6 +388,17 @@ impl TextSystem {
         self.missing_glyph_reporter.reset();
         self.font_generation.fetch_add(1, Ordering::Release);
         Ok(())
+    }
+
+    /// Resolve `.SystemUIFont` to `family`, an installed font, instead of the platform's UI font; `None` restores it.
+    pub fn set_system_ui_font(&self, family: Option<SharedString>) {
+        if *self.system_ui_font.read() == family {
+            return;
+        }
+        crate::fast::text::fonts_changed();
+        *self.system_ui_font.write() = family;
+        self.font_ids_by_font.write().clear();
+        self.font_generation.fetch_add(1, Ordering::Release);
     }
 
     /// Takes the receiver for missing-glyph reports.
@@ -431,6 +444,11 @@ impl TextSystem {
     ///
     /// Panics if the font and none of the fallbacks can be resolved.
     pub fn resolve_font(&self, font: &Font) -> FontId {
+        if font.family == ".SystemUIFont"
+            && let Some(family) = self.system_ui_font.read().clone()
+        {
+            return crate::fast::text::resolve_font(self, &Font { family, ..font.clone() });
+        }
         crate::fast::text::resolve_font(self, font)
     }
 

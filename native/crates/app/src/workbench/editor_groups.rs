@@ -1014,6 +1014,7 @@ impl Workbench {
             })
             .pl(px(left))
             .pr(px(right))
+            .children(self.grain())
             .child(measure)
             .children(centered_chrome)
             .children(self.centered_sash_drag(cx));

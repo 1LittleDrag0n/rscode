@@ -51,5 +51,13 @@
     "description": "RSCode: the look of the Dock icon. It follows the system's light or dark appearance; Finder and Launchpad keep the default icon.",
     "section": { "id": "window", "title": "Window", "order": 8 },
     "restricted": false
-  }
+  },
+  "workbench.themeDecorations.enabled": {"type": "boolean", "default": true, "description": "RSCode: whether a color theme that has decorations draws them.", "scope": 4, "section": {"id": "workbench", "title": "Workbench", "order": 7}, "restricted": false},
+  "workbench.themeDecorations.wallpaper": {"type": "boolean", "default": true, "description": "RSCode: whether to draw the theme's wallpaper.", "scope": 4, "section": {"id": "workbench", "title": "Workbench", "order": 7}, "restricted": false},
+  "workbench.themeDecorations.vignette": {"type": "number", "default": 0.4, "minimum": 0, "maximum": 1, "description": "RSCode: the strength of the theme's darkened window edges. 1 is the theme's own strength; text near the edges loses contrast there.", "scope": 4, "section": {"id": "workbench", "title": "Workbench", "order": 7}, "restricted": false},
+  "workbench.themeDecorations.scanlines": {"type": "boolean", "default": true, "description": "RSCode: whether to draw the theme's scanlines and grid.", "scope": 4, "section": {"id": "workbench", "title": "Workbench", "order": 7}, "restricted": false},
+  "workbench.themeDecorations.grain": {"type": "boolean", "default": true, "description": "RSCode: whether to draw the theme's film grain behind the editor's text.", "scope": 4, "section": {"id": "workbench", "title": "Workbench", "order": 7}, "restricted": false},
+  "workbench.themeDecorations.paneFrames": {"type": "boolean", "default": true, "description": "RSCode: whether to space and label the window's parts as the theme does.", "scope": 4, "section": {"id": "workbench", "title": "Workbench", "order": 7}, "restricted": false},
+  "workbench.themeDecorations.squareCorners": {"type": "boolean", "default": true, "description": "RSCode: whether to draw square corners when the theme asks for them.", "scope": 4, "section": {"id": "workbench", "title": "Workbench", "order": 7}, "restricted": false},
+  "workbench.themeDecorations.uiFont": {"type": "boolean", "default": true, "description": "RSCode: whether to use the theme's font outside the editor, when it is installed.", "scope": 4, "section": {"id": "workbench", "title": "Workbench", "order": 7}, "restricted": false}
 }

@@ -37,6 +37,8 @@ pub(super) struct PartView {
     part: CachedPart,
     workbench: WeakEntity<Workbench>,
     pub(super) renders: usize,
+    /// The pointer is over the part, which draws a framed part's border (`super::theme_decorations`).
+    hovered: bool,
     _workbench_changed: Subscription,
 }
 
@@ -45,7 +47,20 @@ impl Render for PartView {
         self.renders += 1;
         let part = self.part;
         let content = self.workbench.update(cx, |workbench, cx| workbench.part_content(part, window, cx)).expect("the workbench draws its parts");
-        div().size_full().flex().child(content)
+        let decorations = self.workbench.read_with(cx, |workbench, _| workbench.theme_decorations.clone()).ok().flatten();
+        match decorations {
+            Some(decorations) => super::theme_decorations::framed(part, content, &decorations, self.hovered, cx),
+            None => div().size_full().flex().child(content),
+        }
+    }
+}
+
+impl PartView {
+    pub(super) fn set_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.hovered != hovered {
+            self.hovered = hovered;
+            cx.notify();
+        }
     }
 }
 
@@ -61,12 +76,12 @@ impl Workbench {
     pub(super) fn part_view(&mut self, part: CachedPart, cx: &mut Context<Self>) -> AnyElement {
         let style = match part {
             CachedPart::Grid(_) => StyleRefinement::default().flex_1().min_w_0(),
-            CachedPart::TitleBar => StyleRefinement::default().w_full().h(px(self.title_bar_height(false))).flex_none(),
+            CachedPart::TitleBar => StyleRefinement::default().flex_1().min_w_0().h(px(self.title_bar_height(false) + self.label_space())),
             CachedPart::StatusBar => StyleRefinement::default().w_full().h(px(self.status_bar_height())).flex_none(),
         };
         let workbench = cx.entity();
         let view = self.part_views.entry(part).or_insert_with(|| {
-            cx.new(|cx| PartView { part, workbench: workbench.downgrade(), renders: 0, _workbench_changed: cx.observe(&workbench, |_, _, cx| cx.notify()) })
+            cx.new(|cx| PartView { part, workbench: workbench.downgrade(), renders: 0, hovered: false, _workbench_changed: cx.observe(&workbench, |_, _, cx| cx.notify()) })
         });
         AnyView::from(view.clone()).cached(style).into_any_element()
     }

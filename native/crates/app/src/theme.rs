@@ -57,6 +57,8 @@ pub struct Theme {
     pub semantic_highlighting: bool,
     /// colorExtensionPoint.ts: the `contributes.colors` defaults of every extension, by color id.
     extension_colors: Arc<ExtensionColors>,
+    /// The decorations file its contribution names (`crate::theme_decorations`).
+    pub decorations: Option<Arc<crate::theme_decorations::Decorations>>,
 }
 
 /// `Theme::editor_tab_colors`: one group's Modern UI editor tab colors.
@@ -114,6 +116,8 @@ pub struct ColorThemeEntry {
     /// The theme's name in the Zed theme family file at `path`.
     zed_theme: Option<String>,
     extension_colors: Arc<ExtensionColors>,
+    /// The extension's folder and the decorations file in it.
+    decorations: Option<(PathBuf, String)>,
 }
 
 impl ColorThemeEntry {
@@ -154,6 +158,14 @@ impl ColorThemeEntry {
             semantic,
             semantic_highlighting: file_semantic_highlighting,
             extension_colors: self.extension_colors.clone(),
+            // A broken file leaves the theme its colors.
+            decorations: self.decorations.as_ref().and_then(|(root, path)| match crate::theme_decorations::read(root, path) {
+                Ok(decorations) => Some(Arc::new(decorations)),
+                Err(error) => {
+                    eprintln!("reading the decorations of {}: {error:#}", self.settings_id);
+                    None
+                }
+            }),
         };
         theme.tokens = crate::syntax::token_theme(&theme, &theme.token_rules);
         theme.set_semantic_customizations(&Value::Null, &Value::Null);
@@ -180,7 +192,8 @@ pub fn color_themes(extensions: &[ScannedExtension]) -> anyhow::Result<Vec<Color
             };
             let description = theme["description"].as_str().map(str::to_owned);
             let zed_theme = theme[exthost::zed_manifest::THEME_KEY].as_str().map(str::to_owned);
-            entries.push(ColorThemeEntry { settings_id, label, description, kind, extension_id: extension.id.clone(), path: extension.location.join(path), zed_theme, extension_colors: extension_colors.clone() });
+            let decorations = theme["decorations"].as_str().map(|path| (extension.location.clone(), path.to_owned()));
+            entries.push(ColorThemeEntry { settings_id, label, description, kind, extension_id: extension.id.clone(), path: extension.location.join(path), zed_theme, extension_colors: extension_colors.clone(), decorations });
         }
     }
     Ok(entries)

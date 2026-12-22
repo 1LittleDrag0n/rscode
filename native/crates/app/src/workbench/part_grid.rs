@@ -535,7 +535,8 @@ impl Workbench {
     /// and the sashes. A changed `workbench.sideBar.location` moves the parts (`onDidChangeConfiguration`).
     pub(super) fn middle_section(&mut self, viewport: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let status_bar_height = if self.is_status_bar_visible() { self.status_bar_height() } else { 0. };
-        let above = TITLE_BAR_HEIGHT + self.banner_height();
+        let above = TITLE_BAR_HEIGHT + self.label_space() + self.banner_height();
+        let (gap, label_space) = (self.frame_gap(), self.label_space());
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height) - above - status_bar_height);
         let activity_bar_visible = self.is_part_visible(Part::ActivityBar);
         let stored = self.stored_arrangement();
@@ -564,13 +565,15 @@ impl Workbench {
         let sashes = grid.sashes();
         let dragging = grid.dragged_sash().is_some();
         if self.is_part_visible(Part::SideBar) {
-            let bottom_gap = if compact { 0. } else { super::layout::CARD_MARGIN };
+            let bottom_gap = if compact { 0. } else { super::layout::CARD_MARGIN + gap } + label_space;
             self.layout_view_panes(parts.iter().find(|(part, _)| *part == Part::SideBar).map_or(height, |(_, [_, _, _, h])| *h) - bottom_gap, cx);
         }
         self.sync_tree_views(cx);
         let mut section = div().relative().h(px(height)).flex_none();
         for &(part, rect) in &parts {
-            let [left, top, right, bottom] = if compact { [0.; 4] } else { card_margins(part, rect, &parts, arrangement, width, height, false) };
+            let [left, top, right, bottom] = if compact { [0.; 4] } else { card_margins(part, rect, &parts, arrangement, width, height, false).map(|margin| if margin > 0. { margin + gap } else { margin }) };
+            // A framed part draws its label's space itself (`super::theme_decorations::framed`).
+            let top = if label_space > 0. { 0. } else { top };
             let content = self.part_view(CachedPart::Grid(part), cx);
             let [x, y, w, h] = rect;
             section = section.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().pl(px(left)).pt(px(top)).pr(px(right)).pb(px(bottom)).child(content));
@@ -580,11 +583,19 @@ impl Workbench {
         let outer_right = parts.iter().filter(|(_, [x, _, w, _])| x + w >= width - 0.5).map(|(_, [_, y, _, h])| (*y, y + h));
         let span = outer_right.reduce(|(top, bottom), (y, end)| (top.min(y), bottom.max(end)));
         if let Some((top, bottom)) = span {
-            let gutter = if compact { 1. } else { super::layout::CARD_MARGIN + 1. };
+            let gutter = if compact { 1. } else { super::layout::CARD_MARGIN + gap + 1. };
             section = section.child(self.edge_scrollbar_gutter(width - gutter, top, gutter, bottom - top, cx));
         }
         let section = section
-            .children(sashes.into_iter().map(|(sash, state, bounds)| self.part_sash(sash, state, bounds, cx)))
+            .children(sashes.into_iter().map(|(sash, state, [x, y, w, h])| {
+                // The sash fills the framed parts' wider gap: the label's space between rows.
+                let bounds = match (compact, sash.vertical) {
+                    (true, _) => [x, y, w, h],
+                    (false, true) => [x, y, w + gap, h],
+                    (false, false) => [x, y, w, h.max(label_space)],
+                };
+                self.part_sash(sash, state, bounds, cx)
+            }))
             .when(dragging, |section| section.child(self.part_sash_drag(cx)))
             .child(self.gripper_activity(cx));
         section

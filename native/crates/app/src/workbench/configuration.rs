@@ -246,6 +246,9 @@ impl Workbench {
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();
         }
+        if affects(change, crate::theme_decorations::SETTINGS) {
+            self.update_decorations();
+        }
         if affects(change, crate::languages::PREFER_TREE_SITTER) {
             self.refresh_tokenizations(cx);
         }

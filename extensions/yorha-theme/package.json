@@ -1,0 +1,36 @@
+{
+  "name": "yorha-theme",
+  "publisher": "1LittleDrag0n",
+  "displayName": "YoRHa",
+  "description": "NieR: Automata parchment theme, matching the YoRHa Spicetify theme.",
+  "version": "1.0.0",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/1LittleDrag0n/rscode.git",
+    "directory": "extensions/yorha-theme"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Themes"
+  ],
+  "keywords": [
+    "theme",
+    "light",
+    "yorha",
+    "nier"
+  ],
+  "contributes": {
+    "themes": [
+      {
+        "label": "YoRHa Parchment",
+        "id": "YoRHa Parchment",
+        "uiTheme": "vs",
+        "path": "./themes/yorha-parchment-color-theme.json",
+        "decorations": "./decorations.json"
+      }
+    ]
+  }
+}

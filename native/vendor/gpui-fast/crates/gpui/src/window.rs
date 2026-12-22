@@ -1671,6 +1671,7 @@ pub struct Window {
     pub(crate) pending_input_observers: SingleSubscriberSet<AnyObserver>,
     prompt: Option<RenderablePromptHandle>,
     pub(crate) client_inset: Option<Pixels>,
+    square_corners: bool,
     /// The hitbox that has captured the pointer, if any.
     /// While captured, mouse events route to this hitbox regardless of hit testing.
     pub(crate) captured_hitbox: Option<HitboxId>,
@@ -2885,6 +2886,7 @@ impl Window {
             pending_input_observers: SingleSubscriberSet::new(),
             prompt: None,
             client_inset: None,
+            square_corners: false,
             image_cache_stack: Vec::new(),
             captured_hitbox: None,
             #[cfg(any(feature = "inspector", debug_assertions))]
@@ -3805,6 +3807,22 @@ impl Window {
     /// Sets the client-drawn corner radii so platform effects can match the window's shape.
     pub fn set_client_corner_radii(&mut self, radii: Corners<Pixels>) {
         self.platform_window.set_client_corner_radii(radii);
+    }
+
+    /// Paint quads, shadows and images with square corners, whatever radii the elements ask for. True circles keep
+    /// their shape. A change shows in what is painted after it.
+    pub fn set_square_corners(&mut self, square: bool) {
+        self.square_corners = square;
+    }
+
+    /// The radii to paint `bounds` with under [`Self::set_square_corners`].
+    #[inline]
+    fn corner_radii_for(&self, radii: Corners<Pixels>, size: Size<Pixels>) -> Corners<Pixels> {
+        if !self.square_corners {
+            return radii;
+        }
+        let circle = (size.width - size.height).abs() < px(0.5) && radii.top_left >= size.width / 2. - px(0.5);
+        if circle { radii } else { Corners::default() }
     }
 
     /// Returns the client_inset value by [`Self::set_client_inset`].
@@ -5556,6 +5574,7 @@ impl Window {
         shadows: &[BoxShadow],
     ) {
         self.invalidator.debug_assert_paint();
+        let corner_radii = self.corner_radii_for(corner_radii, bounds.size);
 
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
@@ -5596,6 +5615,7 @@ impl Window {
         shadows: &[BoxShadow],
     ) {
         self.invalidator.debug_assert_paint();
+        let corner_radii = self.corner_radii_for(corner_radii, bounds.size);
 
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
@@ -5717,7 +5737,8 @@ impl Window {
         let snapped_bounds = self.snap_bounds(quad.bounds);
         let snapped_border_widths = self.snap_border_widths(quad.border_widths);
         let corner_radii =
-            self.snap_corner_radii(quad.corner_radii, quad.bounds.size, snapped_bounds.size);
+            self.corner_radii_for(quad.corner_radii, quad.bounds.size);
+        let corner_radii = self.snap_corner_radii(corner_radii, quad.bounds.size, snapped_bounds.size);
         let quad = Quad {
             order: 0,
             bounds: snapped_bounds,
@@ -6180,6 +6201,7 @@ impl Window {
         grayscale: bool,
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
+        let corner_radii = self.corner_radii_for(corner_radii, bounds.size);
 
         let visible_bounds = bounds.intersect(&image_bounds);
         if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {

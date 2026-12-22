@@ -341,6 +341,7 @@ impl Workbench {
         drop(settings);
         self.theme.set_customizations(&colors, &token_colors);
         self.theme.set_semantic_customizations(&token_colors, &semantic_colors);
+        self.update_decorations();
         for editor in self.editors.all_editors() {
             editor.model.borrow_mut().document.tokens.theme_changed();
         }
