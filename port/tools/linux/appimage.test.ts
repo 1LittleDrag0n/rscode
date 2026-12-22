@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeFolder, stable } from './fixture.ts';
 
+const repo = process.env.APPIMAGE_REPO ?? process.env.GITHUB_REPOSITORY ?? 'rokartur/rscode';
 // Exercise the pinned runtime without FUSE or a display. The packager downloads it from GitHub.
 const skip = process.platform !== 'linux' || !Bun.which('mksquashfs') || !Bun.which('zsyncmake');
 for (const [version, channel] of [['1.151.0.2', 'latest'], ['1.151.0.3-insider', 'latest-pre']]) {
@@ -20,7 +21,7 @@ for (const [version, channel] of [['1.151.0.2', 'latest'], ['1.151.0.3-insider',
 			const image = join(dir, name);
 			await Bun.$`${join(import.meta.dir, 'appimage')} ${folder} rscode ${image} ${version}`.quiet();
 			const info = await Bun.$`${image} --appimage-updateinformation`.text();
-			expect(info.trim()).toBe(`gh-releases-zsync|rokartur|rscode|${channel}|RSCode-*-linux-${process.arch}.AppImage.zsync`);
+			expect(info.trim()).toBe(`gh-releases-zsync|${repo.replace('/', '|')}|${channel}|RSCode-*-linux-${process.arch}.AppImage.zsync`);
 			await Bun.$`${image} --appimage-extract`.cwd(dir).quiet();
 			expect(readFileSync(join(dir, 'squashfs-root', '.DirIcon'))).toEqual(readFileSync(join(folder, 'rscode.png')));
 			const entry = readFileSync(join(dir, 'squashfs-root', desktop), 'utf8').split('[Desktop Action')[0];
@@ -28,8 +29,8 @@ for (const [version, channel] of [['1.151.0.2', 'latest'], ['1.151.0.3-insider',
 				'X-AppImage-Name=RSCode',
 				`X-AppImage-Version=${version}`,
 				`X-AppImage-Arch=${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}`,
-				'X-AppImage-Homepage=https://github.com/rokartur/rscode',
-				'X-AppImage-UpdateURL=https://github.com/rokartur/rscode',
+				`X-AppImage-Homepage=https://github.com/${repo}`,
+				`X-AppImage-UpdateURL=https://github.com/${repo}`,
 			]));
 			expect(readFileSync(join(folder, desktop), 'utf8')).toBe(original);
 			const headers = readFileSync(`${image}.zsync`, 'latin1').split('\n\n')[0].split('\n');

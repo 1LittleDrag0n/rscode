@@ -1,0 +1,54 @@
+#!/bin/bash
+# The build of .github/workflows/linux.yml for the x64 AppImage, in a copy of the checkout, so the checkout is only read.
+# port/tools/linux/build-appimage runs it in port/tools/linux/AppImageBuild.Dockerfile. A second run reuses what the
+# first one downloaded and compiled.
+# Env: SOURCE the checkout, WORK the folder of the copy and the caches, DEST where the AppImage goes, APPIMAGE_REPO the
+# GitHub repository (owner/name) whose releases update it.
+set -euo pipefail
+step() { printf '\n\033[1m==> [%s] %s\033[0m\n' "$(date +%H:%M)" "$*"; }
+
+step "Copying the source"
+src=$WORK/src
+mkdir -p "$src"
+rsync -a --delete --exclude=/upstream --exclude=/native/target --exclude=/out-exthost --exclude=/node_modules \
+  --exclude='/port/extensions/*/node_modules' "$SOURCE/" "$src/"
+cd "$src"
+# A checkout copied by a tool that drops file modes still packages.
+chmod +x port/tools/linux/appimage
+
+if [[ -z ${RUSTUP_TOOLCHAIN:-} ]]; then
+  step "Rust"
+  rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' native/rust-toolchain.toml)" --profile minimal --no-self-update
+fi
+step "Terminal library packages"
+port/tools/build/fetch-ghostty-zig-packages
+
+if [[ ! -f $WORK/upstream-1.151.0.done ]]; then
+  step "VS Code 1.151.0 source and packages"
+  if [[ ! -d upstream/.git ]]; then
+    rm -rf upstream upstream.part
+    git clone --branch 1.151.0 --depth 1 https://github.com/microsoft/vscode upstream.part
+    mv upstream.part upstream
+  fi
+  (
+    cd upstream
+    VSCODE_SKIP_NODE_VERSION_CHECK=1 npx -y pnpm@12.26.0 install
+    npx -y pnpm@12.26.0 run compile
+  )
+  touch "$WORK/upstream-1.151.0.done"
+fi
+step "Extension host"
+bun port/tools/build/build-exthost
+
+step "RSCode (the long part)"
+(
+  cd native
+  # AppRun's libraries come from this system but not its SQLite; package-linux strips the debug info.
+  CARGO_PROFILE_RELEASE_DEBUG=false cargo build --release -p app --locked --features storage/bundled-sqlite
+)
+
+step "AppImage"
+rm -f native/target/RSCode-*.AppImage native/target/RSCode-*.AppImage.zsync
+releases=https://github.com/$APPIMAGE_REPO/releases
+LINUX_FORMAT=appimage PRODUCT="{\"updateUrl\":\"$releases\",\"downloadUrl\":\"$releases/latest\",\"releaseNotesUrl\":\"$releases\"}" port/tools/linux/package-linux
+cp native/target/RSCode-*.AppImage native/target/RSCode-*.AppImage.zsync "$DEST/"

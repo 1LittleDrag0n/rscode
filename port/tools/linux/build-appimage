@@ -1,0 +1,51 @@
+#!/bin/bash
+# Builds the x64 AppImage on this computer in a container, as .github/workflows/linux.yml does on GitHub. It uses Docker,
+# or Podman when Docker is missing or refuses this user. The checkout is only read. Run it again after an error: it goes on
+# from what it has.
+# Usage: port/tools/linux/build-appimage
+# Env: DEST where the AppImage goes (default ~/Downloads/rscode-appimage), WORK the caches (default
+# ~/.cache/rscode-appimage, about 20 GB; safe to delete afterwards), APPIMAGE_REPO the GitHub repository (owner/name) that updates it
+# (default the one of the remote `origin`).
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+fail() { printf '\n\033[1;31m%s\033[0m\n' "$*" >&2; exit 1; }
+
+dest=${DEST:-$HOME/Downloads/rscode-appimage}
+work=${WORK:-$HOME/.cache/rscode-appimage}
+mkdir -p "$dest" "$work/home" "$work/tmp"
+printf 'root:x:0:0:root:/root:/bin/bash\nbuilder:x:%s:%s::/work/home:/bin/bash\n' "$(id -u)" "$(id -g)" >"$work/passwd"
+
+if docker info >/dev/null 2>&1; then
+  # Node's tools look this user up, so the container gets an entry for it.
+  engine=(docker) user=(--user "$(id -u):$(id -g)" -v "$work/passwd:/etc/passwd:ro")
+elif podman info >/dev/null 2>&1; then
+  # The container's user is this user, so the files it writes are this user's.
+  engine=(podman) user=(--userns=keep-id)
+else
+  fail "Neither Docker nor Podman works for the user $(id -un). Install Podman, or start Docker and add this user to the docker group."
+fi
+repo=${APPIMAGE_REPO:-$(git remote get-url origin | sed -E 's#^(https://([^@/]*@)?github\.com/|git@github\.com:)##; s#(\.git)?/?$##')}
+[[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "The remote origin is not a GitHub repository. Set APPIMAGE_REPO to owner/name."
+free=$(df --output=avail -BG "$work" | tail -1 | tr -dc 0-9)
+[[ -d $work/src/native/target/release || $free -ge 25 ]] || fail "$work has $free GB free, and the first build needs about 25 GB. Free some space, or set WORK to a folder on another disk."
+
+# Whole-program optimization of the release needs over 16 GB; with less memory and swap it takes the lighter kind.
+memory=$(awk '/^(MemTotal|SwapTotal):/ { sum += $2 } END { print int(sum / 1048576) }' /proc/meminfo)
+ram=$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo)
+jobs=$(nproc)
+(( jobs <= ram / 2 )) || jobs=$(( ram / 2 > 0 ? ram / 2 : 1 ))
+profile=()
+if (( memory < 30 )); then
+  profile=(-e CARGO_PROFILE_RELEASE_LTO=thin -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16)
+fi
+echo "${engine[0]}, $jobs jobs, $ram GB RAM ($memory GB with swap), $free GB free. Updates come from $repo."
+
+"${engine[0]}" build -t rscode-appimage-build - <port/tools/linux/AppImageBuild.Dockerfile
+"${engine[0]}" run --rm --init "${user[@]}" \
+  -v "$PWD:/source:ro" -v "$work:/work" -v "$dest:/dest" \
+  -e SOURCE=/source -e WORK=/work -e DEST=/dest -e APPIMAGE_REPO="$repo" \
+  -e HOME=/work/home -e TMPDIR=/work/tmp -e CARGO_HOME=/work/cargo -e RUSTUP_HOME=/work/rustup -e CARGO_BUILD_JOBS="$jobs" "${profile[@]}" \
+  rscode-appimage-build bash /source/port/tools/linux/appimage-build-steps
+
+printf '\n\033[1;32mDone.\033[0m Upload both files to the release:\n'
+ls -lh "$dest"/RSCode-*
